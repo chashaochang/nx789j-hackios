@@ -1,15 +1,21 @@
-# NX789J · RedMagic 10 Pro
+# iOS 26.6.2 on the RedMagic 10 Pro
 
-[中文](README.md) · [Source inventory](SOURCES.json) · [Notices](NOTICE.md)
+[中文](README.md) · [AI guide in Chinese](AI_GUIDE.md) · [Safety](DISCLAIMER.md) · [Credits](NOTICE.md)
 
-This local review candidate contains selected SM8750 drivers, user-space controls, camera interfaces, Iris video code, and host tests for iOS 26.6.2. Redistribution review is pending. No installation image is provided. Do not flash these sources. The historical mount path can format an existing volume or accept a volume larger than its partition.
+This research snapshot explores how iOS interacts with the RedMagic 10 Pro (NX789J). Follow a fan adjustment from the game controls to the hardware, or see how edge gestures work alongside an app’s own navigation.
 
-Run `python3 -B scripts/check_host.py` with Python 3.11, Clang 17, ASan and UBSan on Linux. Set NX789J_RGB_REF_DIR for the optional local RGB comparison. For fan and replay tests, install GCC and both compilers' TSan runtimes, then run `python3 -B scripts/check_host.py --fan --v76 "$V76"` with a local [v76 tree](https://github.com/GIT-LINCC/nx789j-hakios-ios26/tree/2399474bf91ca7bde0b535b628e609440dfd3cf6). Host tests do not establish on-device compatibility.
+**Can I install it?** No. This repository contains selected sources and offline tests. It lacks a complete system, firmware and a flashable image. The historical startup code can erase an existing volume. Do not use it for installation or recovery.
 
-The [experimental directory](experimental/README.md) contains a manual, offline 114 GiB storage simulation excluded from default builds. [NativeMetal.lock](NativeMetal.lock) pins the companion GPU repository. Firmware, private calibration data, vendor libraries, artwork, SDKs and complete image build inputs are excluded. Include provenance and test conditions with contributions. Keep device identifiers and private logs out of issue reports.
+## Explore the source
 
-The 7ab8276 snapshot includes W21 power and W21b audio changes. The current replay covers 30 of 33 differing paths. Six power files already include their patch. Voice audio runs host groups 1, 2, 4 and 5 only. The external ath12k build and on-device wireless transfers are outside this test.
+- [Game controls](userland/redmagic_control/), [overlay](userland/display_align/), [fan](userland/cc_fan/) and [lighting](userland/cc_rgb/)
+- [Edge gestures](userland/edgeback/), [drivers](patches/xnu-12377/added/) and [audio](userland/audio_plugin.c)
+- [Camera interfaces](userland/cam3ad/) and [video decoding](userland/iris_vt_decoder.c). Camera sources are partial. Vendor libraries and calibration data are excluded.
 
-## Build selected user-space components on Linux
+Adreno 830 graphics changes live in a separate NativeMetal repository. [NativeMetal.lock](NativeMetal.lock) identifies the matching revision.
 
-Use the UniXNU Linux toolchain under `/opt/unixnu-linux`, `/usr/bin/ld64.lld`, Python 3.11 and file. Set NX789J_SDK and NX789J_LDID to the absolute paths of your SDK directory and ldid executable. Run `python3 -B scripts/build_selected.py out/components` with a fresh output directory. This builds six groups and checks Mach-O signature commands and dependencies. The fan and RGB Control Center bundles require ControlCenterUIKit. To include the controller app and game utility, append `--assets "$ARTWORK"` with the eight RGBA PNGs listed in the [asset table](README.md). No installer or device connection is used.
+## Get involved
+
+No phone is needed for offline tests. Ask your coding assistant to read [AI_GUIDE.md](AI_GUIDE.md), find the relevant files, run the smallest matching test and identify what still needs hardware verification.
+
+When reporting a problem, include the model, capacity, revision, steps and observed behavior. Remove personal data and device identifiers. Review of [source provenance](SOURCES.json) and redistribution rights is pending.

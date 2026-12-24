@@ -1,8 +1,12 @@
 {
   "branch": "main",
   "files": {
+    "AI_GUIDE.md": {
+      "sha256": "d7c5a35c93ab45c9268e5852f4ec53c5b491508648ffab05a5d968b6736db469",
+      "source": "split/AI_GUIDE.md"
+    },
     "DISCLAIMER.md": {
-      "sha256": "759119929bdfec0dfc71e8066ffd351d3ac63722df8288e93d69645e1aec992d",
+      "sha256": "41e078e0779b8b717dce2ee0c59f91267542a34988ee5359c9be4a4de2f84135",
       "source": "split/DISCLAIMER.md"
     },
     "LICENSE": {
@@ -20,15 +24,15 @@
       ]
     },
     "NativeMetal.lock": {
-      "sha256": "4d4136efe706afa98f5b375363a14c5376f0fe0b53033859aa6c5e63c13306cf",
+      "sha256": "6de07f3f4d8a428a46bc77bf30100898544f5bd17fd917d9623f76a0e4dd44a2",
       "source": "NativeMetal main"
     },
     "README.md": {
-      "sha256": "72b092537690b35f4fe15215621835fa791f048dd916fa39f4391f146a572aeb",
+      "sha256": "423d9b2e1cae1e4092b47e3f83e7384a3df4ff2c0de045837f92eb82bf734c82",
       "source": "split/README.md"
     },
     "README_EN.md": {
-      "sha256": "0706b4ae35442b3752976e292d36d934e166d14c5954e02c3873e3eb8d2783ef",
+      "sha256": "4fec6ba46bcf9054566855bcdb43e34790a7e22722d4ab1c664812b9587534ee",
       "source": "split/README_EN.md"
     },
     "docs/community/KERNEL.md": {
