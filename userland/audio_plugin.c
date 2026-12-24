@@ -392,6 +392,12 @@ static uint32_t kernel_voice_mode = REDWOOD_AUDIO_VOICE_NORMAL;
 static uint32_t kernel_audio_route = REDWOOD_AUDIO_ROUTE_SPEAKER;
 /* Atomic mirror of devices[DEV_IDX_RECEIVER].running > 0 for lock-free RT WriteMix mutual exclusion */
 static volatile uint32_t receiver_io_active = 0u;
+/* Atomic mirror of devices[DEV_IDX_CODEC].running for lock-free RT passive-Siri mic power gate */
+static volatile UInt32 codec_running_atomic = 0u;
+/* 1 = passive 16 kHz Hey Siri mic temporarily closed during active game (resumes on exit/voice chat) */
+static volatile uint32_t siri_mic_suspended = 0u;
+static UInt64 siri_gate_last_poll_ticks = 0ULL;
+static bool siri_gate_last_game_active = false;
 /* Timestamp (mach_absolute_time) of the last active VPIO speaker/receiver ref-loopback read (0 = none). */
 static volatile UInt64 spk_ref_last_read_ticks = 0ULL;
 /*
@@ -500,12 +506,16 @@ codec_decim_for_rate(Float64 hz)
 
 static bool sync_voice_mode_locked(bool force_poll);
 static void notify_voice_latency_changed(void);
+static bool mic_config_to_kernel_locked(void);
+static void codec_open(void);
+static void codec_close(void);
 
 static void
 codec_apply_decim_and_notify(uint32_t new_decim)
 {
 	uint32_t prev;
 	bool mode_changed = false;
+	bool resume_mic = false;
 	AudioServerPlugInHostRef cur_host;
 
 	if (new_decim != 1u && new_decim != 2u && new_decim != 3u) {
@@ -522,9 +532,21 @@ codec_apply_decim_and_notify(uint32_t new_decim)
 		devices[DEV_IDX_CODEC].pll_trim_ppm = 0.0;
 		devices[DEV_IDX_CODEC].period_ticks_frac = 0.0;
 		devices[DEV_IDX_CODEC].seed++;
+		if (new_decim != 3u &&
+		    __atomic_load_n(&siri_mic_suspended, __ATOMIC_ACQUIRE) != 0u &&
+		    devices[DEV_IDX_CODEC].running > 0u) {
+			__atomic_store_n(&siri_mic_suspended, 0u, __ATOMIC_RELEASE);
+			resume_mic = true;
+		}
 		mode_changed = sync_voice_mode_locked(false);
 	}
 	cur_host = host;
+	if (resume_mic) {
+		(void)mic_config_to_kernel_locked();
+		codec_open();
+		say("redwood: audio: passive Siri mic resumed (rate %u Hz)\n",
+		    (unsigned)(REDWOOD_AUDIO_RATE / new_decim));
+	}
 	pthread_mutex_unlock(&lock);
 	if (prev == new_decim) {
 		return;
@@ -786,6 +808,114 @@ static inline bool
 redwood_audio_codec_is_passive_siri(UInt32 codec_running, uint32_t codec_decim_val)
 {
 	return (codec_running == 1u && codec_decim_val == 3u);
+}
+
+/*
+ * w22: While a game is active (Apple Game Mode sysctl or RedMagic GameSpace active),
+ * close /dev/redwood-mic if the sole Codec client is passive 16 kHz Hey Siri VAD so
+ * WCD9395 bias + ADSP TX graph + 50 Hz AP interrupts drop to 0 (~0.4-0.6 W saved).
+ * Immediately resumes on game exit, 2nd Codec client (voice chat), 24/48 kHz request,
+ * or opt-out sentinel /var/jb/.audio_keep_siri_in_game.
+ */
+static inline bool
+redwood_audio_should_suspend_passive_siri_mic(bool game_active, UInt32 codec_running,
+    uint32_t codec_decim_val, bool opt_out)
+{
+	return !opt_out && game_active &&
+	    redwood_audio_codec_is_passive_siri(codec_running, codec_decim_val);
+}
+
+#ifndef HAKIOS_AUDIO_PLUGIN_HOST_TEST
+static bool
+codec_gamespace_active_file(void)
+{
+	char buf[128];
+	int fd = open("/private/var/tmp/rw_gamespace_active.state", O_RDONLY);
+	if (fd < 0) {
+		return false;
+	}
+	ssize_t n = read(fd, buf, sizeof(buf) - 1u);
+	close(fd);
+	if (n <= 0) {
+		return false;
+	}
+	buf[n] = '\0';
+	return strstr(buf, "active=1") != NULL;
+}
+#endif
+
+static bool
+codec_siri_game_opt_out(void)
+{
+#ifdef HAKIOS_AUDIO_PLUGIN_HOST_TEST
+	return false;
+#else
+	return access("/var/jb/.audio_keep_siri_in_game", F_OK) == 0;
+#endif
+}
+
+static bool
+codec_query_game_active_cached(bool force)
+{
+#ifdef HAKIOS_AUDIO_PLUGIN_HOST_TEST
+	(void)force;
+	return false;
+#else
+	UInt64 now = mach_absolute_time();
+	UInt64 last = __atomic_load_n(&siri_gate_last_poll_ticks, __ATOMIC_ACQUIRE);
+	UInt64 interval = (ticks_per_frame > 0.0) ? (UInt64)(ticks_per_frame * (Float64)REDWOOD_AUDIO_RATE) : 0ULL;
+	if (!force && last != 0ULL && interval != 0ULL && now >= last && (now - last) < interval) {
+		return __atomic_load_n(&siri_gate_last_game_active, __ATOMIC_RELAXED);
+	}
+	int gm = 0;
+	size_t len = sizeof(gm);
+	bool active = (sysctlbyname("hw.nx789j_game_mode_active", &gm, &len, NULL, 0) == 0 && gm > 0);
+	if (!active) {
+		active = codec_gamespace_active_file();
+	}
+	__atomic_store_n(&siri_gate_last_game_active, active, __ATOMIC_RELEASE);
+	__atomic_store_n(&siri_gate_last_poll_ticks, now, __ATOMIC_RELEASE);
+	return active;
+#endif
+}
+
+static void codec_open(void);
+static void codec_close(void);
+
+static void
+codec_sync_siri_mic_power_gate(bool force_poll)
+{
+	UInt32 run = __atomic_load_n(&codec_running_atomic, __ATOMIC_ACQUIRE);
+	uint32_t decim = codec_current_decim();
+	bool cur_susp = __atomic_load_n(&siri_mic_suspended, __ATOMIC_ACQUIRE) != 0u;
+	if (run == 0u) {
+		return;
+	}
+	bool game_active = codec_query_game_active_cached(force_poll);
+	bool opt_out = game_active ? codec_siri_game_opt_out() : false;
+	bool want_susp = redwood_audio_should_suspend_passive_siri_mic(game_active, run, decim, opt_out);
+	if (want_susp == cur_susp) {
+		return;
+	}
+	pthread_mutex_lock(&lock);
+	run = devices[DEV_IDX_CODEC].running;
+	decim = codec_current_decim();
+	cur_susp = __atomic_load_n(&siri_mic_suspended, __ATOMIC_ACQUIRE) != 0u;
+	want_susp = (run > 0u) && redwood_audio_should_suspend_passive_siri_mic(game_active, run, decim, opt_out);
+	if (want_susp && !cur_susp) {
+		__atomic_store_n(&siri_mic_suspended, 1u, __ATOMIC_RELEASE);
+		codec_close();
+		say("redwood: audio: passive 16kHz Siri mic suspended (game active)\n");
+	} else if (!want_susp && cur_susp) {
+		__atomic_store_n(&siri_mic_suspended, 0u, __ATOMIC_RELEASE);
+		if (run > 0u) {
+			(void)mic_config_to_kernel_locked();
+			codec_open();
+			say("redwood: audio: passive Siri mic resumed (game=%d clients=%u decim=%u)\n",
+			    game_active ? 1 : 0, (unsigned)run, (unsigned)decim);
+		}
+	}
+	pthread_mutex_unlock(&lock);
 }
 
 static inline uint32_t
@@ -2069,6 +2199,12 @@ codec_read(int16_t *samples, UInt32 frames)
 	bool first_samples = false;
 	UInt64 frames_before = 0;
 
+	codec_sync_siri_mic_power_gate(false);
+	if (__atomic_load_n(&siri_mic_suspended, __ATOMIC_ACQUIRE) != 0u) {
+		memset(samples, 0, (size_t)frames * CODEC_INPUT_CHANNELS * sizeof(int16_t));
+		return;
+	}
+
 	if (hw_ch < 1u || hw_ch > 2u) {
 		hw_ch = 1u;
 	}
@@ -2324,19 +2460,40 @@ start_io(__unused AudioServerPlugInDriverRef driver, AudioObjectID object, __unu
 			say("redwood: audio: receiver playing\n");
 		}
 		if (d->object == OBJECT_CODEC) {
-			/*
-			 * Wave-16: push target mic_config (e.g. 2ch stereo 'ster') via /dev/redwood-audio
-			 * BEFORE opening /dev/redwood-mic so kernel mic_ios_thread brings up WCD9395
-			 * directly in the target channel count without a 1ch -> teardown -> 2ch double bring-up.
-			 */
-			bool pre_pushed = mic_config_to_kernel_locked();
-			codec_open();
-			if (!pre_pushed) {
-				(void)mic_config_to_kernel_locked();
+			__atomic_store_n(&codec_running_atomic, d->running, __ATOMIC_RELEASE);
+			bool game_active = codec_query_game_active_cached(true);
+			bool opt_out = game_active ? codec_siri_game_opt_out() : false;
+			if (redwood_audio_should_suspend_passive_siri_mic(game_active, d->running,
+			    codec_current_decim(), opt_out)) {
+				__atomic_store_n(&siri_mic_suspended, 1u, __ATOMIC_RELEASE);
+				say("redwood: audio: passive 16kHz Siri mic deferred (game active)\n");
+			} else {
+				/*
+				 * Wave-16: push target mic_config (e.g. 2ch stereo 'ster') via /dev/redwood-audio
+				 * BEFORE opening /dev/redwood-mic so kernel mic_ios_thread brings up WCD9395
+				 * directly in the target channel count without a 1ch -> teardown -> 2ch double bring-up.
+				 */
+				bool pre_pushed = mic_config_to_kernel_locked();
+				__atomic_store_n(&siri_mic_suspended, 0u, __ATOMIC_RELEASE);
+				codec_open();
+				if (!pre_pushed) {
+					(void)mic_config_to_kernel_locked();
+				}
 			}
 		}
 		mode_changed = sync_voice_mode_locked(true);
 	} else if (d->object == OBJECT_CODEC) {
+		__atomic_store_n(&codec_running_atomic, d->running, __ATOMIC_RELEASE);
+		if (__atomic_load_n(&siri_mic_suspended, __ATOMIC_ACQUIRE) != 0u) {
+			bool pre_pushed = mic_config_to_kernel_locked();
+			__atomic_store_n(&siri_mic_suspended, 0u, __ATOMIC_RELEASE);
+			codec_open();
+			if (!pre_pushed) {
+				(void)mic_config_to_kernel_locked();
+			}
+			say("redwood: audio: passive Siri mic resumed (%u concurrent clients)\n",
+			    (unsigned)d->running);
+		}
 		mode_changed = sync_voice_mode_locked(false);
 	}
 	pthread_mutex_unlock(&lock);
@@ -2359,11 +2516,15 @@ stop_io(__unused AudioServerPlugInDriverRef driver, AudioObjectID object, __unus
 	if (d->running != 0) {
 		if (--d->running == 0) {
 			if (d->object == OBJECT_CODEC) {
-				if (fabs(d->pll_trim_ppm) >= 0.5) {
+				__atomic_store_n(&codec_running_atomic, 0u, __ATOMIC_RELEASE);
+				bool was_susp = __atomic_exchange_n(&siri_mic_suspended, 0u, __ATOMIC_ACQ_REL) != 0u;
+				if (!was_susp && fabs(d->pll_trim_ppm) >= 0.5) {
 					say("redwood: audio: mic PLL final trim %+.1f ppm (int %+.1f ppm)\n",
 					    d->pll_trim_ppm, d->pll_int_ppm);
 				}
-				codec_close();
+				if (!was_susp) {
+					codec_close();
+				}
 			} else if (d->object == OBJECT_RECEIVER) {
 				UInt64 w_now = __atomic_load_n(&written, __ATOMIC_RELAXED);
 				UInt64 r_now = __atomic_load_n(&refused, __ATOMIC_RELAXED);
@@ -2383,6 +2544,16 @@ stop_io(__unused AudioServerPlugInDriverRef driver, AudioObjectID object, __unus
 			}
 			mode_changed = sync_voice_mode_locked(true);
 		} else if (d->object == OBJECT_CODEC) {
+			__atomic_store_n(&codec_running_atomic, d->running, __ATOMIC_RELEASE);
+			bool game_active = codec_query_game_active_cached(true);
+			bool opt_out = game_active ? codec_siri_game_opt_out() : false;
+			if (__atomic_load_n(&siri_mic_suspended, __ATOMIC_ACQUIRE) == 0u &&
+			    redwood_audio_should_suspend_passive_siri_mic(game_active, d->running,
+			        codec_current_decim(), opt_out)) {
+				__atomic_store_n(&siri_mic_suspended, 1u, __ATOMIC_RELEASE);
+				codec_close();
+				say("redwood: audio: passive 16kHz Siri mic re-suspended (game active)\n");
+			}
 			mode_changed = sync_voice_mode_locked(false);
 		}
 	}
@@ -2767,6 +2938,7 @@ double redwood_audio_test_pll_step(double *int_ppm, int64_t fill_frames, int64_t
 bool redwood_audio_test_ref_should_read_w22(int sink_fd, uint32_t want_open, uint32_t ramp_gain_q15);
 void redwood_audio_test_ts_catchup_w22(UInt64 dt, UInt64 steps, Float64 eff_period, Float64 *frac_io, UInt64 *adv_i_out);
 uint32_t redwood_audio_test_voice_mode_for_state(UInt32 eff_spk_src, UInt32 spk_running, UInt32 codec_running, uint32_t codec_decim_val, bool spk_ref_active);
+bool redwood_audio_test_should_suspend_passive_siri_mic(bool game_active, UInt32 codec_running, uint32_t codec_decim_val, bool opt_out);
 bool redwood_audio_test_actuator_should_write(int peak, unsigned *silent_chunks);
 
 AudioServerPlugInDriverRef
@@ -2779,6 +2951,12 @@ uint32_t
 redwood_audio_test_voice_mode_for_state(UInt32 eff_spk_src, UInt32 spk_running, UInt32 codec_running, uint32_t codec_decim_val, bool spk_ref_active)
 {
 	return redwood_audio_voice_mode_for_state(eff_spk_src, spk_running, codec_running, codec_decim_val, spk_ref_active);
+}
+
+bool
+redwood_audio_test_should_suspend_passive_siri_mic(bool game_active, UInt32 codec_running, uint32_t codec_decim_val, bool opt_out)
+{
+	return redwood_audio_should_suspend_passive_siri_mic(game_active, codec_running, codec_decim_val, opt_out);
 }
 
 bool
@@ -2877,6 +3055,10 @@ redwood_audio_test_reset(void)
 	kernel_voice_mode = REDWOOD_AUDIO_VOICE_NORMAL;
 	kernel_audio_route = REDWOOD_AUDIO_ROUTE_SPEAKER;
 	__atomic_store_n(&receiver_io_active, 0u, __ATOMIC_RELEASE);
+	__atomic_store_n(&codec_running_atomic, 0u, __ATOMIC_RELEASE);
+	__atomic_store_n(&siri_mic_suspended, 0u, __ATOMIC_RELEASE);
+	__atomic_store_n(&siri_gate_last_poll_ticks, 0ULL, __ATOMIC_RELEASE);
+	__atomic_store_n(&siri_gate_last_game_active, false, __ATOMIC_RELEASE);
 	__atomic_store_n(&spk_ref_last_read_ticks, 0ULL, __ATOMIC_RELEASE);
 	__atomic_store_n(&kernel_aec_opt_in, 0u, __ATOMIC_RELEASE);
 	bt_hfp_active_cached = false;

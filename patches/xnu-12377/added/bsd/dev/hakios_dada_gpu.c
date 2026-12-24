@@ -4414,6 +4414,7 @@ preempt_say(void)
 }
 
 static uint32_t gpu_current_active_floor(void);
+static inline uint32_t dada_gpu_cap_active_floor_w22(uint32_t active_floor, uint32_t max_idx);
 static bool gpu_apply_effective_speed(uint32_t requested);
 static bool gpu_apply_effective_speed_ex(uint32_t requested, bool wake_idle_bw);
 
@@ -4453,6 +4454,7 @@ preempt_thread(__unused void *parameter, __unused wait_result_t result)
 			uint32_t req = __atomic_load_n(&gpu_last_requested_speed, __ATOMIC_ACQUIRE);
 			uint32_t cur = __atomic_load_n(&gpu_cur_speed, __ATOMIC_ACQUIRE);
 			uint32_t min_i = __atomic_load_n(&gpu_min_idx, __ATOMIC_ACQUIRE);
+			uint32_t max_i = __atomic_load_n(&gpu_max_idx, __ATOMIC_ACQUIRE);
 			uint32_t lock_i = __atomic_load_n(&gpu_lock_idx, __ATOMIC_ACQUIRE);
 			uint32_t top_sp = GPU_SPEEDS > 1u ? GPU_SPEEDS - 1u : 1u;
 			if (gpu_boot_cap_idx >= 1u && gpu_boot_cap_idx < top_sp) {
@@ -4468,7 +4470,7 @@ preempt_thread(__unused void *parameter, __unused wait_result_t result)
 			absolutetime_to_nanoseconds(chk_now - last_floor_chk, &chk_ns);
 			if (last_floor_chk == 0 || chk_ns >= 20u * NSEC_PER_MSEC || r1_burst_due || floor_recheck_now) {
 				last_floor_chk = chk_now;
-				uint32_t fl = gpu_current_active_floor();
+				uint32_t fl = dada_gpu_cap_active_floor_w22(gpu_current_active_floor(), max_i);
 				if ((fl > cur) || (cur > req && fl < cur && min_i == 0 && lock_i == 0)) {
 					bool burst_up = (fl > cur && fl >= top_sp && !gpu_panel_is_dark());
 					(void)gpu_apply_effective_speed_ex(req, false);
@@ -5919,20 +5921,50 @@ dada_gpu_active_floor_index_v70(uint32_t active_floor_cfg, bool panel_dark_or_id
 	    speed_count);
 }
 
+/* W22_GAME_MODE_GPU_PURE_START */
+#define DADA_GPU_GAME_MODE_FLOOR_IDX_W22  7u  /* 607 MHz / bus 6 (8.17 GB/s) */
+
+static inline uint32_t
+dada_gpu_game_mode_floor_cfg_w22(uint32_t base_cfg, bool gm_active)
+{
+	if (!gm_active || base_cfg == 0u) {
+		return base_cfg;
+	}
+	return (base_cfg < DADA_GPU_GAME_MODE_FLOOR_IDX_W22)
+	    ? DADA_GPU_GAME_MODE_FLOOR_IDX_W22 : base_cfg;
+}
+
+/* w22 Bug #2 fix: cap automatic active_floor against runtime max_idx so
+ * RedMagicControl/user gpu_max_mhz (e.g. 660 MHz idx 8) is never pierced by
+ * active_floor bursts (e.g. 734/1100 MHz + bus 8/11). Explicit gpu_min_idx /
+ * gpu_lock_idx overrides and max_idx == 0 (uncapped) are preserved verbatim. */
+static inline uint32_t
+dada_gpu_cap_active_floor_w22(uint32_t active_floor, uint32_t max_idx)
+{
+	if (max_idx >= 1u && active_floor > max_idx) {
+		return max_idx;
+	}
+	return active_floor;
+}
+/* W22_GAME_MODE_GPU_PURE_END */
+
 static uint32_t
 gpu_current_active_floor(void)
 {
 	extern int hakios_dada_cpu_soc_temp_dc(void) __attribute__((weak));
+	extern bool hakios_dada_cpu_game_mode_active(void) __attribute__((weak));
 	bool dark_or_idle = __atomic_load_n(&gpu_slumbering, __ATOMIC_ACQUIRE) ||
 	    __atomic_load_n(&gpu_idle_bw, __ATOMIC_ACQUIRE) ||
 	    gpu_panel_is_dark();
 	int32_t temp_dc = (hakios_dada_cpu_soc_temp_dc != NULL) ? (int32_t)hakios_dada_cpu_soc_temp_dc() : -2730;
+	bool gm_active = (hakios_dada_cpu_game_mode_active != NULL) && hakios_dada_cpu_game_mode_active();
+	uint32_t eff_floor_cfg = dada_gpu_game_mode_floor_cfg_w22(gpu_active_floor_get(), gm_active);
 	uint64_t now_ns = 0;
 
 	absolutetime_to_nanoseconds(mach_absolute_time(), &now_ns);
 	uint64_t r1_since_eff = gpu_r1_hw_busy()
 	    ? __atomic_load_n(&gpu_r1_active_since_ns, __ATOMIC_ACQUIRE) : 0ull;
-	uint32_t base_floor = dada_gpu_active_floor_index_v70(gpu_active_floor_get(), dark_or_idle, temp_dc,
+	uint32_t base_floor = dada_gpu_active_floor_index_v70(eff_floor_cfg, dark_or_idle, temp_dc,
 	    (int32_t)gpu_active_hot_dc, now_ns,
 	    __atomic_load_n(&gpu_last_mid_ns, __ATOMIC_ACQUIRE),
 	    __atomic_load_n(&gpu_last_heavy_ns, __ATOMIC_ACQUIRE),
@@ -6028,7 +6060,8 @@ gpu_apply_effective_speed_ex(uint32_t requested, bool wake_idle_bw)
 	uint32_t min_i = __atomic_load_n(&gpu_min_idx, __ATOMIC_ACQUIRE);
 	uint32_t max_i = __atomic_load_n(&gpu_max_idx, __ATOMIC_ACQUIRE);
 	uint32_t lock_i = __atomic_load_n(&gpu_lock_idx, __ATOMIC_ACQUIRE);
-	uint32_t eff_min = min_i > active_floor ? min_i : active_floor;
+	uint32_t capped_floor = dada_gpu_cap_active_floor_w22(active_floor, max_i);
+	uint32_t eff_min = min_i > capped_floor ? min_i : capped_floor;
 	uint32_t eff = dada_gpu_clamp_speed_index(requested, eff_min, max_i, lock_i, GPU_SPEEDS);
 
 	if (eff == 0 || !core_powered || !gmu_runs) {

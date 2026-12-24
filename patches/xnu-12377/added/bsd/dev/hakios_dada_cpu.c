@@ -578,6 +578,9 @@ static volatile uint32_t g_stat_prime_max_opp_khz; /* v58-w47: highest SCMI OPP 
 static volatile uint32_t g_stat_prime_turbo_hits;  /* v58-w47: ticks where 1T >hw_sustained OPP succeeded */
 static volatile int      g_dark_cap_en = 1;        /* v58-w49: 0=off, 1=dark-standby Oryon sweet-spot cap */
 static volatile int      g_touch_hold_decay = 1;   /* w21: 0=legacy redwood_touch_last, 1=600 ms hold decay + C4 gate */
+static volatile int      g_game_mode_bridge = 1;   /* w22: 0=off, 1=bridge Apple TF_GAME_MODE to SM8750 DVFS/sched */
+static volatile uint32_t g_gov_gm_pending;         /* w22: instant wake on TF_GAME_MODE transition / sysctl toggle */
+static volatile uint32_t g_stat_gm_active;         /* w22: effective bridge active (0/1), read by GPU & sysctl */
 static volatile uint64_t g_stat_dark_caps;         /* v58-w49: dark-standby CPU clock cap clamp hits */
 
 static inline bool dada_cpu_touch_hint_allowed_w22(bool gov_running, bool panel_dark);
@@ -667,6 +670,25 @@ int
 hakios_dada_cpu_soc_temp_dc(void)
 {
 	return (int)g_soc_temp_dc;
+}
+
+bool hakios_dada_cpu_game_mode_active(void);
+
+bool
+hakios_dada_cpu_game_mode_active(void)
+{
+	return __atomic_load_n(&g_stat_gm_active, __ATOMIC_ACQUIRE) != 0u;
+}
+
+void hakios_dada_cpu_game_mode_notify(uint32_t active_tasks);
+
+void
+hakios_dada_cpu_game_mode_notify(__unused uint32_t active_tasks)
+{
+	__atomic_store_n(&g_gov_gm_pending, 1u, __ATOMIC_RELEASE);
+	if (__atomic_load_n(&g_gov_running, __ATOMIC_ACQUIRE)) {
+		thread_wakeup((event_t)&g_gov_wake_event);
+	}
 }
 
 /* ---- Pure CPU profile & ceiling calculation (host-testable, FP_ARITH=0) ------------------------- */
@@ -4627,6 +4649,71 @@ dada_bright_cl5_inhibit_update_v72(struct dada_bright_cl5_inhibit_w24 *st, bool 
 }
 /* ---- End pure v72 frequency-scaled compute-burst & light-load bright CL5 guard ---- */
 
+/* W22_GAME_MODE_CPU_PURE_START */
+/*
+ * Pure-integer native Apple Game Mode (TF_GAME_MODE) DVFS bridge helpers (FP_ARITH=0):
+ *   - Strictly gated by master switch (hw.nx789j_game_mode_bridge), active TF_GAME_MODE
+ *     task count > 0, bright screen (!panel_dark), non-Eco (eff_mode != 2), and safe
+ *     battery thermal envelope (batt_therm_lvl < 2).
+ *   - Never mutates user g_cpu_profile, never downgrades profile 2 (Gaming/Diablo),
+ *     never bypasses explicit RedMagicControl caps or SoC/battery thermal throttles,
+ *     and never forces physical fan/RGB changes.
+ */
+static inline bool
+dada_game_mode_bridge_active_w22(int bridge_en, uint32_t active_tasks, bool panel_dark,
+    int eff_mode, uint32_t batt_therm_lvl)
+{
+	return bridge_en != 0 && active_tasks > 0u && !panel_dark &&
+	    eff_mode != 2 && batt_therm_lvl < 2u;
+}
+
+static inline int
+dada_game_mode_eff_profile_w22(int base_profile, bool gm_active)
+{
+	return (gm_active && base_profile < 1) ? 1 : base_profile;
+}
+
+static inline uint32_t
+dada_game_mode_sleep_ms_w22(uint32_t sleep_ms, bool panel_dark, bool gm_active)
+{
+	if (gm_active && !panel_dark && sleep_ms > WINDOW_MS) {
+		return WINDOW_MS;
+	}
+	return sleep_ms;
+}
+
+static inline bool
+dada_game_mode_prime_damp_bypass_w22(bool gm_active, bool panel_dark,
+    int32_t soc_temp_dc, uint32_t batt_therm_lvl)
+{
+	if (!gm_active || panel_dark || batt_therm_lvl != 0u) {
+		return false;
+	}
+	return (soc_temp_dc <= -2000 || soc_temp_dc >= 1500 || soc_temp_dc < DADA_PRIME_DAMP_COOL_DC_W46);
+}
+
+static inline uint32_t
+dada_game_mode_bright_gpu_action_w22(uint32_t bright_action, bool gm_active)
+{
+	return gm_active ? 0u : bright_action;
+}
+
+static inline bool
+dada_game_mode_cl5_inhibit_w22(bool base_inh, bool cl5_backoff_en, bool panel_dark, bool gm_active)
+{
+	if (!panel_dark && cl5_backoff_en && gm_active) {
+		return true;
+	}
+	return base_inh;
+}
+
+static inline bool
+dada_game_mode_quiet_light_guard_w22(bool quiet_light, bool gm_active)
+{
+	return gm_active ? false : quiet_light;
+}
+/* W22_GAME_MODE_CPU_PURE_END */
+
 /* Pure-integer GPU DVFS step helper: when screen is on and GPU load spikes >70%
  * (e.g. app-launch zoom/blur after tap boost ends), jump immediately to at least
  * gpu_boost (734 MHz) instead of crawling from 342 MHz over 100+ ms, while keeping
@@ -4764,6 +4851,10 @@ governor_thread(void *arg __unused, wait_result_t w __unused)
 	uint32_t boot_max_khz = 2400000;
 	struct dada_cpu_profile_cfg pcfg;
 	uint32_t cfg_gen_seen = g_cpu_cfg_gen;
+	extern uint32_t task_game_mode_active_count(void) __attribute__((weak));
+	extern void hakios_cpu_idle_set_game_mode(bool active) __attribute__((weak));
+	int applied_profile;
+	bool last_gm_active = false;
 	{
 		uint32_t max_mhz = 660;
 		uint32_t boot_prof_arg = 1;
@@ -4798,6 +4889,7 @@ governor_thread(void *arg __unused, wait_result_t w __unused)
 		level[d] = dada_cpu_init_level_w24(dom[d].now, dom[d].top_sustained, dom[d].levels);
 		cap[d] = dom[d].top_sustained;
 	}
+	applied_profile = g_cpu_profile;
 	if (domains > 1u && dom[1].levels > 0u) {
 		g_stat_prime_max_opp_khz = dom[1].khz[dom[1].levels - 1u];
 	}
@@ -4876,6 +4968,12 @@ governor_thread(void *arg __unused, wait_result_t w __unused)
 			    hakios_dada_camera_streaming());
 			sleep_ms = dada_gov_sleep_ms_w28(sleep_ms, dark_sleep, cam_live_sleep || cold_boot_boost, wake_grace_ticks > 0u);
 			sleep_ms = dada_gov_sleep_ms_w46(sleep_ms, dark_sleep, compute_burst);
+			{
+				uint32_t gm_tasks_sleep = (task_game_mode_active_count != NULL) ? task_game_mode_active_count() : 0u;
+				bool gm_sleep = dada_game_mode_bridge_active_w22(g_game_mode_bridge, gm_tasks_sleep,
+				    dark_sleep, g_gov_eff, g_batt_therm_en != 0 ? batt_therm_lvl : 0u);
+				sleep_ms = dada_game_mode_sleep_ms_w22(sleep_ms, dark_sleep, gm_sleep);
+			}
 			if (sleep_ms <= WINDOW_MS) {
 				leeway_ms = 0u;
 			} else if (leeway_ms == 0u) {
@@ -4887,7 +4985,8 @@ governor_thread(void *arg __unused, wait_result_t w __unused)
 
 		if (!__atomic_load_n(&g_gov_touch_pending, __ATOMIC_ACQUIRE) &&
 		    !__atomic_load_n(&g_gov_panel_wake_pending, __ATOMIC_ACQUIRE) &&
-		    !__atomic_load_n(&g_gov_gpu_burst_pending, __ATOMIC_ACQUIRE)) {
+		    !__atomic_load_n(&g_gov_gpu_burst_pending, __ATOMIC_ACQUIRE) &&
+		    !__atomic_load_n(&g_gov_gm_pending, __ATOMIC_ACQUIRE)) {
 			if (leeway_ms != 0u) {
 				uint64_t deadline = 0, leeway_abs = 0;
 				clock_interval_to_deadline(sleep_ms, NSEC_PER_MSEC, &deadline);
@@ -4899,7 +4998,8 @@ governor_thread(void *arg __unused, wait_result_t w __unused)
 			}
 			if (__atomic_load_n(&g_gov_touch_pending, __ATOMIC_ACQUIRE) ||
 			    __atomic_load_n(&g_gov_panel_wake_pending, __ATOMIC_ACQUIRE) ||
-			    __atomic_load_n(&g_gov_gpu_burst_pending, __ATOMIC_ACQUIRE)) {
+			    __atomic_load_n(&g_gov_gpu_burst_pending, __ATOMIC_ACQUIRE) ||
+			    __atomic_load_n(&g_gov_gm_pending, __ATOMIC_ACQUIRE)) {
 				clear_wait(current_thread(), THREAD_AWAKENED);
 			} else {
 				thread_block(THREAD_CONTINUE_NULL);
@@ -4908,6 +5008,7 @@ governor_thread(void *arg __unused, wait_result_t w __unused)
 		bool touch_woken = (__atomic_exchange_n(&g_gov_touch_pending, 0u, __ATOMIC_ACQ_REL) != 0u);
 		bool panel_woken = (__atomic_exchange_n(&g_gov_panel_wake_pending, 0u, __ATOMIC_ACQ_REL) != 0u);
 		bool gpu_burst_woken = (__atomic_exchange_n(&g_gov_gpu_burst_pending, 0u, __ATOMIC_ACQ_REL) != 0u);
+		bool gm_woken = (__atomic_exchange_n(&g_gov_gm_pending, 0u, __ATOMIC_ACQ_REL) != 0u);
 		if (touch_woken) {
 			__atomic_add_fetch(&g_stat_touch_wakes, 1ull, __ATOMIC_RELAXED);
 			uint32_t blvl = (g_batt_therm_en != 0) ? batt_therm_lvl : 0u;
@@ -4919,7 +5020,7 @@ governor_thread(void *arg __unused, wait_result_t w __unused)
 		now = mach_absolute_time();
 		elapsed = now - at_was;
 		bool short_sample = (elapsed < window / 2);
-		if (short_sample && !touch_woken && !panel_woken && !gpu_burst_woken) {
+		if (short_sample && !touch_woken && !panel_woken && !gpu_burst_woken && !gm_woken) {
 			continue;
 		}
 		uint32_t window_ms = WINDOW_MS;
@@ -4976,18 +5077,31 @@ governor_thread(void *arg __unused, wait_result_t w __unused)
 		}
 
 		int fan_duty_now = (redwood_rm_fan_active_duty != NULL) ? redwood_rm_fan_active_duty() : 0;
+		bool panel_dark_early = hakios_dada_panel_is_off != NULL && hakios_dada_panel_is_off();
+		uint32_t gm_tasks = (task_game_mode_active_count != NULL) ? task_game_mode_active_count() : 0u;
+		bool gm_active = dada_game_mode_bridge_active_w22(g_game_mode_bridge, gm_tasks,
+		    panel_dark_early, g_gov_eff, g_batt_therm_en != 0 ? batt_therm_lvl : 0u);
+		int eff_profile = dada_game_mode_eff_profile_w22(g_cpu_profile, gm_active);
+		__atomic_store_n(&g_stat_gm_active, gm_active ? 1u : 0u, __ATOMIC_RELEASE);
+		if (gm_active != last_gm_active) {
+			last_gm_active = gm_active;
+			if (hakios_cpu_idle_set_game_mode != NULL) {
+				hakios_cpu_idle_set_game_mode(gm_active);
+			}
+		}
 		int32_t any_too_hot_eff = dada_any_too_hot_dc_w52(nx789j, any_too_hot_explicit,
-		    any_too_hot, g_cpu_profile, fan_duty_now);
+		    any_too_hot, eff_profile, fan_duty_now);
 
 		/* Live CPU profile / frequency ceiling update via sysctl hw.nx789j_cpu_* (0 B cmdline) */
 		{
 			uint32_t gen = g_cpu_cfg_gen;
-			if (gen != cfg_gen_seen) {
+			if (gen != cfg_gen_seen || eff_profile != applied_profile) {
 				cfg_gen_seen = gen;
-				dada_cpu_profile_params(g_cpu_profile, boot_max_khz, g_cpu_max_khz_override,
+				applied_profile = eff_profile;
+				dada_cpu_profile_params(eff_profile, boot_max_khz, g_cpu_max_khz_override,
 				    g_prime_max_khz_override, hot, cool, too_hot, therm_split != 0, &pcfg);
 				any_too_hot_eff = dada_any_too_hot_dc_w52(nx789j, any_too_hot_explicit,
-				    any_too_hot, g_cpu_profile, fan_duty_now);
+				    any_too_hot, eff_profile, fan_duty_now);
 				for (uint32_t d = 0; d < domains; d++) {
 					uint32_t lim = (d == 1) ? pcfg.prime_max_khz : pcfg.perf_max_khz;
 					uint32_t new_top = dada_cpu_level_for_max_khz(dom[d].khz, dom[d].levels,
@@ -4999,8 +5113,8 @@ governor_thread(void *arg __unused, wait_result_t w __unused)
 						cap[d] = new_top;
 					}
 				}
-				say("the governor: profile=%d applied -> perf<=%u kHz (L%u) prime<=%u kHz (L%u) therm=%d/%d/%d\n",
-				    g_cpu_profile,
+				say("the governor: profile=%d (eff=%d gm=%u/%u) applied -> perf<=%u kHz (L%u) prime<=%u kHz (L%u) therm=%d/%d/%d\n",
+				    g_cpu_profile, eff_profile, gm_tasks, gm_active ? 1u : 0u,
 				    domains > 0 ? dom[0].khz[dom[0].top_sustained] : 0u,
 				    domains > 0 ? dom[0].top_sustained : 0u,
 				    domains > 1 ? dom[1].khz[dom[1].top_sustained] : 0u,
@@ -5022,7 +5136,7 @@ governor_thread(void *arg __unused, wait_result_t w __unused)
 					int32_t t = !therm_split ? temp : d == 0 ? hottest_of(0, 1, 14) : d == 1 ? hottest_of(1, 1, 6) : temp;
 					dom_temp[d] = t;
 					cap[d] = dada_cpu_thermal_step_cap_w52(nx789j, therm_split != 0,
-					    g_cpu_profile, fan_duty_now, d, t, temp,
+					    eff_profile, fan_duty_now, d, t, temp,
 					    pcfg.cpu_hot_dc, pcfg.cpu_cool_dc, pcfg.cpu_too_hot_dc,
 					    any_too_hot_eff, cap[d], dom[d].top_sustained);
 				}
@@ -5031,7 +5145,7 @@ governor_thread(void *arg __unused, wait_result_t w __unused)
 					g_gpu_temp_dc = gpu_temp;
 				}
 				gpu_cap = dada_gpu_thermal_step_cap_v68(nx789j, therm_split != 0,
-				    g_cpu_profile, fan_duty_now, gpu_temp, temp,
+				    eff_profile, fan_duty_now, gpu_temp, temp,
 				    hot, cool, too_hot, any_too_hot_eff, gpu_cap, GPU_LOW, gpu_high);
 				/* Battery / chassis closed-loop thermal state (sampled every 500 ms bright / every deep tick) */
 				if (ticks % 25 == 0 || sleep_ms >= 1000u) {
@@ -5052,13 +5166,13 @@ governor_thread(void *arg __unused, wait_result_t w __unused)
 					}
 					uint32_t next_blvl = nx789j
 					    ? dada_batt_therm_next_level_w30(&batt_therm_st, g_batt_therm_en != 0,
-					          g_cpu_profile, fan_duty_now, batt_dc, therm_uptime_s, batt_therm_lvl)
+					          eff_profile, fan_duty_now, batt_dc, therm_uptime_s, batt_therm_lvl)
 					    : dada_batt_therm_next_level_v56(g_batt_therm_en != 0,
-					          g_cpu_profile, fan_duty_now, batt_dc, batt_therm_lvl);
+					          eff_profile, fan_duty_now, batt_dc, batt_therm_lvl);
 					if (next_blvl != batt_therm_lvl) {
 						say("the governor: batt_therm L%u -> L%u (batt=%d.%d C iOS_cap=%d C profile=%d fan=%d%%)\n",
 						    batt_therm_lvl, next_blvl, batt_dc / 10,
-						    (batt_dc < 0 ? -batt_dc : batt_dc) % 10, cap_c, g_cpu_profile, fan_duty_now);
+						    (batt_dc < 0 ? -batt_dc : batt_dc) % 10, cap_c, eff_profile, fan_duty_now);
 						batt_therm_lvl = next_blvl;
 					}
 					__atomic_store_n(&g_batt_therm_lvl, batt_therm_lvl, __ATOMIC_RELEASE);
@@ -5088,6 +5202,19 @@ governor_thread(void *arg __unused, wait_result_t w __unused)
 
 		/* touch boost (dadaboost); suppressed when display is off & shortened when chassis is warm */
 		bool panel_dark = hakios_dada_panel_is_off != NULL && hakios_dada_panel_is_off();
+		bool gm_active_now = dada_game_mode_bridge_active_w22(g_game_mode_bridge, gm_tasks,
+		    panel_dark, g_gov_eff, g_batt_therm_en != 0 ? batt_therm_lvl : 0u);
+		if (gm_active_now != gm_active) {
+			gm_active = gm_active_now;
+			eff_profile = dada_game_mode_eff_profile_w22(g_cpu_profile, gm_active);
+			__atomic_store_n(&g_stat_gm_active, gm_active ? 1u : 0u, __ATOMIC_RELEASE);
+			if (gm_active != last_gm_active) {
+				last_gm_active = gm_active;
+				if (hakios_cpu_idle_set_game_mode != NULL) {
+					hakios_cpu_idle_set_game_mode(gm_active);
+				}
+			}
+		}
 		bool cam_live = (!panel_dark && hakios_dada_camera_streaming != NULL && hakios_dada_camera_streaming());
 		if (panel_dark) {
 			if (dark_ticks < 1000) dark_ticks++;
@@ -5110,10 +5237,10 @@ governor_thread(void *arg __unused, wait_result_t w __unused)
 		struct dada_batt_therm_caps bcaps;
 		if (nx789j) {
 			dada_batt_therm_caps_w30(g_batt_therm_en != 0 ? batt_therm_lvl : 0u,
-			    g_cpu_profile, fan_duty_now, &bcaps);
+			    eff_profile, fan_duty_now, &bcaps);
 		} else {
 			dada_batt_therm_caps_v56(g_batt_therm_en != 0 ? batt_therm_lvl : 0u,
-			    g_cpu_profile, fan_duty_now, &bcaps);
+			    eff_profile, fan_duty_now, &bcaps);
 		}
 		uint32_t touch_stage = 0u;
 		uint64_t touch_since_ns = UINT64_MAX;
@@ -5126,7 +5253,7 @@ governor_thread(void *arg __unused, wait_result_t w __unused)
 
 			absolutetime_to_nanoseconds(now - t_last_gov, &since);
 			touch_since_ns = since;
-			touch_stage = dada_touch_boost_stage_v28(eff_mode, g_cpu_profile, since, touch_boost_ms);
+			touch_stage = dada_touch_boost_stage_v28(eff_mode, eff_profile, since, touch_boost_ms);
 			touch_stage = dada_touch_boost_apply_batt_v54(touch_stage, bcaps.touch_cap, since, touch_boost_ms);
 		}
 		if (!panel_dark) {
@@ -5212,7 +5339,7 @@ governor_thread(void *arg __unused, wait_result_t w __unused)
 			if (d == 1u) {
 				int32_t prime_t = (dom_temp[1] > -2000 && dom_temp[1] < 1500) ? dom_temp[1] : temp;
 				eff_cap[d] = dada_cpu_prime_sc_turbo_cap_w52(g_prime_turbo_en != 0,
-				    g_cpu_profile, panel_dark, compute_burst, eff_cap[d],
+				    eff_profile, panel_dark, compute_burst, eff_cap[d],
 				    dom[d].top_sustained, dom[d].hw_sustained, dom[d].levels, dom[d].khz,
 				    g_prime_max_khz_override, domains > 0u ? busy_sum[0] : 0u, busy_sum[1],
 				    prime_t, batt_dc, g_batt_therm_en != 0 ? batt_therm_lvl : 0u, fan_duty_now);
@@ -5225,9 +5352,9 @@ governor_thread(void *arg __unused, wait_result_t w __unused)
 				}
 			}
 			uint32_t pre_dark_cap = eff_cap[d];
-			eff_cap[d] = dada_cpu_dark_cap_lvl_w49(g_dark_cap_en != 0, eff_mode, g_cpu_profile, d,
+			eff_cap[d] = dada_cpu_dark_cap_lvl_w49(g_dark_cap_en != 0, eff_mode, eff_profile, d,
 			    panel_dark, eff_cap[d], dom[d].levels, dom[d].khz);
-			uint32_t eff_busy = dada_cpu_eff_busy_v56(eff_mode, g_cpu_profile, d,
+			uint32_t eff_busy = dada_cpu_eff_busy_v56(eff_mode, eff_profile, d,
 			    busy[d], busy_sum[d], panel_dark, touch_stage);
 			if (!short_sample) {
 				cpu_ema[d] = dada_cpu_ema_update_v56(cpu_ema[d], eff_busy, window_ms);
@@ -5236,12 +5363,12 @@ governor_thread(void *arg __unused, wait_result_t w __unused)
 			}
 			int32_t knee_batt_dc = nx789j ? dada_batt_dc_for_knee_w30(batt_dc) : batt_dc;
 			uint32_t knee_khz = dada_cpu_knee_khz_v56(eff_mode, d, knee_batt_dc, fan_duty_now);
-			uint32_t down_hyst = dada_cpu_down_hyst_w52(eff_mode, g_cpu_profile, panel_dark, touch_stage,
+			uint32_t down_hyst = dada_cpu_down_hyst_w52(eff_mode, eff_profile, panel_dark, touch_stage,
 			    dom[d].khz[level[d]], knee_khz, eff_busy, window_ms, compute_burst);
-			uint64_t want_khz = dada_cpu_target_khz_v72(eff_mode, g_cpu_profile, d,
+			uint64_t want_khz = dada_cpu_target_khz_v72(eff_mode, eff_profile, d,
 			    dom[d].khz[level[d]], eff_busy, cpu_ema[d], cpu_demand_khz[d], busy_sum[d],
 			    panel_dark, touch_stage, knee_batt_dc, fan_duty_now, compute_burst);
-			uint64_t burst_floor_khz = dada_cpu_burst_floor_khz_w23e(eff_mode, g_cpu_profile, d,
+			uint64_t burst_floor_khz = dada_cpu_burst_floor_khz_w23e(eff_mode, eff_profile, d,
 			    eff_busy, knee_khz, panel_dark, g_batt_therm_en != 0 ? batt_therm_lvl : 0u,
 			    touch_since_ns, gburst_since_ns);
 			if (burst_floor_khz > want_khz) {
@@ -5256,8 +5383,8 @@ governor_thread(void *arg __unused, wait_result_t w __unused)
 				want++;
 			}
 			if (boost_khz != 0) {
-				uint32_t s1_khz = dada_cpu_touch_boost_khz_v28(eff_mode, g_cpu_profile, boost_khz, d, 1u);
-				uint32_t eff_boost = dada_cpu_touch_boost_khz_v28(eff_mode, g_cpu_profile, boost_khz, d, touch_stage);
+				uint32_t s1_khz = dada_cpu_touch_boost_khz_v28(eff_mode, eff_profile, boost_khz, d, 1u);
+				uint32_t eff_boost = dada_cpu_touch_boost_khz_v28(eff_mode, eff_profile, boost_khz, d, touch_stage);
 
 				while (s1_bwant < dom[d].top_sustained && dom[d].khz[s1_bwant] < s1_khz) {
 					s1_bwant++;
@@ -5276,9 +5403,11 @@ governor_thread(void *arg __unused, wait_result_t w __unused)
 			if (d == 1u) {
 				uint32_t knee_lvl = dada_cpu_level_for_max_khz(dom[d].khz, dom[d].levels,
 				    dom[d].top_sustained, knee_khz);
-				uint32_t damped = dada_cpu_prime_ramp_damp_lvl_w46(eff_mode, g_cpu_profile, d,
+				uint32_t damped = dada_cpu_prime_ramp_damp_lvl_w46(eff_mode, eff_profile, d,
 				    panel_dark, touch_stage, temp, fan_duty_now, level[d], want, knee_lvl,
-				    eff_cap[d], dom[d].khz, compute_burst);
+				    eff_cap[d], dom[d].khz,
+				    compute_burst || dada_game_mode_prime_damp_bypass_w22(gm_active, panel_dark, temp,
+				        g_batt_therm_en != 0 ? batt_therm_lvl : 0u));
 				if (damped < want) {
 					want = damped;
 					__atomic_add_fetch(&g_stat_prime_ramp_damps, 1ull, __ATOMIC_RELAXED);
@@ -5289,7 +5418,7 @@ governor_thread(void *arg __unused, wait_result_t w __unused)
 				    dom[d].top_sustained, knee_khz);
 				uint32_t soft_touch = dada_soft_cap_touch_stage_w30(touch_stage, burst_floor_khz,
 				    temp, dom_temp[d]);
-				uint32_t capped = dada_cpu_thermal_soft_cap_lvl_w46(eff_mode, g_cpu_profile, d,
+				uint32_t capped = dada_cpu_thermal_soft_cap_lvl_w46(eff_mode, eff_profile, d,
 				    panel_dark, soft_touch, gov_uptime_s, temp, dom_temp[d], fan_duty_now,
 				    want, knee_lvl, eff_cap[d], dom[d].khz);
 				if (capped < want) {
@@ -5341,13 +5470,14 @@ governor_thread(void *arg __unused, wait_result_t w __unused)
 				hakios_cpu_idle_set_boot_boost(cold_boot_boost);
 			}
 			quiet_light = (window_ms <= WINDOW_MS)
-			    ? dada_quiet_light_update_v56(eff_mode, g_cpu_profile, panel_dark,
+			    ? dada_quiet_light_update_v56(eff_mode, eff_profile, panel_dark,
 			          touch_stage, p0_dem, p1_dem, gpu_ema, &quiet_light_ticks)
-			    : dada_quiet_light_update_w22(eff_mode, g_cpu_profile, panel_dark,
+			    : dada_quiet_light_update_w22(eff_mode, eff_profile, panel_dark,
 			          touch_stage, p0_dem, p1_dem, gpu_ema, window_ms, &quiet_light_ticks);
 			quiet_light = dada_quiet_light_guard_w28(quiet_light, panel_dark, cam_live || cold_boot_boost,
 			    wake_grace_ticks > 0u);
 			quiet_light = dada_quiet_light_guard_w46(quiet_light, compute_burst);
+			quiet_light = dada_game_mode_quiet_light_guard_w22(quiet_light, gm_active);
 			if (hakios_cpu_idle_set_quiet_light != NULL) {
 				hakios_cpu_idle_set_quiet_light(quiet_light);
 			}
@@ -5368,6 +5498,7 @@ governor_thread(void *arg __unused, wait_result_t w __unused)
 				inh = dada_bright_cl5_inhibit_ext_w30(&cl5_inh, g_cl5_backoff_en != 0,
 				    panel_dark, p0_real_c ? p0_ema : 0u, p1_real_c ? p1_ema : 0u, gpu_ema,
 				    touch_since_ns, gburst_since_ns);
+				inh = dada_game_mode_cl5_inhibit_w22(inh, g_cl5_backoff_en != 0, panel_dark, gm_active);
 				g_stat_cl5_busy_inh = inh ? 1u : 0u;
 				if (hakios_psci_set_bright_cl5_inhibit != NULL) {
 					hakios_psci_set_bright_cl5_inhibit(inh);
@@ -5380,10 +5511,10 @@ governor_thread(void *arg __unused, wait_result_t w __unused)
 		if (bcaps.gpu_max_idx != 0u && bcaps.gpu_max_idx < eff_gpu_cap) {
 			eff_gpu_cap = MAX(bcaps.gpu_max_idx, gpu_low);
 		}
-		uint32_t s1_gpu_boost = dada_gpu_touch_boost_idx_v28(eff_mode, g_cpu_profile, gpu_boost, 1u);
+		uint32_t s1_gpu_boost = dada_gpu_touch_boost_idx_v28(eff_mode, eff_profile, gpu_boost, 1u);
 		bool gburst_active = (!panel_dark && gburst_since_ns < DADA_GPU_BURST_CPU_WIN_NS_W23E);
 		{
-			uint32_t eff_gpu_boost = dada_gpu_touch_boost_idx_v28(eff_mode, g_cpu_profile, gpu_boost, touch_stage);
+			uint32_t eff_gpu_boost = dada_gpu_touch_boost_idx_v28(eff_mode, eff_profile, gpu_boost, touch_stage);
 			uint32_t eff_gpu_mid = (eff_mode >= 2) ? 8u : 9u;
 			if (!short_sample || panel_dark) {
 				gpu_sustained = dada_gpu_bridge_update_w54(&gbridge_st, eff_mode, panel_dark,
@@ -5394,7 +5525,7 @@ governor_thread(void *arg __unused, wait_result_t w __unused)
 			uint32_t want = (eff_mode <= 0)
 			    ? dada_gpu_next_level(panel_dark, boosted, gpu, gpu_busy,
 			          gpu_low, eff_gpu_cap, gpu_boost, gpu_speeds, &gpu_down)
-			    : dada_gpu_next_level_v70(eff_mode, g_cpu_profile, panel_dark, touch_stage, gburst_active,
+			    : dada_gpu_next_level_v70(eff_mode, eff_profile, panel_dark, touch_stage, gburst_active,
 			          gpu_sustained, eff_blvl_gpu, gpu_temp, gpu, gpu_busy, gpu_ema,
 			          gpu_low, eff_gpu_cap, eff_gpu_boost, eff_gpu_mid, gpu_speeds, &gpu_down);
 			if (short_sample && (touch_woken || gpu_burst_woken)) {
@@ -5418,6 +5549,7 @@ governor_thread(void *arg __unused, wait_result_t w __unused)
 			}
 			uint32_t bright_action = dada_gpu_bright_idle_action_v54(g_gpu_bright_slumber,
 			    panel_dark, boosted, gpu_busy, gpu_ema, bright_gpu_idle_ticks);
+			bright_action = dada_game_mode_bright_gpu_action_w22(bright_action, gm_active);
 
 			bool dark_gpu_ready = dada_dark_gpu_slumber_ready_w29(panel_dark, gpu_busy, short_sample,
 			    &dark_gpu_idle_ticks);
@@ -5792,7 +5924,7 @@ sysctl_nx789j_cpu_stats(__unused struct sysctl_oid *oidp, __unused void *arg1, _
 	extern int hakios_prime_bias_get(void) __attribute__((weak));
 	extern uint64_t hakios_prime_cpu_mask(void) __attribute__((weak));
 	extern void hakios_prime_sched_stats(uint64_t *to_prime, uint64_t *to_perf, uint64_t *hint_migr) __attribute__((weak));
-	char buf[1024];
+	char buf[1280];
 	uint64_t c4 = 0, cl5 = 0, perr = 0;
 	uint64_t cl5_c0 = 0, cl5_c1 = 0, cl5_den = 0;
 	uint32_t osi_on = 0, c0_m = 0, c0_fb = 0;
@@ -5921,6 +6053,25 @@ sysctl_nx789j_cpu_stats(__unused struct sysctl_oid *oidp, __unused void *arg1, _
 		    g_dark_cap_en, g_stat_gpu_bridge);
 		if (extra5 > 0) {
 			len += extra5;
+		}
+	}
+	if (len > 0 && (size_t)len < sizeof(buf) - 1u) {
+		extern uint32_t task_game_mode_active_count(void) __attribute__((weak));
+		extern uint64_t task_game_mode_entry_count(void) __attribute__((weak));
+		extern void hakios_prime_sched_stats_w22(uint64_t *gm_prime, uint64_t *gm_bg_defer, uint32_t *gm_active) __attribute__((weak));
+		uint32_t gm_t = (task_game_mode_active_count != NULL) ? task_game_mode_active_count() : 0u;
+		uint64_t gm_ent = (task_game_mode_entry_count != NULL) ? task_game_mode_entry_count() : 0ull;
+		uint64_t gm_p = 0ull, gm_bg = 0ull;
+		uint32_t gm_sa = 0u;
+		if (hakios_prime_sched_stats_w22 != NULL) {
+			hakios_prime_sched_stats_w22(&gm_p, &gm_bg, &gm_sa);
+		}
+		int extra6 = snprintf(buf + len, sizeof(buf) - (size_t)len,
+		    " gm=%u/%u/%llu/%llu/%llu",
+		    gm_t, __atomic_load_n(&g_stat_gm_active, __ATOMIC_RELAXED),
+		    (unsigned long long)gm_ent, (unsigned long long)gm_p, (unsigned long long)gm_bg);
+		if (extra6 > 0) {
+			len += extra6;
 		}
 	}
 	if (len < 0) {
@@ -6102,6 +6253,53 @@ sysctl_nx789j_touch_hold_decay(__unused struct sysctl_oid *oidp, __unused void *
 SYSCTL_PROC(_hw, OID_AUTO, nx789j_touch_hold_decay, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
     0, 0, sysctl_nx789j_touch_hold_decay, "I",
     "NX789J w21 sustained-hold touch boost decay (0=legacy redwood_touch_last, 1=600 ms hold decay)");
+
+static int
+sysctl_nx789j_game_mode_bridge(__unused struct sysctl_oid *oidp, __unused void *arg1, __unused int arg2,
+    struct sysctl_req *req)
+{
+	int val = g_game_mode_bridge;
+	int err = sysctl_handle_int(oidp, &val, 0, req);
+
+	if (err != 0 || req->newptr == USER_ADDR_NULL) {
+		return err;
+	}
+	if (val < 0 || val > 1) {
+		return EINVAL;
+	}
+	g_game_mode_bridge = val;
+	hakios_dada_cpu_game_mode_notify(0u);
+	return 0;
+}
+
+SYSCTL_PROC(_hw, OID_AUTO, nx789j_game_mode_bridge, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+    0, 0, sysctl_nx789j_game_mode_bridge, "I",
+    "NX789J w22 native Apple TF_GAME_MODE DVFS/scheduler bridge (0=off, 1=on)");
+
+static int
+sysctl_nx789j_game_mode_active(__unused struct sysctl_oid *oidp, __unused void *arg1, __unused int arg2,
+    struct sysctl_req *req)
+{
+	int val = (int)__atomic_load_n(&g_stat_gm_active, __ATOMIC_ACQUIRE);
+	return sysctl_handle_int(oidp, &val, 0, req);
+}
+
+SYSCTL_PROC(_hw, OID_AUTO, nx789j_game_mode_active, CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_LOCKED,
+    0, 0, sysctl_nx789j_game_mode_active, "I",
+    "NX789J w22 native Game Mode bridge effective active state (0=inactive, 1=active)");
+
+static int
+sysctl_nx789j_game_mode_tasks(__unused struct sysctl_oid *oidp, __unused void *arg1, __unused int arg2,
+    struct sysctl_req *req)
+{
+	extern uint32_t task_game_mode_active_count(void) __attribute__((weak));
+	int val = (int)((task_game_mode_active_count != NULL) ? task_game_mode_active_count() : 0u);
+	return sysctl_handle_int(oidp, &val, 0, req);
+}
+
+SYSCTL_PROC(_hw, OID_AUTO, nx789j_game_mode_tasks, CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_LOCKED,
+    0, 0, sysctl_nx789j_game_mode_tasks, "I",
+    "NX789J w22 count of live tasks with native TF_GAME_MODE set");
 
 /*
  * Wave-25 kern.redwood.thermal* compatibility sysctls for SM8750 (replaces SM7325 redwood_thermal.c):

@@ -38,10 +38,27 @@ def main():
             raise ValueError("unexpected W20 source list")
         for name, data in checked.items():
             k.check(data, profile["targets"][name], name)
+        w22 = "patches/xnu-12377/w22-gamemode.patch"
+        w22_delta = k.read(ROOT, w22)
+        w22_files = {"bsd/dev/hakios_dada_cpu.c", "bsd/dev/hakios_dada_gpu.c"}
         power = "patches/xnu-12377/w21-power.patch"
         delta = k.check(k.read(ROOT, power), profile["patch_sha256"][power], power)
         for name, pair in profile["power"].items():
-            current = k.check(k.read(ROOT, k.PREFIX + name), pair["current"], name)
+            raw_cur = k.read(ROOT, k.PREFIX + name)
+            if name in w22_files:
+                (work / name).parent.mkdir(parents=True, exist_ok=True)
+                (work / name).write_bytes(raw_cur)
+                subprocess.run(["git", "apply", "--no-index", "--reverse", "--include=" + name, "-"],
+                               input=w22_delta, cwd=work, check=True)
+                k.check((work / name).read_bytes(), pair["current"], name)
+                subprocess.run(["git", "apply", "--no-index", "--include=" + name, "-"],
+                               input=w22_delta, cwd=work, check=True)
+                k.check((work / name).read_bytes(), k.digest(raw_cur), name)
+                subprocess.run(["git", "apply", "--no-index", "--reverse", "--include=" + name, "-"],
+                               input=w22_delta, cwd=work, check=True)
+                current = k.check((work / name).read_bytes(), pair["current"], name)
+            else:
+                current = k.check(raw_cur, pair["current"], name)
             (work / name).write_bytes(current)
             subprocess.run(["git", "apply", "--no-index", "--reverse", "--include=" + name, "-"],
                            input=delta, cwd=work, check=True)

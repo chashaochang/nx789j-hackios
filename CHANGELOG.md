@@ -3,7 +3,7 @@
 > 本文件按子系统与迭代波次，逐条记录本项目相比上游基线新增的功能、性能修复、稳定性改进与开源合规工作。
 >
 > - **核心上游基线**：[`GIT-LINCC/nx789j-hakios-ios26`](https://github.com/GIT-LINCC/nx789j-hakios-ios26) **`v76`**（`2399474bf91ca7bde0b535b628e609440dfd3cf6`）
-> - **图形伴生基线**：[`UniXNU/NativeMetal`](https://github.com/UniXNU/NativeMetal) **`9ab2d5a`**（`9ab2d5afa41a32601cbdb9a6d870a22409c403e9`，本地扩展至 `613e34c` 共 83 个提交）
+> - **图形伴生基线**：[`UniXNU/NativeMetal`](https://github.com/UniXNU/NativeMetal) **`9ab2d5a`**（`9ab2d5afa41a32601cbdb9a6d870a22409c403e9`，本地扩展至 `b0e5dfa` 共 86 个提交）
 > - **Mesa NIR / IR3 与寄存器基线**：[`Mesa` Freedreno / IR3](https://gitlab.freedesktop.org/mesa/mesa) **`85fda3b`**（`85fda3b36405bcaea8bffc64aa4f2651dc90770d`，22 个跟踪文件改动）
 > - **目标系统与内核**：iOS 26.6.2（`23G90`）/ XNU `12377.121.6`（`arm64e`）/ 努比亚红魔 10 Pro（`NX789J`，SM8750，Adreno 830；测试机：256 GB / 12 GiB，Slot B 为第三方移植 Android 17 HyperOS 底包，非红魔官方 ROM）
 
@@ -22,6 +22,7 @@
 - **[优化] 自适应 GMEM 晋升收紧 v2（P0-3 Step 2）**：A830 采用 `(1050.0 us, ttl=240, min_hits=2)` 双命中迟滞确认、`draws >= 4` 与 scissor 并集面积 `>= 1,500,000 px` 门槛及 3 档 draw 分桶，消除局部小区域误晋升（`BIG DUMP 1` `6.53 -> 6.00 ms`，`BIG DUMP 2` `3.57 -> 3.32 ms`）。
 - **[修复] `backboardd` 异步提交闪屏**：收紧 iOS `backboardd` 异步 offload 默认为仅离屏表面（`offscreenEnabled=true, extSurfaceEnabled=false`），消除缺 `finishExternalUpdate` drain 钩子时的过期帧竞态闪屏（`P0-3 Step 3` 仅在补齐 drain 钩子与 YCbCr 竞态后评估重新开启）。
 - **[移植] 上游 `UniXNU/NativeMetal` PR #80/#81/#84/#87/#88 Gen 无关修复**：摘取 open pass 提交保护、`ResourceLeaseSet::recent` `16 -> 64` 槽快速缓存、CoreImage HDR 超长函数名（`>255 B`）与 `-[NMV2Texture gpuHandle]` Tier-2 bindless 槽位等 8 文件修复。
+- **[优化] `NativeAdrenoMetal` 三波上游性能优化（`57963b1..b0e5dfa`）**：Wave 1（PR `#114/#115/#96/#95`：移除 3 并发编译上限、单飞合并、跳过 `F_FULLFSYNC`、Rust `lto = "fat"`、单采样跳过 MSAA 预清）；Wave 2（PR `#100/#84/#92/#97`：`batch_builder` 256 槽 L1 缓存、`ib_writer` 内联、空颜色附件丢弃防 SMMU 缺页、消除逐 draw 栈清零）；Wave 3（PR `#108` + `#78/#84`：计算内核虚拟 32 通道 SIMD-group 与物理波宽修正、IR3 `idiv_const`/LSR/4x 展开/`imul24`/SFU 下沉/零溢出回滚、`2500` 指令超大着色器保护，修订号 `v116`/`v39`）。
 - **[优化] 大厅发烫与旋转负载（纯用户态）**：结合 `NativeMetal` 旋转表面优化与红魔四档功耗上限，《王者荣耀》大厅功耗 **`5.55–5.88 W -> 4.33–4.62 W`（风扇关）**，SoC **`71°C -> 54.2°C`**，`backboardd` dispatch **`122 -> 60/s`（`-50%`）**。
 - **[新增] GPU 补丁离线重放与净环境构建核验**：支持从锁定基线与补丁重放 46 个 NativeMetal 文件、22 个 Mesa 改动与 2 个由 LLVM IR 生成的着色器头（历史路径重放 403/403 对象与现役二进制逐字节一致；无历史映射的空白脚本构建 `8fd8e619...` 与现役 `a5864d58...` 导出/导入/依赖一致，字节哈希差异与真机等价性仍在核对中）。
 - **[新增] 旧版 Metal AIR 位码实时升级层（`RedwoodMtlbCompat`）**：经 `LC_LOAD_WEAK_DYLIB` 自动挂载至 `RedwoodMetal`，在内存中把旧版 LLVM 3.5 / MTLB v2.1–v2.2 位码无损升级为 LLVM 5.0+ 并重算 `MDSZ`/`OFFT`/SHA-256 `HASH`，解决红果短剧等旧引擎 App 黑屏有声问题，零修改第三方 App。源码见 [`userland/mtlb-compat/`](userland/mtlb-compat/)。
@@ -111,7 +112,8 @@
   - `libredwood26_sharing.dylib`（`itemL1`）：`sharingd` 纯 BLE AirPods 近场弹窗特性开关与 RSSI 门限放宽（零 `PrivateFrameworks`）。
   - `hw.nx789j_haptic_perceptual`（默认 `0`，可运行时切 `1`）：`AW86927` 线性马达 `strength^0.65` 感知曲线。
 - **[新增] 双卡 5G SA / 动态 DDS 候选支持（`w20c-1` / `itemH9`）**：合入 `hakios_bb_qmux.c` / `hakios_nx789j_modem.c` / `hakios_dada_audio.c` 双卡 QMI `NAS 0x0033`、`DSD 0x0046/0x0047`、`VOICE 0x0044` 扩展（默认 `modem_dsds=0` / `modem_dual_5g_sa=0` / `modem_voice_id_remap=0`，单卡已验无回归，双卡待插双卡复核）。
-- **[修复] 音频与「嘿 Siri」误触发通话模式（w21b）**：修复 `userland/audio_plugin.c` 在被动监听 16 kHz 单客户端「嘿 Siri」时误置 `voice_mode=1` 导致 `audiomxd` 高负载的问题，并跳过静音 24 块 `actuator_write()` 写入。
+- **[修复] `gamepolicyd` 6 MB Jetsam 死循环与 `RedwoodSBHyper` 图标空白预览**：将 `com.apple.gamepolicyd` Jetsam 上限由 `6 MB` 提升至 `32/24 MB` 止住反复重启；在 `userland/ios_hyper_port/RedwoodSBHyper.m` 补齐 `CGImage` 回退渲染，修复主屏「自定义」样式弹窗四枚天气图标空白。
+- **[修复] 音频与「嘿 Siri」误触发通话模式（w21b）及游戏内自动暂停（w22）**：修复 `userland/audio_plugin.c` 在被动监听 16 kHz 单客户端「嘿 Siri」时误置 `voice_mode=1` 导致 `audiomxd` 高负载的问题并跳过静音 24 块 `actuator_write()`；`w22` 进一步在游戏激活且仅被动 16 kHz 嘿 Siri 单客户端时自动关闭 `/dev/redwood-mic`（实测 `mic_periods` `+103/2s -> +0/2s`），退游/开麦/24–48 kHz 自动秒恢复，支持 `/var/jb/.audio_keep_siri_in_game` 保留。
 - **[优化] 传感器、计步器、NFC 待机占位桥与 GNSS**：新增 `RedwoodPedometer` 与 `rw-sensorctl`；`redwood_nfcd_bridge`（`RunAtLoad=true` 仅待机占位桥，`readingAvailable=false`，待机 `0.0% CPU`，零 GPIO/I2C 写，不支持读卡与 Apple Pay）；`redwood_gnssd` 息屏 0 Hz 静默与指数退避。
 
 ---
@@ -129,7 +131,8 @@
 ## 八、功耗与温控优化波次（`w16` / `w19` / `w21`，严守 `pmic_wr=0`）
 
 - **`w16_power`（保留「嘿 Siri」）**：`redwood_adsp.c` 将 `link_thread` 退避扩展至 20 ms `OP_READ`/`OP_READ_DONE`（亮屏 `4 ms` / 息屏 `6 ms`，`leeway=0 us`），`short=0 bad=0`（12,132 周期）；`hakios_dada_audio.c` 允许麦克风监听且 `!aec_active` 时安全休眠静默播放 `feeder()`；`hakios_dada_wifi.c` 纯 beacon 帧不重置闲置计数并加速退避。亮屏静止 `busy0` **`49% -> 35%–36%`**、`psci_c4` **`2,643 -> 1,655/s`**。
-- **`w21_power`（现役内核）**：新增 `redwood_touch_boost_last` + `hw.nx789j_touch_hold_decay=1`、可写 `__DATA` `gpu_active_floor_rt`（`hw.nx789j_gpu_active_floor=5`）、`<=60 Hz` QSH 重采样 + `100 ms` 批量上报与息屏自动风扇暂停；配套 `libredwood26_sensors.dylib` 低频加速度计 `40 ms` 批量排空与 90% 周期抽稀；保持 `fan_policy=0`（日常静音），仅在游戏空间按需开启 `fan_policy=2`。真机《王者荣耀》同场景 3 秒按住摇杆 A/B：`perf_khz` `1,785.6 -> 748.8 MHz`（`-58%`）、`prime_khz` `2,246.4 -> 1,017.6 MHz`（`-55%`）、`gpu_mhz` `660–734 -> 443 MHz`（`-33%`）、`wfiskip` `+12,978 -> +8,211`（`-36.7%`）、`psci_c4` `+15,166 -> +18,971`（`+25.1%`）、净功耗增量 `+561 -> +158 mW`。
-- **[已知问题] 大型 3D 游戏耗电依然严重**：实测《王者荣耀》120 帧玩 10–12 分钟掉电约 10%（高负载整机约 4–5+ W）。`NativeMetal V2` 直出 `AIR -> NIR/IR3 -> PM4` 不走 Vulkan，耗电主要受缺少高通闭源 IFPC 帧间断电、开源图形栈/调度与原厂驱动能效差距以及游戏内风扇与音频/触控负载影响，仍待后续深入优化。
+- **`w21_power`**：新增 `redwood_touch_boost_last` + `hw.nx789j_touch_hold_decay=1`（日常回调 `0`）、可写 `__DATA` `gpu_active_floor_rt`（`hw.nx789j_gpu_active_floor=5`，日常回调 `7` / `607 MHz`）、`<=60 Hz` QSH 重采样 + `100 ms` 批量上报与息屏自动风扇暂停；配套 `libredwood26_sensors.dylib` 低频加速度计 `40 ms` 批量排空与 90% 周期抽稀。真机《王者荣耀》同场景 3 秒按住摇杆 A/B：`perf_khz` `1,785.6 -> 748.8 MHz`（`-58%`）、`prime_khz` `2,246.4 -> 1,017.6 MHz`（`-55%`）、`gpu_mhz` `660–734 -> 443 MHz`（`-33%`）、`wfiskip` `+12,978 -> +8,211`（`-36.7%`）、`psci_c4` `+15,166 -> +18,971`（`+25.1%`）、净功耗增量 `+561 -> +158 mW`。
+- **`w22_gamemode`（现役内核）**：桥接原生 Apple `TF_GAME_MODE` 至 Oryon Prime 线程调度与 CPU/GPU/CL5/IFPC DVFS（`hw.nx789j_game_mode_bridge=1` 可读写、`_active`/`_tasks`、`gm=` 统计），新增 `dada_gpu_cap_active_floor_w22()` 修复自动 `active_floor` 穿透 `hw.nx789j_gpu_max_mhz`（实测均衡档稳定封顶 `660 MHz`）；游戏空间 `com.tencent.smoba` 同步调为 `fan_policy=1`（静音）+ `rgb_mode=0`（关灯）。
+- **[已知问题] 大型 3D 游戏耗电偏高**：实测《王者荣耀》120 帧玩 10–12 分钟最初掉电约 10%（高负载约 4–5+ W），合入 `NativeMetal` 三波优化后已降至约 **7%**；受缺少高通闭源 IFPC 帧间断电、开源图形栈/调度与原厂驱动能效差距以及日常「嘿 Siri」无 AOP 协处理器唤醒影响，仍待继续优化。
 - **[已知问题] 揣兜 / 息屏偶发无法点亮屏幕（睡死）**：放口袋或息屏一段时间后偶发按电源键无法亮屏，需强制重启恢复，根因尚未抓日志定位。
 - **硬件安全底线**：全波次严守 `pmic_wr=0`（零写入 PMIC `0x1ee`/`s7i`），所有新增/修改内核对象均为 `FP_ARITH=0`、`0 ___udivti3`、`-Werror` 零警告。

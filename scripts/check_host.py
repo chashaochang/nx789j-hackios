@@ -25,7 +25,7 @@ def main():
     for name in ("redmagic_control", "gamespace", "nx789j_rgb", "hid", "m2scaler", "w16_power"):
         run(f"scripts/kernel/test_{name}_host.py")
     run("userland/edgeback/test_edgeback_host.py")
-    for name in ("w21_power", "gpu_anti_hitch_g8", "sensors"):
+    for name in ("w21_power", "w22_gamemode", "gpu_anti_hitch_g8", "sensors"):
         run(f"scripts/kernel/test_{name}_host.py")
     run("scripts/release/test_audio_multirate_host.py")
     sys.path.insert(0, str(ROOT / "scripts/kernel"))

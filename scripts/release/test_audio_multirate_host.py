@@ -214,6 +214,25 @@ static AudioStreamBasicDescription get_fmt(AudioServerPlugInDriverRef drv, Audio
 	return f;
 }
 
+extern bool redwood_audio_test_should_suspend_passive_siri_mic(bool game_active, UInt32 codec_running, uint32_t codec_decim_val, bool opt_out);
+static void test_siri_game_gate_w22(void) {
+	/* Passive 16 kHz Siri (1 client, decim=3) in active game -> suspend */
+	assert(redwood_audio_test_should_suspend_passive_siri_mic(true, 1u, 3u, false) == true);
+	/* Game not active -> never suspend */
+	assert(redwood_audio_test_should_suspend_passive_siri_mic(false, 1u, 3u, false) == false);
+	/* Opt-out sentinel present -> never suspend */
+	assert(redwood_audio_test_should_suspend_passive_siri_mic(true, 1u, 3u, true) == false);
+	/* Second concurrent client (voice chat in game) -> resume immediately */
+	assert(redwood_audio_test_should_suspend_passive_siri_mic(true, 2u, 3u, false) == false);
+	/* 0 clients -> false */
+	assert(redwood_audio_test_should_suspend_passive_siri_mic(true, 0u, 3u, false) == false);
+	/* 48 kHz (decim=1) or 24 kHz (decim=2) active capture -> never suspend */
+	assert(redwood_audio_test_should_suspend_passive_siri_mic(true, 1u, 1u, false) == false);
+	assert(redwood_audio_test_should_suspend_passive_siri_mic(true, 1u, 2u, false) == false);
+	assert(redwood_audio_test_should_suspend_passive_siri_mic(true, 2u, 1u, false) == false);
+	printf("  [PASS] w22 passive Siri in-game mic suspend gate (8 cases)\n");
+}
+
 int main(void) {
 	AudioServerPlugInDriverRef drv = redwood_audio_test_driver();
 	g_test_drv = drv;
@@ -453,6 +472,7 @@ int main(void) {
 	/* Back to 48 kHz sanity */
 	assert((*drv)->SetPropertyData(drv, OBJ_CODEC, 0, &sr_a, 0, NULL, sizeof(sr48), &sr48) == 0);
 	assert(get_f64(drv, OBJ_CODEC, 'nsrt', 'glob') == 48000.0);
+	test_siri_game_gate_w22();
 	printf("ALL_AUDIO_MULTIRATE_HOST_TESTS_PASS\n");
 	return 0;
 }
