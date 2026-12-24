@@ -1,0 +1,253 @@
+# Candidate patch (w20b): SM8750 DPU 12.0 DSPP PCC hardware Night Shift & True Tone
+# Verified against mainline Linux dpu_12_0_sm8750.h:
+#   DSPP_0 = MDP + 0x54000 = 0x55000, DSPP_1 = MDP + 0x56000 = 0x57000 (within MDSS_SIZE=0x94000)
+#   DSPP_PCC = 0x1700, coeff(in,out) = 0x10 + 12*in + 4*out (column-major!)
+#   CTL_DSPP_FLUSH(n) = 0x13c + 4*n (bit 4 = PCC), CTL_FLUSH bit 29 = DSPP | bit 17 = CTL
+# Safety:
+#   - Default display_colour=0 (opt-in via boot-arg display_colour=1 or sysctl hw.nx789j_display_colour=1).
+#   - panel_lock held across boot-arg init, g_pcc_* cache, panel_off check, and pcc_write_plan_locked().
+#   - Guarded on !panel_off, !hakios_dada_panel_is_shutting_down(), sc.ready, sc.mdss != 0, sc.ctl < 6.
+#   - Preserves MiniAppleARMBacklight.cpp untouched and bzero(&job, sizeof(job)) in MiniIOMobileFramebuffer.cpp.
+--- a/bsd/dev/hakios_dada_dpu.c
++++ b/bsd/dev/hakios_dada_dpu.c
+@@ -40,6 +40,7 @@
+ #include <sys/systm.h>
+ 
+ #include "hakios_soc.h"         /* which phone is this (the panel commands below are nx789j's) */
++#include "redwood_ios_hyper_cand.h"
+ 
+ static bool
+ dpu_is_nx789j_board(void)
+@@ -363,7 +364,7 @@
+ kick(void)
+ {
+ 	__builtin_arm_dsb(0xf);
+-	wr(sc.mdss + CTL(sc.ctl) + CTL_FLUSH, sc.flush);
++	wr(sc.mdss + CTL(sc.ctl) + CTL_FLUSH, rw_sm8750_kick_flush(sc.flush, dpu(CTL(sc.ctl) + CTL_FLUSH)));
+ 	if (sc.need_start) {
+ 		wr(sc.mdss + CTL(sc.ctl) + CTL_START, 1);
+ 	}
+@@ -693,6 +694,8 @@
+ static void panel_verify_120hz_cb(thread_call_param_t p0, thread_call_param_t p1);
+ static void panel_bl_fallback_cb(thread_call_param_t p0, thread_call_param_t p1);
+ #endif
++static void pcc_on_panel_off_locked(void);
++static void pcc_reapply_locked(void);
+ 
+ #define PANEL_WAKE_BL_FALLBACK_MS 350u
+ 
+@@ -1236,6 +1239,7 @@
+ 		if (rc == 0) {
+ 			panel_off = true;
+ 			panel_bl_blanked = true;
++			pcc_on_panel_off_locked();
+ 			panel_off_cnt++;
+ #ifdef KERNEL
+ 			(void)__atomic_add_fetch(&panel_wake_gen, 1u, __ATOMIC_ACQ_REL);
+@@ -1306,6 +1310,7 @@
+ 		panel_resume_ar_locked();
+ 		panel_off = false;
+ 		panel_on_cnt++;
++		pcc_reapply_locked();
+ 		if (woke_from_sleep) {
+ #ifdef KERNEL
+ 			if (panel_verify_async_arm_locked(&async_verify_gen)) {
+@@ -1610,6 +1615,159 @@
+ SYSCTL_PROC(_hw, OID_AUTO, nx789j_panel_power, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+     NULL, 0, sysctl_nx789j_panel_power, "I", "NX789J OLED panel power (0=off, 1=on)");
+ 
++/* Protected by panel_lock. Default off (opt-in via display_colour=1 or sysctl). */
++static bool g_display_colour_arg_parsed;
++static int g_display_colour_en;
++static rw_sm8750_pcc_plan_t g_pcc_cached;
++static bool g_pcc_has_cached;
++static bool g_pcc_hw_active;
++
++static void
++display_colour_parse_boot_arg_locked(void)
++{
++	if (!g_display_colour_arg_parsed) {
++		int en = 0;
++		g_display_colour_arg_parsed = true;
++		if (PE_parse_boot_argn("display_colour", &en, sizeof(en))) {
++			g_display_colour_en = (en != 0) ? 1 : 0;
++		}
++	}
++}
++
++static void
++pcc_on_panel_off_locked(void)
++{
++	g_pcc_hw_active = false;
++}
++
++static void
++pcc_disable_locked(void)
++{
++	if (!g_pcc_hw_active) {
++		return;
++	}
++	if (sc.ready && sc.mdss != 0 && sc.ctl < 6u && !panel_off &&
++	    !hakios_dada_panel_is_shutting_down()) {
++		uint32_t ctl_off = RW_SM8750_CTL_OFF(sc.ctl);
++		for (unsigned n = 0; n < RW_SM8750_DSPP_COUNT; n++) {
++			vm_offset_t blk = sc.mdss + RW_SM8750_DSPP_OFF(n) + RW_SM8750_DSPP_PCC_OFF;
++			wr(blk, 0u);
++			wr(sc.mdss + ctl_off + RW_SM8750_CTL_DSPP_FLUSH_OFF(n),
++			    RW_SM8750_CTL_DSPP_FLUSH_PCC);
++		}
++		__builtin_arm_dsb(0xf);
++		wr(sc.mdss + ctl_off + CTL_FLUSH,
++		    dpu(ctl_off + CTL_FLUSH) | RW_SM8750_CTL_FLUSH_DSPP | RW_SM8750_CTL_FLUSH_CTL);
++		if (sc.need_start) {
++			wr(sc.mdss + ctl_off + CTL_START, 1u);
++		}
++	}
++	g_pcc_hw_active = false;
++}
++
++static void
++pcc_write_plan_locked(const rw_sm8750_pcc_plan_t *plan)
++{
++	if (plan == NULL || !plan->valid || !sc.ready || sc.mdss == 0 || sc.ctl >= 6u ||
++	    panel_off || hakios_dada_panel_is_shutting_down()) {
++		return;
++	}
++	if (plan->neutral && !g_pcc_hw_active) {
++		return;
++	}
++	for (unsigned n = 0; n < RW_SM8750_DSPP_COUNT; n++) {
++		if ((plan->dspp_mask & (1u << n)) == 0u) {
++			continue;
++		}
++		vm_offset_t blk = sc.mdss + plan->dspp_off[n] + RW_SM8750_DSPP_PCC_OFF;
++		wr(blk, 0u);
++		if (!plan->neutral) {
++			for (unsigned i = 0; i < 9u; i++) {
++				wr(blk + plan->coeff_off[i], plan->coeff_val[i]);
++			}
++			wr(blk, 1u);
++		}
++		wr(sc.mdss + plan->ctl_off + plan->dspp_flush_off[n], plan->dspp_flush_val);
++	}
++	__builtin_arm_dsb(0xf);
++	wr(sc.mdss + plan->ctl_off + CTL_FLUSH,
++	    dpu(plan->ctl_off + CTL_FLUSH) | plan->ctl_flush_bits);
++	if (sc.need_start) {
++		wr(sc.mdss + plan->ctl_off + CTL_START, 1u);
++	}
++	g_pcc_hw_active = !plan->neutral;
++}
++
++static void
++pcc_reapply_locked(void)
++{
++	display_colour_parse_boot_arg_locked();
++	if (g_display_colour_en == 0 || !g_pcc_has_cached || g_pcc_cached.neutral) {
++		return;
++	}
++	pcc_write_plan_locked(&g_pcc_cached);
++}
++
++bool hakios_display_colour(const int64_t matrix_q32[9]);
++bool
++hakios_display_colour(const int64_t matrix_q32[9])
++{
++	rw_sm8750_pcc_plan_t plan;
++
++	if (matrix_q32 == NULL) {
++		return false;
++	}
++	lck_mtx_lock(&panel_lock);
++	display_colour_parse_boot_arg_locked();
++	if (g_display_colour_en == 0 || !sc.ready || sc.mdss == 0 || sc.ctl >= 6u) {
++		lck_mtx_unlock(&panel_lock);
++		return false;
++	}
++	if (!rw_sm8750_build_pcc_plan(matrix_q32, sc.ctl, 0x3u, &plan)) {
++		lck_mtx_unlock(&panel_lock);
++		return false;
++	}
++	g_pcc_cached = plan;
++	g_pcc_has_cached = true;
++	pcc_write_plan_locked(&plan);
++	lck_mtx_unlock(&panel_lock);
++	return true;
++}
++
++static int
++sysctl_nx789j_display_colour SYSCTL_HANDLER_ARGS
++{
++	#pragma unused(oidp, arg1, arg2)
++	int val;
++	int error;
++
++	lck_mtx_lock(&panel_lock);
++	display_colour_parse_boot_arg_locked();
++	val = g_display_colour_en;
++	lck_mtx_unlock(&panel_lock);
++
++	error = sysctl_handle_int(oidp, &val, 0, req);
++	if (error == 0 && req->newptr != USER_ADDR_NULL) {
++		if (val != 0 && val != 1) {
++			return EINVAL;
++		}
++		lck_mtx_lock(&panel_lock);
++		display_colour_parse_boot_arg_locked();
++		g_display_colour_en = val;
++		if (val == 0) {
++			pcc_disable_locked();
++		} else {
++			pcc_reapply_locked();
++		}
++		lck_mtx_unlock(&panel_lock);
++	}
++	return error;
++}
++
++SYSCTL_PROC(_hw, OID_AUTO, nx789j_display_colour, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
++    NULL, 0, sysctl_nx789j_display_colour, "I",
++    "SM8750 DPU 12.0 DSPP PCC Night Shift/True Tone enable (0=off, 1=on)");
++
+ static int
+ sysctl_nx789j_shutdown_blank SYSCTL_HANDLER_ARGS
+ {
+--- a/iokit/Kernel/MiniIOMobileFramebuffer.cpp
++++ b/iokit/Kernel/MiniIOMobileFramebuffer.cpp
+@@ -63,6 +63,7 @@
+ void hakios_dada_panel_register_fb(uint8_t * fb, uint32_t row_bytes);
+ void hakios_dada_panel_shutdown_blank(uint8_t * fb, uint32_t row_bytes, bool allow_sleep);
+ void hakios_dada_panel_poweroff(uint8_t * fb, uint32_t row_bytes);
++bool hakios_display_colour(const int64_t matrix_q32[9]);
+ uint64_t kvtophys(vm_offset_t va);
+ kern_return_t kernel_thread_start_priority(thread_continue_t continuation, void * parameter, integer_t priority, thread_t * new_thread);
+ }
+@@ -84,6 +85,7 @@
+ 	kFBMethodGetDotPitch            = 28,
+ 	kFBMethodGetDisplayArea         = 29,
+ 	kFBMethodSwapCancel             = 52,
++	kFBMethodSetMatrix              = 55,
+ 	kFBMethodGetColorRemapMode      = 57,
+ 	kFBMethodNotifications          = 72,
+ 	kFBMethodChangeFrameInfo        = 73,
+@@ -3472,6 +3474,20 @@
+ 	case kFBMethodSwapCancel:
+ 		fOwner->advanceSwapLatchedToCurrent();
+ 		return kIOReturnSuccess;
++	case kFBMethodSetMatrix: {
++		int64_t matrix_q32[9];
++		if (args->scalarInputCount < 1 || in[0] != 9 ||
++		    args->structureInput == NULL ||
++		    args->structureInputSize != sizeof(matrix_q32)) {
++			return kIOReturnBadArgument;
++		}
++		if (hakios_dada_panel_is_shutting_down()) {
++			return kIOReturnUnsupported;
++		}
++		memcpy(matrix_q32, args->structureInput, sizeof(matrix_q32));
++		return hakios_display_colour(matrix_q32)
++		    ? kIOReturnSuccess : kIOReturnUnsupported;
++	}
+ 	case kFBMethodSwapCancelAll:
+ 		fOwner->clearCommittedLayers();
+ 		fOwner->advanceSwapLatchedToCurrent();

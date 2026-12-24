@@ -1,0 +1,220 @@
+--- a/bsd/dev/hakios_nx789j_modem.c
++++ b/bsd/dev/hakios_nx789j_modem.c
+@@ -13435,0 +13436,15 @@
++			if (obs->uim_card.slot0_card_state != QMI_UIM_CARD_PRESENT) {
++				if (ctx->m2.uim.prov_attempted || ctx->m2_prov_attempted_ever) {
++					ctx->m2.uim.prov_attempted = false;
++					ctx->m2_prov_attempted_ever = false;
++					say("mpss-m2:   UIM slot 1 removed -> re-arming one-shot hot-plug provisioning\n");
++				}
++			} else if (ctx->m2.uim.prov_enabled && !ctx->m2.uim.prov_attempted &&
++			    obs->uim_card.slot0_err_code == 0U &&
++			    obs->uim_card.idx_gw_pri == 0xFFFFU &&
++			    obs->uim_card.slot0_first_usim.present &&
++			    obs->uim_card.slot0_first_usim.app_type == QMI_UIM_APP_USIM &&
++			    obs->uim_card.slot0_first_usim.app_state == QMI_UIM_APP_ST_DETECTED &&
++			    !obs->uim_card.pin_stop_flag) {
++				__atomic_store_n(&mpss_bb_uim_prov_req, 1U, __ATOMIC_RELEASE);
++			}
+@@ -14718,6 +14733,8 @@
+-					if (__atomic_exchange_n(&mpss_bb_uim_prov_req, 0U, __ATOMIC_ACQ_REL) != 0U &&
+-					    ctx->m2.uim.prov_enabled && !ctx->m2.uim.prov_attempted) {
+-						did_work = true;
+-						if (ctx->m2.uim.card.valid) {
+-							mpss_m2_uim_maybe_provision(ctx);
+-						} else if (qmip->uim_found) {
++					{
++						static uint64_t last_uim_prov_q_ms = 0ULL;
++						if (qmip->uim_found && ctx->m2.uim.prov_enabled &&
++						    !ctx->m2.uim.prov_attempted &&
++						    (last_uim_prov_q_ms == 0ULL || now - last_uim_prov_q_ms >= 500ULL) &&
++						    __atomic_exchange_n(&mpss_bb_uim_prov_req, 0U, __ATOMIC_ACQ_REL) != 0U) {
++							did_work = true;
++							last_uim_prov_q_ms = now;
+@@ -14726,0 +14744,2 @@
++						} else if (!ctx->m2.uim.prov_enabled || ctx->m2.uim.prov_attempted) {
++							(void)__atomic_exchange_n(&mpss_bb_uim_prov_req, 0U, __ATOMIC_ACQ_REL);
+--- a/bsd/dev/hakios_nx789j_touch.c
++++ b/bsd/dev/hakios_nx789j_touch.c
+@@ -709,0 +710,2 @@
++static uint8_t goodix_fw_vid[4];
++static bool goodix_fw_is_a0ff021f;
+@@ -983,0 +986,2 @@
++	memcpy(goodix_fw_vid, version + 18, 4);
++	goodix_fw_is_a0ff021f = (version[18] == 0xa0 && version[19] == 0xff && version[20] == 0x02 && version[21] == 0x1f);
+@@ -1129,6 +1133,33 @@
+-	wr_le32(task4 + 0, GOODIX_BRL_TASK_TABLE4_COUNT);
+-	wr_le32(task4 + 4, GOODIX_BRL_TASK_TABLE4_PTR);
+-	rd_pre = goodix_read(GOODIX_BRL_SRAM_TASK_TABLE1, pre, sizeof(pre));
+-	wr_t4 = goodix_write(GOODIX_BRL_SRAM_TASK_TABLE1, task4, sizeof(task4));
+-	rd_post = goodix_read(GOODIX_BRL_SRAM_TASK_TABLE1, post, sizeof(post));
+-	sram_table_switched = wr_t4 && rd_post && memcmp(post, task4, sizeof(task4)) == 0;
++	{
++		uint32_t tbl1_addr = GOODIX_BRL_SRAM_TASK_TABLE1;
++		uint32_t tbl4_cnt = GOODIX_BRL_TASK_TABLE4_COUNT;
++		uint32_t tbl4_ptr = GOODIX_BRL_TASK_TABLE4_PTR;
++		bool allow_switch = goodix_fw_is_a0ff021f;
++
++		if (goodix_fw_vid[0] == 0x07 && goodix_fw_vid[1] == 0x00 &&
++		    goodix_fw_vid[2] == 0x02 && goodix_fw_vid[3] == 0x25) {
++			tbl1_addr = 0x00026c18U;
++			tbl4_cnt  = 0x00000024U;
++			tbl4_ptr  = 0x00026938U;
++			allow_switch = true;
++		}
++		rd_pre = goodix_read(tbl1_addr, pre, sizeof(pre));
++		/* Extra safety guard for 07.00.02.25: verify tbl1_addr holds Task Table[1] (6, 0x26868) or already Table[4] */
++		if (allow_switch && !goodix_fw_is_a0ff021f) {
++			uint32_t pre_cnt = le32(pre + 0);
++			uint32_t pre_ptr = le32(pre + 4);
++			allow_switch = rd_pre && ((pre_cnt == 6U && pre_ptr == 0x00026868U) ||
++			                          (pre_cnt == tbl4_cnt && pre_ptr == tbl4_ptr));
++		}
++		if (allow_switch) {
++			wr_le32(task4 + 0, tbl4_cnt);
++			wr_le32(task4 + 4, tbl4_ptr);
++			wr_t4 = goodix_write(tbl1_addr, task4, sizeof(task4));
++			rd_post = goodix_read(tbl1_addr, post, sizeof(post));
++			sram_table_switched = wr_t4 && rd_post && memcmp(post, task4, sizeof(task4)) == 0;
++		} else {
++			wr_t4 = false;
++			rd_post = false;
++			sram_table_switched = false;
++		}
++	}
+@@ -1293,4 +1324,12 @@
+-	if (!goodix_checksum_ok(fbuf, GOODIX_THP_HEADER_LEN) || fbuf[1] != 0x02 || fbuf[2] != 0x07 ||
+-	    le16(fbuf + 6) != GOODIX_THP_FRAME_LEN) {
+-		seen.bad++;
+-		return;
++	{
++		static unsigned thp_bad_shown;
++		uint16_t flen = le16(fbuf + 6);
++		if (!goodix_checksum_ok(fbuf, GOODIX_THP_HEADER_LEN) ||
++		    flen < (GOODIX_THP_MUTUAL_OFFSET + 2U * GOODIX_THP_MUTUAL_CELLS) || flen > GOODIX_THP_FRAME_LEN) {
++			seen.bad++;
++			if (thp_bad_shown++ < 8) {
++				say("thp bad hdr: %02x %02x %02x %02x %02x %02x %02x %02x (flen=%u)\n",
++				    fbuf[0], fbuf[1], fbuf[2], fbuf[3], fbuf[4], fbuf[5], fbuf[6], fbuf[7], flen);
++			}
++			return;
++		}
+@@ -2028,2 +2067,3 @@
+-	if (!have_last_touch || since_touch_ms > 15000ULL) {
+-		uint32_t target = int_latched ? 12000u : 6000u;
++	/* Keep bright-idle cadence <= 6 ms (0 leeway) so GT9916 single-frame SRAM never swallows quick taps */
++	if (!have_last_touch || since_touch_ms > 30000ULL) {
++		uint32_t target = 6000u;
+@@ -2032,2 +2072,2 @@
+-	if (since_touch_ms > 2000ULL) {
+-		return poll_us < 6000u ? 6000u : poll_us;
++	if (since_touch_ms > 5000ULL) {
++		return poll_us < 4000u ? 4000u : poll_us;
+@@ -2039,4 +2079,4 @@
+-#define TOUCH_W11_DEEP_IDLE_AFTER_MS    30000ULL        /* >30 s without touch -> deep bright idle */
+-#define TOUCH_W11_DEEP_IDLE_US          20000u          /* 50 Hz (-40% vs 12 ms / -90% vs 2 ms; HW edge-latched) */
+-#define TOUCH_W11_QUIET_LEEWAY_US       2000u           /* 2 ms coalescing at 12 ms quiet idle */
+-#define TOUCH_W11_DEEP_LEEWAY_US        4000u           /* 4 ms coalescing at 20 ms deep bright idle */
++#define TOUCH_W11_DEEP_IDLE_AFTER_MS    30000ULL        /* >30 s without touch -> bright idle */
++#define TOUCH_W11_DEEP_IDLE_US          6000u           /* 166 Hz: prevents swallowing fast taps in games */
++#define TOUCH_W11_QUIET_LEEWAY_US       0u              /* 0 leeway: deterministic tap capture */
++#define TOUCH_W11_DEEP_LEEWAY_US        0u              /* 0 leeway: deterministic tap capture */
+@@ -2171 +2211 @@
+-			say("30s: %u rep in %u polls (edge %u/%uemp lvl %u fb %u; %u bad, %u heal), %u pts (last %u,%u), int %s, avg %llu us\n",
++			say("30s: %u rep in %u polls (edge %u/%uemp lvl %u fb %u; %u bad, %u heal), %u pts (last %u,%u), int %s, avg %llu us [fw=%02x%02x%02x%02x sw=%u thp=%u]\n",
+@@ -2174 +2214,3 @@
+-			    gpio_get(PIN_INT) ? "hi" : "lo", reads ? reading / reads : 0);
++			    gpio_get(PIN_INT) ? "hi" : "lo", reads ? reading / reads : 0,
++			    goodix_fw_vid[0], goodix_fw_vid[1], goodix_fw_vid[2], goodix_fw_vid[3],
++			    sram_table_switched ? 1U : 0U, thp.frames);
+--- a/bsd/dev/redwood_usb_data.c
++++ b/bsd/dev/redwood_usb_data.c
+@@ -68,0 +69 @@
++#include "redwood_usb_mux.h"
+@@ -359,0 +361 @@
++	redwood_usb_mux_init();
+--- a/bsd/sys/redwood_input.h
++++ b/bsd/sys/redwood_input.h
+@@ -40,0 +41 @@
++void redwood_touch_inject_stamped(uint32_t type, uint32_t finger, uint32_t x, uint32_t y, uint64_t time_mach);
+--- a/iokit/Kernel/MiniAppleARMBacklight.cpp
++++ b/iokit/Kernel/MiniAppleARMBacklight.cpp
+@@ -799,0 +800,30 @@
++
++extern "C" bool MiniAppleARMBacklightIsActive(void);
++extern "C" void MiniAppleARMBacklightOnPanelOff(void);
++
++extern "C" bool
++MiniAppleARMBacklightIsActive(void)
++{
++	bool active;
++
++	if (bl.service == NULL || bl.lock == NULL) {
++		return false;
++	}
++	IOLockLock(bl.lock);
++	active = bl.service_active;
++	IOLockUnlock(bl.lock);
++	return active;
++}
++
++extern "C" void
++MiniAppleARMBacklightOnPanelOff(void)
++{
++	if (bl.service == NULL || bl.lock == NULL) {
++		return;
++	}
++	IOLockLock(bl.lock);
++	if (!bl.apply_pending) {
++		bl.applied_v = 0;
++	}
++	IOLockUnlock(bl.lock);
++}
+--- a/iokit/Kernel/RedwoodBT.cpp
++++ b/iokit/Kernel/RedwoodBT.cpp
+@@ -111,0 +112,2 @@
++
++#include "RedwoodUSBMux.cpp"
+--- a/pexpert/pexpert/qcom_usb_debug.h
++++ b/pexpert/pexpert/qcom_usb_debug.h
+@@ -200,0 +201,40 @@
++/* Wave-5 Apple USB Device Mode (0x05AC:0x12A8) USBMux Bulk pipe + safe runtime mode switch. */
++#define QCOM_USB_MODE_DEBUG 0u
++#define QCOM_USB_MODE_APPLE 1u
++
++struct qcom_usb_mux_stats {
++	uint32_t mode;
++	uint32_t apple_mode;
++	uint32_t enabled;
++	uint32_t active;
++	uint32_t max_packet;
++	uint32_t generation;
++	uint32_t rx_ring_used;
++	uint32_t tx_ring_used;
++	uint64_t rx_bytes;
++	uint64_t tx_bytes;
++	uint64_t resets;
++	uint64_t drops;
++};
++typedef void (*qcom_usb_mux_callback)(void);
++void qcom_usb_mux_set_callbacks(qcom_usb_mux_callback on_io, qcom_usb_mux_callback wake_worker);
++size_t qcom_usb_mux_read(void *bytes, size_t count);
++size_t qcom_usb_mux_write(const void *bytes, size_t count);
++size_t qcom_usb_mux_rx_pending(void);
++size_t qcom_usb_mux_tx_free(void);
++size_t qcom_usb_mux_tx_pending(void);
++int qcom_usb_mux_tx_idle(void);
++int qcom_usb_mux_enabled(void);
++int qcom_usb_mux_active(void);
++uint32_t qcom_usb_mux_max_packet(void);
++uint32_t qcom_usb_mux_generation(void);
++void qcom_usb_mux_flush(void);
++void qcom_usb_mux_request_zlp(void);
++void qcom_usb_mux_get_stats(struct qcom_usb_mux_stats *out);
++uint32_t qcom_usb_get_mode(void);
++uint32_t qcom_usb_get_apple_ncm(void);
++void qcom_usb_set_apple_ncm(uint32_t enable);
++int qcom_usb_set_apple_serial(const char *serial);
++int qcom_usb_mode_switch_begin(void);
++int qcom_usb_mode_switch_finish(uint32_t mode);
++

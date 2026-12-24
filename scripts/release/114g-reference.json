@@ -1,0 +1,148 @@
+{
+  "revision": "e9d1b617b75fe316f10aa6d5797a3e6d1983af5b",
+  "scope": "offline-historical-review-only",
+  "files": {
+    "loader/loader.c": {
+      "base": "6122c25fd101e6a571028f64593532ee503926bcca1a346104898b0477320876",
+      "reference": "1c4134816c723b0828590359c4354d727ff3b6e15ef611d96ab85a95e2036809",
+      "changes": [
+        {
+          "line": 31,
+          "before": "#define MAX_MEM_SIZE        0x1F0000000ULL        /* 7.75 GB (dada has 9 in one piece); the kernel's bootstrap page tables cover 8 */",
+          "after": "#define MAX_MEM_SIZE        0x340000000ULL        /* 7.75 GB (dada has 9 in one piece); the kernel's bootstrap page tables cover 8 */"
+        },
+        {
+          "line": 2490,
+          "before": "#define BLOCK_NX_UNIXNU_FIRST     115482368ULL",
+          "after": "#define BLOCK_NX_UNIXNU_FIRST     31506176ULL"
+        },
+        {
+          "line": 2491,
+          "before": "#define BLOCK_NX_UNIXNU_LAST      123870975ULL",
+          "after": "#define BLOCK_NX_UNIXNU_LAST      61390591ULL"
+        },
+        {
+          "line": 2492,
+          "before": "#define BLOCK_NX_UNIXNU_BLOCKS    8388608ULL",
+          "after": "#define BLOCK_NX_UNIXNU_BLOCKS    29884416ULL"
+        },
+        {
+          "line": 2494,
+          "before": "#define BLOCK_NX_WRITE_END        8388608ULL           /* 32 GiB / 4096 (exclusive) */",
+          "after": "#define BLOCK_NX_WRITE_END        29884416ULL           /* 32 GiB / 4096 (exclusive) */"
+        },
+        {
+          "line": 2495,
+          "before": "#define BLOCK_NX_ABS_WRITE_FIRST  (BLOCK_NX_UNIXNU_FIRST + BLOCK_NX_WRITE_FIRST)  /* 119152384 */",
+          "after": "#define BLOCK_NX_ABS_WRITE_FIRST  (BLOCK_NX_UNIXNU_FIRST + BLOCK_NX_WRITE_FIRST)  /* 56672000 */"
+        },
+        {
+          "line": 2496,
+          "before": "#define BLOCK_NX_ABS_WRITE_END    (BLOCK_NX_UNIXNU_FIRST + BLOCK_NX_WRITE_END)    /* 123870976 */",
+          "after": "#define BLOCK_NX_ABS_WRITE_END    (BLOCK_NX_UNIXNU_FIRST + BLOCK_NX_WRITE_END)    /* 61390592 */"
+        },
+        {
+          "line": 2498,
+          "before": "_Static_assert(BLOCK_NX_ABS_WRITE_FIRST == 119152384ULL, \"NX789J abs write lower bound must be 119152384\");",
+          "after": "_Static_assert(BLOCK_NX_ABS_WRITE_FIRST == 35176192ULL, \"NX789J 114GiB abs write lower bound must be 35176192\");"
+        },
+        {
+          "line": 2499,
+          "before": "_Static_assert(BLOCK_NX_ABS_WRITE_END == 123870976ULL, \"NX789J abs write upper bound must be 123870976\");",
+          "after": "_Static_assert(BLOCK_NX_ABS_WRITE_END == 61390592ULL, \"NX789J 256GB abs write upper bound must be 61390592\");"
+        }
+      ]
+    },
+    "patches/xnu-12377/added/bsd/dev/redwood_ufs.c": {
+      "base": "7d89e3f9faac433318de83ad9af3d796e68638151341409bfebaa480ff170f72",
+      "reference": "70800bf6c4292b924f493d7ea2c4bd378460ea9b612ab966e129729dde3843e6",
+      "changes": [
+        {
+          "line": 107,
+          "before": "#define UFS_NX_WRITE_END      8388608ULL               /* 32 GiB / 4096 (exclusive) */",
+          "after": "#define UFS_NX_WRITE_END      29884416ULL               /* 32 GiB / 4096 (exclusive) */"
+        },
+        {
+          "line": 108,
+          "before": "#define UFS_NX_UNIXNU_FIRST   115482368ULL             /* unixnu start LBA on LUN 0 */",
+          "after": "#define UFS_NX_UNIXNU_FIRST   31506176ULL             /* unixnu start LBA on LUN 0 */"
+        },
+        {
+          "line": 109,
+          "before": "#define UFS_NX_UNIXNU_BLOCKS  8388608ULL               /* unixnu total 4K blocks (32 GiB) */",
+          "after": "#define UFS_NX_UNIXNU_BLOCKS  29884416ULL               /* unixnu total 4K blocks (32 GiB) */"
+        },
+        {
+          "line": 118,
+          "before": "#define UFS_NX_VAR_END        8388608ULL               /* 32 GiB / 4096 (exclusive) */",
+          "after": "#define UFS_NX_VAR_END        29884416ULL               /* 32 GiB / 4096 (exclusive) */"
+        }
+      ]
+    },
+    "patches/xnu-12377/added/bsd/dev/redwood_ufshc.c": {
+      "base": "0fc898f5f84f3af06b66cc5c53ed8db93d2aeb4ffc11975eb126cb5e76bfc6c4",
+      "reference": "f251ccdb243e74d524bffae0667b36765b80322891605b124bf33c2e16836512",
+      "changes": [
+        {
+          "line": 76,
+          "before": "_Static_assert(UFSHC_NX_VAR_ABS_FIRST == 119152384ULL, \"NX789J 14 GiB abs LBA mismatch\");",
+          "after": "_Static_assert(UFSHC_NX_VAR_ABS_FIRST == 35176192ULL, \"NX789J 14 GiB abs LBA mismatch\");"
+        },
+        {
+          "line": 77,
+          "before": "_Static_assert(UFSHC_NX_VAR_ABS_END == 123870976ULL, \"NX789J 32 GiB abs LBA mismatch\");",
+          "after": "_Static_assert(UFSHC_NX_VAR_ABS_END == 61390592ULL, \"NX789J 32 GiB abs LBA mismatch\");"
+        },
+        {
+          "line": 78,
+          "before": "_Static_assert(UFSHC_NX_VAR_BLOCKS == 4718592ULL, \"NX789J 18.0 GiB block count mismatch\");",
+          "after": "_Static_assert(UFSHC_NX_VAR_BLOCKS == 26214400ULL, \"NX789J 100.0 GiB block count mismatch\");"
+        },
+        {
+          "line": 79,
+          "before": "_Static_assert(UFSHC_NX_VAR_BYTES == 19327352832ULL, \"NX789J 18.0 GiB byte size mismatch\");",
+          "after": "_Static_assert(UFSHC_NX_VAR_BYTES == 107374182400ULL, \"NX789J 100.0 GiB byte size mismatch\");"
+        }
+      ]
+    },
+    "patches/xnu-12377/added/bsd/dev/redwood_ufshc.h": {
+      "base": "d1f93d28ebd09d95d7f20c7c10572c1f78c16b6f085b081f7be1c7c3973cf222",
+      "reference": "5de5d3e201dbd98e3c56707ca2cf76ab2da78967370e33fdc5d279f53ff822ac",
+      "changes": [
+        {
+          "line": 19,
+          "before": "#define UFSHC_NX_UNIXNU_FIRST      115482368ULL",
+          "after": "#define UFSHC_NX_UNIXNU_FIRST      31506176ULL"
+        },
+        {
+          "line": 21,
+          "before": "#define UFSHC_NX_VAR_REL_END       8388608ULL",
+          "after": "#define UFSHC_NX_VAR_REL_END       29884416ULL"
+        }
+      ]
+    },
+    "userland/init.c": {
+      "base": "44d8f8263778f1d0939bf278a94d09443f36d0b09e952426dbe172df7be390e5",
+      "reference": "aa7ad4256bde495f53cd9be57aefe6c0616e6491c48a06313e4e1d1864f15b56",
+      "changes": [
+        {
+          "line": 87,
+          "before": "#define HFSX_MAX_UFS_VAR_BLOCKS 4718592u        /* 18.0 GiB / 4096 B (unixnu [14, 32 GiB)) */",
+          "after": "#define HFSX_MAX_UFS_VAR_BLOCKS 33554432u        /* 18.0 GiB / 4096 B (unixnu [14, 32 GiB)) */"
+        },
+        {
+          "line": 1743,
+          "before": "\t\t\t(char *)\"8M\",",
+          "after": "\t\t\t(char *)\"16M\","
+        }
+      ]
+    }
+  },
+  "libmini_revision": "f1ae906fcc43ba8f763663257724ba938fb820ab",
+  "libmini": {
+    "mini.c": "6feb53b0db92e37d7913b2d76085f4393d286b39e86ab8fcdf9bf8c45ce21e6c",
+    "mini.h": "f515423589c11d0c4e350f89b6f857c40b8a2f998d58549a385071ec6db16db6",
+    "start.S": "75024af4f60a89ff82269a7076be303bcb50779f9f1d4ef504231bcf4ea1012c"
+  },
+  "historical_init_sha256": "e4c2d3f9081becd9efc09cc14bcabe8e220edea6c8e0580c8ec92504ae3f1f89"
+}

@@ -1,0 +1,135 @@
+{
+  "base": "2399474bf91ca7bde0b535b628e609440dfd3cf6",
+  "comparison": "e9d1b617b75fe316f10aa6d5797a3e6d1983af5b",
+  "patches": {
+    "periph-t111-hooks.patch": "74a20c4c2bece124b4133345e7f87979ede3c38bda4ffeb71969fd2ff6ba38b2",
+    "hid-resource-t117.patch": "cd06b0f5a663c7bd08f1841a199272dcb1a92cf6c5474fdbbbd960f0fc97bfc5",
+    "sensors-hook-t111.patch": "639c41c4358f23ab949fe1b30fec3a0b712863873c20c9b15f0520e892559e30"
+  },
+  "files": {
+    "bsd/dev/hakios_dada_wlan.c": {
+      "v76": "950406ede1583ad386a8400a3dfd382f74978d5b84a880609e710f55e08047f6",
+      "build": "0eaec1e8c39c38c8dafd3e9c3be932157148d0b01a0c349fcc70db9f0c467364"
+    },
+    "bsd/dev/hakios_nx789j_modem.c": {
+      "v76": "79c8eceab3d85c84880ecc191219e2813f85bdf4e456e00a8dc5de7c398598fa",
+      "build": "42fff1116bd77684f781e06c8649ad74f410405a5a8bb9bcb74ead47977842ed"
+    },
+    "bsd/dev/hakios_nx789j_touch.c": {
+      "v76": "58e2334951d2b2b5bda60ba4dec4bd4a957e8726c88991bdf1471e5d278850cb",
+      "build": "b67e0abcfa48df36eea6195beb776c59c1377e9e4e6d82fc9c5137397054e86a",
+      "cadence": "90f415c266ddc4429057acb2c9d51cf69fd498a20c857f1bd1400b954dda2567"
+    },
+    "bsd/dev/redwood_apple80211.c": {
+      "v76": "3e5e1d9ced9c93ce9da346332b5affd92dabee666d7d19146e58f8746e521564",
+      "build": "ac2957f6171161eadce439352ad375a455f3732708119d2f852b0b6794660b6b"
+    },
+    "bsd/dev/redwood_bt.c": {
+      "v76": "bd332f1998c42e16137946bcd61a14b82cfde767459f429147978e7d8a367084",
+      "build": "0fbd25012126550edb553ad6d64c5b37e8e8b54dab4550a988b760e01577072a"
+    },
+    "bsd/dev/redwood_net.c": {
+      "v76": "7be8d0eaf3f162434ea54a6c08568b1ba8fe204daeafee346df796e9eca3ea0a",
+      "build": "198ba4e43ed92ab9ce6b8b290d6000b66c46b598ceb6b6bbf2a256fc693ad2e3"
+    },
+    "bsd/dev/redwood_sta.c": {
+      "v76": "8d9d5cb9f50f288653f4f47bb264b74a89c06933b0ebfdded3a52f3a9bcd9dd7",
+      "build": "ad8e9c6adb9105da8c8212a4100c8e6f6e5750a6bae0337b44ae5ed2da674ddc"
+    },
+    "bsd/dev/redwood_usb_data.c": {
+      "v76": "7fd766ddb193ddc9560bf9c7773fe55c879bff8a2118a1c201c42079957130da",
+      "build": "80f6a949185d7fd9be418968c6cd1045977ff453861cda4f86e1137e7ea99216"
+    },
+    "bsd/dev/redwood_usb_drd.c": {
+      "v76": "cb020e7136a35667701631b37b21c8ed0dc9cdccf0cb0020cdf4c6a550442a40",
+      "build": "45ba816955e39231674deab352985e56908a0d2934eaa9398df423795b715d65"
+    },
+    "bsd/sys/redwood_input.h": {
+      "v76": "7fc03cc31bb7b983927052e3c7a66c143e1f61fc002ad478a4e06476f27f3183",
+      "build": "d7644e98caa6e548105798728bbdaa50037d9e57636df844ec3b7ca275d33518",
+      "repo": "5d9618ca6e44cc633fba4ca9802fa4f03d6dadca2edd2948d61517075295f50d",
+      "overlay": "periph-t111-hooks.patch"
+    },
+    "bsd/sys/redwood_net.h": {
+      "v76": "eebe1afc0d5fa59eb147bb6b727925f52eb7193b39917f6962ce07619509c6f4",
+      "build": "f4bc7cb88feb451cc69af556f77e3623793968be5c11b1f808757669a63a526d"
+    },
+    "bsd/sys/redwood_sta.h": {
+      "v76": "8799a1e0cf5714ec141072686e70a543f5020e2242aad3b9bf3d18ad8a8d7271",
+      "build": "76f799568fd713afa0c384e194d8ce135897526c67c54e385b9e026f62687c03"
+    },
+    "iokit/Kernel/GenericARMPE.cpp": {
+      "v76": "a03cbbe4c1a2baafdbf65f161da7f7145b3104fa63b09a6781915486ec2080d6",
+      "build": "27d6bde08317067514b99378cdccb3204cb281cfa10ee3a1809cce17d0d7ba73",
+      "overlay": "hid-resource-t117.patch"
+    },
+    "iokit/Kernel/MiniAppleARMBacklight.cpp": {
+      "v76": "8f983a7832b319ebd6f05f795efbf4c018a7ea2901c2a512f9d700773809b491",
+      "build": "00246c0e33026c223b54f548568515c5066ac4a7068d38fcdd72408c4c0ef87f",
+      "repo": "c9e0135ddd896ac7a49c11c5672fc3527e33ea5398d4c595bad847a3ca01fa88",
+      "overlay": "sensors-hook-t111.patch"
+    },
+    "iokit/Kernel/MiniAppleCredentialManagerCore.h": {
+      "v76": "346499e34967616ef93e05d0501b3e319cb5799fa82ccd3409dd4aaef0e63e72",
+      "build": "dcd177a29002904e190dc440aa7c313ed8a025e380bc9fac9b946390f1bb919b"
+    },
+    "iokit/Kernel/MiniDrivers.h": {
+      "v76": "7183a1f8d0d1244fa0571fb185cc21861af19cc6c07c8256e56e1881239ac8df",
+      "build": "bca67ed868cd1229c61be8781ff3bbaac12abd9db7fcadaac81f722162ab4464",
+      "overlay": "hid-resource-t117.patch"
+    },
+    "iokit/Kernel/RedwoodBT.cpp": {
+      "v76": "8800da371e2507dbfc421ce7895bb681d53455d8ff868b71f7e0fa39fb7c03fc",
+      "build": "6ae8c38264f6329e241ba1a614d2aea79ef596b1be68efe65f0ce1bc35a49011"
+    },
+    "iokit/Kernel/RedwoodWLAN.cpp": {
+      "v76": "6e01e191986552bc20b7f4d25ef5af6f01d3d250f40d5e3357770c8a071fe991",
+      "build": "bcff98b4158db2f14bce503a8bfb0919775296c960d1eb8df229fe4b5b7b4983"
+    },
+    "pexpert/pexpert/qcom_usb_debug.h": {
+      "v76": "2963569bcf10ddcc2f580a6b125d69461151589112722ca0e196d1a5671b96fd",
+      "build": "76a7d31bb300400678c586f1ed3e2f82112e057f1e89e195badebae727b0558f"
+    }
+  },
+  "delta": "bad5a3f32c710d4e661b631290c85dd091316994bc2371443f00e191cd278b7d",
+  "waves": {
+    "w1": {
+      "sha256": "d1f72cf947d8747a80bdab92045ce0bebe68e156ea42c3e681f2651b558f4920",
+      "outputs": {
+        "bsd/dev/hakios_dada_wlan.c": "8cceec6ee6edae52afe03b8f0c4bb5e38899e534697fab797efb42269b0584fe",
+        "bsd/dev/redwood_bt.c": "0fbd25012126550edb553ad6d64c5b37e8e8b54dab4550a988b760e01577072a",
+        "bsd/dev/redwood_usb_drd.c": "45ba816955e39231674deab352985e56908a0d2934eaa9398df423795b715d65"
+      }
+    },
+    "w2": {
+      "sha256": "df59e752caed01282b4e22ed1ef2c684d17d68c78315324855f76973ea1dccc4",
+      "outputs": {
+        "iokit/Kernel/MiniAppleCredentialManagerCore.h": "dcd177a29002904e190dc440aa7c313ed8a025e380bc9fac9b946390f1bb919b"
+      }
+    },
+    "w3": {
+      "sha256": "f940207834ec4e9f70fde053e8b26f167ae08363f88a0dae53d065abb573b612",
+      "outputs": {
+        "bsd/dev/hakios_dada_wlan.c": "10e3624a061ffbb5713179f6b1e22ce2a006476c0f6b52576f036213e029e88c",
+        "bsd/dev/redwood_apple80211.c": "5d72d7e066b2258b8b8454c7bfa4ae377f44ac5be61cc8996aa47d5a50bf1688",
+        "bsd/dev/redwood_sta.c": "ad8e9c6adb9105da8c8212a4100c8e6f6e5750a6bae0337b44ae5ed2da674ddc",
+        "bsd/sys/redwood_sta.h": "76f799568fd713afa0c384e194d8ce135897526c67c54e385b9e026f62687c03",
+        "iokit/Kernel/RedwoodWLAN.cpp": "b5668471987786e655a70ee99ff31ef7136e1fde79903ca10c5a71163c444a7d"
+      }
+    },
+    "w4": {
+      "sha256": "f27de4c93eccee9d3df333e7ef1ce7dc21edd58bb1e3c4d0bebd9df70c1c187e",
+      "outputs": {
+        "bsd/dev/hakios_dada_wlan.c": "0eaec1e8c39c38c8dafd3e9c3be932157148d0b01a0c349fcc70db9f0c467364",
+        "bsd/dev/redwood_apple80211.c": "ac2957f6171161eadce439352ad375a455f3732708119d2f852b0b6794660b6b",
+        "bsd/dev/redwood_net.c": "198ba4e43ed92ab9ce6b8b290d6000b66c46b598ceb6b6bbf2a256fc693ad2e3",
+        "bsd/sys/redwood_net.h": "f4bc7cb88feb451cc69af556f77e3623793968be5c11b1f808757669a63a526d",
+        "iokit/Kernel/RedwoodWLAN.cpp": "bcff98b4158db2f14bce503a8bfb0919775296c960d1eb8df229fe4b5b7b4983"
+      }
+    }
+  },
+  "companions": {
+    "bsd/sys/redwood_ap.h": "d1842214d7e4034fa07bcce1bbbf1b352be0a163c6b9b441b01d1870ce07e432",
+    "iokit/Kernel/RedwoodUSBMux.cpp": "4ef1ad5cbb9c704c08825305ee6ff7b91b610de5173613612ffe23b99d18d902"
+  }
+}

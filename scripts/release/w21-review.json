@@ -1,0 +1,106 @@
+{
+  "revision": "7ab8276ae4df5bc2c917e889cb8ba3d8f2ab4d75",
+  "comparison_sha256": "9769d3c94cc3eecaf917668573104ffe42ec2bb5251be70fe96c25744bc1b809",
+  "steps": {
+    "patches/xnu-12377/pkr110-qrtr-wifi160-cand.patch": [
+      "bsd/dev/redwood_adsp.c"
+    ],
+    "patches/xnu-12377/ios-hyper-bt-haptic-pcc-cand.patch": [
+      "bsd/dev/redwood_bt.c",
+      "bsd/dev/redwood_haptic_stream.inc"
+    ],
+    "patches/xnu-12377/ios-hyper-nightshift-sm8750-pcc-cand.patch": [
+      "bsd/dev/hakios_dada_dpu.c",
+      "iokit/Kernel/MiniIOMobileFramebuffer.cpp"
+    ],
+    "patches/xnu-12377/ios-hyper-dualsim-5g-dds-cand.patch": [
+      "bsd/dev/hakios_bb_qmux.c",
+      "bsd/dev/hakios_nx789j_modem.c",
+      "bsd/dev/hakios_dada_audio.c"
+    ],
+    "patches/xnu-12377/ios-hyper-awdl0-cand.patch": [
+      "bsd/dev/redwood_apple80211.c",
+      "bsd/dev/hakios_dada_wifi.c"
+    ],
+    "scripts/release/w20d.patch": [
+      "bsd/dev/hakios_dada_wifi.c",
+      "bsd/dev/redwood_haptic.c"
+    ]
+  },
+  "patch_sha256": {
+    "patches/xnu-12377/pkr110-qrtr-wifi160-cand.patch": "d2f0741f9244b8bd77ba98d09acd96c10e889129e9e22b0d0ab1b7b3f829ef73",
+    "patches/xnu-12377/ios-hyper-bt-haptic-pcc-cand.patch": "57ab9bf6d5d6f02f097ee1a5befc65cb7ac7ad8403a60548717000dc3af6cf4a",
+    "patches/xnu-12377/ios-hyper-nightshift-sm8750-pcc-cand.patch": "840d3121b82e88291508c8165b3d664036cc807e992901b07a489824af9728f0",
+    "patches/xnu-12377/ios-hyper-dualsim-5g-dds-cand.patch": "4c71e204f4aa8daa449c163e1030b84f1991a1459781fd98a6726015c411bfe1",
+    "patches/xnu-12377/ios-hyper-awdl0-cand.patch": "ed2a63d3b37620b59d955d00a0d9a28282eff7054443504c8925388acdf04acb",
+    "scripts/release/w20d.patch": "44f2a457016f5ba3e99a2fa04b1d7dca7f29f1a44848c2240540cea0a2728bae",
+    "patches/xnu-12377/w21-power.patch": "9fac534b94512d8d5375df7deb11c0810db28913de71cfbf059f87b715e83ea4"
+  },
+  "before_w20d": {
+    "bsd/dev/hakios_dada_wifi.c": "f84bbfd000bd7a432f790b9d1aea13d60aaf63d5c13a38993eab3d30840f84eb",
+    "bsd/dev/redwood_haptic.c": "fbc4e7009d7e0f63a7aa1ac9616bd3e1c32a029a6ea588a8a4696ab8b6471aae"
+  },
+  "targets": {
+    "bsd/dev/hakios_bb_qmux.c": "636eafb41cf2b7919af21dca5083dba2cd572c4d4feb9cdbddd0cfdf6727a544",
+    "bsd/dev/hakios_dada_audio.c": "d07f612d804172ee9e9b7c3cbf447b33e02739d5643e8e9a741d66f465f06106",
+    "bsd/dev/hakios_dada_dpu.c": "feb5f71d706732f863570c1a848e24965f7b90d45bd54d6c00194137be6103dc",
+    "bsd/dev/hakios_dada_wifi.c": "bc4dfecd0884b4a33e4761ab3a6d5ac41ba006fa12da08e715bfae2e50afd836",
+    "bsd/dev/hakios_dada_wlan.c": "0eaec1e8c39c38c8dafd3e9c3be932157148d0b01a0c349fcc70db9f0c467364",
+    "bsd/dev/hakios_nx789j_modem.c": "265c41832e46429a0832359969ce1096012506a9a16a82ace213825a4fd0ab13",
+    "bsd/dev/hakios_nx789j_touch.c": "b67e0abcfa48df36eea6195beb776c59c1377e9e4e6d82fc9c5137397054e86a",
+    "bsd/dev/redwood_adsp.c": "d3f56bf99266433253b3facf21c9606ba51d844481b73a6314a3d387b233485e",
+    "bsd/dev/redwood_apple80211.c": "14d3d25e5e0412f0ed0dd6f8a51dae2126988e7ceadfaa163ed912077eaf957d",
+    "bsd/dev/redwood_bt.c": "efeeaa1b046f74bf4dbb60279693062be60edcd1c876479a2667c0fc75816abf",
+    "bsd/dev/redwood_haptic.c": "1c34bc7fe6c2cd44d233e7eeadfa86c81fe35dff0ee1a5ce510299cb7824ba98",
+    "bsd/dev/redwood_haptic_stream.inc": "fd62dd1a2c0784bed630c60e44f85a9f0ba0bbe5d9079330f20979bfe84477bb",
+    "bsd/dev/redwood_net.c": "198ba4e43ed92ab9ce6b8b290d6000b66c46b598ceb6b6bbf2a256fc693ad2e3",
+    "bsd/dev/redwood_sta.c": "ad8e9c6adb9105da8c8212a4100c8e6f6e5750a6bae0337b44ae5ed2da674ddc",
+    "bsd/dev/redwood_ufs.c": "70800bf6c4292b924f493d7ea2c4bd378460ea9b612ab966e129729dde3843e6",
+    "bsd/dev/redwood_ufshc.c": "f251ccdb243e74d524bffae0667b36765b80322891605b124bf33c2e16836512",
+    "bsd/dev/redwood_ufshc.h": "5de5d3e201dbd98e3c56707ca2cf76ab2da78967370e33fdc5d279f53ff822ac",
+    "bsd/dev/redwood_usb_data.c": "80f6a949185d7fd9be418968c6cd1045977ff453861cda4f86e1137e7ea99216",
+    "bsd/dev/redwood_usb_drd.c": "45ba816955e39231674deab352985e56908a0d2934eaa9398df423795b715d65",
+    "bsd/sys/redwood_input.h": "d7644e98caa6e548105798728bbdaa50037d9e57636df844ec3b7ca275d33518",
+    "bsd/sys/redwood_net.h": "f4bc7cb88feb451cc69af556f77e3623793968be5c11b1f808757669a63a526d",
+    "bsd/sys/redwood_sta.h": "76f799568fd713afa0c384e194d8ce135897526c67c54e385b9e026f62687c03",
+    "iokit/Kernel/GenericARMPE.cpp": "27d6bde08317067514b99378cdccb3204cb281cfa10ee3a1809cce17d0d7ba73",
+    "iokit/Kernel/MiniAppleARMBacklight.cpp": "00246c0e33026c223b54f548568515c5066ac4a7068d38fcdd72408c4c0ef87f",
+    "iokit/Kernel/MiniAppleCredentialManagerCore.h": "dcd177a29002904e190dc440aa7c313ed8a025e380bc9fac9b946390f1bb919b",
+    "iokit/Kernel/MiniDrivers.h": "bca67ed868cd1229c61be8781ff3bbaac12abd9db7fcadaac81f722162ab4464",
+    "iokit/Kernel/MiniIOMobileFramebuffer.cpp": "16614176c009b2e78380dfbdc5f275ae96b64f62f145e27f843f2d69e11ef1b4",
+    "iokit/Kernel/RedwoodBT.cpp": "6ae8c38264f6329e241ba1a614d2aea79ef596b1be68efe65f0ce1bc35a49011",
+    "iokit/Kernel/RedwoodWLAN.cpp": "bcff98b4158db2f14bce503a8bfb0919775296c960d1eb8df229fe4b5b7b4983",
+    "pexpert/pexpert/qcom_usb_debug.h": "76a7d31bb300400678c586f1ed3e2f82112e057f1e89e195badebae727b0558f"
+  },
+  "excluded": [
+    "bsd/dev/redwood_usb_ncm.h",
+    "bsd/kern/kern_minimac.c",
+    "libkern/amfi/miniamfi.c"
+  ],
+  "power": {
+    "bsd/dev/redwood_input.c": {
+      "before": "9dc3ec2267c97d2d28a35c2b104e5ff65849caa2706072166423e73dcc85c73a",
+      "current": "9b41314c6c2b7d4c497d0886af4f449ce572bae65f698aeb8d9063d4f5dc0cac"
+    },
+    "bsd/dev/hakios_dada_cpu.c": {
+      "before": "5d83169d549c8fc3ae8319fcfea871b5b90b70b790255132abf4ffcd7a7a12e1",
+      "current": "d01e61ca0d1a4fe1e546d513020aa8b78b65e353b152564d49ddbbc240b468fc"
+    },
+    "bsd/dev/hakios_dada_gpu.c": {
+      "before": "74045536b4bf99bbe030f879ddb5d4e50da1643a58a2b5ab0a5446e1c33cec1a",
+      "current": "61d0871866d034f80a4bd52770bdb4e752f287ccd8fa9576f93ccc258adc23ba"
+    },
+    "bsd/dev/redwood_sensors.h": {
+      "before": "13c7e18e73c42810e38e791d99dbdf10d7408458cb91b2a4123966320757321e",
+      "current": "410947eaf5c27e8fefb05cd3b44149f9b331b69e9f7bb38fdea2a8f57713cd64"
+    },
+    "bsd/dev/redwood_sensors.c": {
+      "before": "f2c47bf4655f54cef5d4f4e38d2ceb84c8cd801f30a5866e16331b96b8083712",
+      "current": "9c73a5d914fe37b01506b42df2066785e6555f60c7f5b6a7f80d18977f451047"
+    },
+    "bsd/dev/redwood_rm_fan.c": {
+      "before": "66f2cd475043500fc9d390ccda97696ee73ac6cbd71e0b1730c3f2d2e6f103c2",
+      "current": "391814d3754559776eeb6de2210c37d70e7a48b19803d6a10efd54a8447eafc2"
+    }
+  }
+}

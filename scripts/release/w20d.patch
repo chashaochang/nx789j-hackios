@@ -1,0 +1,99 @@
+--- a/bsd/dev/hakios_dada_wifi.c
++++ b/bsd/dev/hakios_dada_wifi.c
+@@ -25,0 +26 @@
++#include <sys/sysctl.h>
+@@ -4722,6 +4723,8 @@
+-int
+-hakios_dada_wifi_max_bw(void)
+-{
+-	static int32_t cached = -1;
+-
+-	if (cached < 0) {
++static int32_t g_wifi_max_bw = -1;
++
++static int
++wifi_max_bw_resolved(void)
++{
++	int32_t cur = __atomic_load_n(&g_wifi_max_bw, __ATOMIC_ACQUIRE);
++
++	if (cur < 0) {
+@@ -4734 +4737,2 @@
+-		cached = (int32_t)bw;
++		cur = (int32_t)bw;
++		__atomic_store_n(&g_wifi_max_bw, cur, __ATOMIC_RELEASE);
+@@ -4737,2 +4741,29 @@
+-	return (int)cached;
+-}
++	return (int)cur;
++}
++
++int
++hakios_dada_wifi_max_bw(void)
++{
++	return wifi_max_bw_resolved();
++}
++
++static int
++sysctl_nx789j_wifi_maxbw(struct sysctl_oid *oidp, __unused void *arg1, __unused int arg2,
++    struct sysctl_req *req)
++{
++	int val = wifi_max_bw_resolved();
++	int error = sysctl_handle_int(oidp, &val, 0, req);
++
++	if (error == 0 && req->newptr != USER_ADDR_NULL) {
++		if (val != 80 && val != 160) {
++			return EINVAL;
++		}
++		__atomic_store_n(&g_wifi_max_bw, (int32_t)val, __ATOMIC_RELEASE);
++		say("ath12k: hw.nx789j_wifi_maxbw set to %d MHz (applies on next assoc)\n", val);
++	}
++	return error;
++}
++
++SYSCTL_PROC(_hw, OID_AUTO, nx789j_wifi_maxbw,
++    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
++    0, 0, sysctl_nx789j_wifi_maxbw, "I", "NX789J STA max channel bandwidth MHz (80 or 160)");
+--- a/bsd/dev/redwood_haptic.c
++++ b/bsd/dev/redwood_haptic.c
+@@ -1110,0 +1111 @@
++static int haptic_perceptual_cfg = -1;          /* RW sysctl hw.nx789j_haptic_perceptual (0/1, honors boot-arg) */
+@@ -1307,0 +1309,5 @@
++	if (haptic_perceptual_cfg >= 0) {
++		hstream.perceptual_curve = (haptic_perceptual_cfg != 0);
++	} else {
++		haptic_perceptual_cfg = hstream.perceptual_curve ? 1 : 0;
++	}
+@@ -1624,0 +1631,33 @@
++static int
++sysctl_nx789j_haptic_perceptual(struct sysctl_oid *oidp, __unused void *arg1, __unused int arg2,
++    struct sysctl_req *req)
++{
++	int cur;
++	int val;
++	int error;
++
++	cur = __atomic_load_n(&haptic_perceptual_cfg, __ATOMIC_ACQUIRE);
++	if (cur < 0) {
++		uint32_t perc = 0u;
++		(void)PE_parse_boot_argn("haptic_perceptual", &perc, sizeof(perc));
++		cur = (perc != 0u) ? 1 : 0;
++		__atomic_store_n(&haptic_perceptual_cfg, cur, __ATOMIC_RELEASE);
++	}
++	val = cur;
++	error = sysctl_handle_int(oidp, &val, 0, req);
++	if (error == 0 && req->newptr != USER_ADDR_NULL) {
++		if (val != 0 && val != 1) {
++			return EINVAL;
++		}
++		__atomic_store_n(&haptic_perceptual_cfg, val, __ATOMIC_RELEASE);
++		lck_spin_lock(&haptic_stream_lock);
++		hstream.perceptual_curve = (val != 0);
++		lck_spin_unlock(&haptic_stream_lock);
++	}
++	return error;
++}
++
++SYSCTL_PROC(_hw, OID_AUTO, nx789j_haptic_perceptual,
++    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
++    0, 0, sysctl_nx789j_haptic_perceptual, "I", "NX789J haptic perceptual curve (0 linear, 1 perceptual)");
++

@@ -1,0 +1,233 @@
+# Candidate patch (w20c): Real AirDrop (awdl0) portable protocol engine + RedwoodAWDL IOKit service
+# Source files placed under patches/xnu-12377/added/:
+#   bsd/dev/awdl/{awdl,awdl_internal,awdl_radio,awdl_apple80211,awdl_watch,awdl_send,awdl_link}.h
+#   bsd/dev/awdl/{awdl_core,awdl_wire,awdl_tx,awdl_data,awdl_schedule,awdl_services,awdl_radio,awdl_apple80211,awdl0}.c
+#   iokit/Kernel/RedwoodAWDL.cpp
+# Strictly gated by boot-arg awdl=1 (default awdl=0 = zero services, zero allocations, zero timers, zero runtime overhead).
+# Note: iokit/conf/files change triggers doconf -> iokit/DEVELOPMENT/Makefile regen -> recompiles all OBJS incl. 19 *.iig.cpo
+#   (does NOT touch any .iig source or re-run iig). bsd/conf/files similarly recompiles bsd/*.o.
+# Note: hakios_dada_wifi.c weakly binds nw_wifi_awdl_{enable,tx,set_events}; build-ath12k monitor/action-frame ABI is still required
+#   before live over-the-air TX/RX succeeds (until then pk_awdl_enable returns ENOTSUP without faking success).
+--- a/bsd/conf/files
++++ b/bsd/conf/files
+@@ -143,6 +143,15 @@
+ bsd/dev/redwood_net.c	standard
+ bsd/dev/redwood_virtio_net.c	standard
+ bsd/dev/redwood_apple80211.c	standard
++bsd/dev/awdl/awdl_core.c	standard
++bsd/dev/awdl/awdl_wire.c	standard
++bsd/dev/awdl/awdl_tx.c		standard
++bsd/dev/awdl/awdl_data.c	standard
++bsd/dev/awdl/awdl_schedule.c	standard
++bsd/dev/awdl/awdl_services.c	standard
++bsd/dev/awdl/awdl_radio.c	standard
++bsd/dev/awdl/awdl_apple80211.c	standard
++bsd/dev/awdl/awdl0.c		standard
+ bsd/dev/redwood_cpufreq.c	standard
+ bsd/dev/redwood_adreno.c	standard
+ bsd/dev/redwood_audio.c	standard
+--- a/iokit/conf/files
++++ b/iokit/conf/files
+@@ -87,6 +87,7 @@
+ iokit/Kernel/MiniIOMobileFramebuffer.cpp		optional iokitcpp
+ iokit/Kernel/RedwoodGPU.cpp				optional iokitcpp
+ iokit/Kernel/RedwoodWLAN.cpp			optional iokitcpp
++iokit/Kernel/RedwoodAWDL.cpp			optional iokitcpp
+ iokit/Kernel/RedwoodBT.cpp			optional iokitcpp
+ iokit/Kernel/RedwoodBattery.cpp			optional iokitcpp
+ iokit/Kernel/RedwoodSMC.cpp			optional iokitcpp
+--- a/bsd/dev/redwood_apple80211.c
++++ b/bsd/dev/redwood_apple80211.c
+@@ -35,6 +35,7 @@
+ #include <sys/redwood_ap.h>
+ #include <sys/sockio.h>
+ #include <sys/systm.h>
++#include "awdl/awdl_link.h"
+ 
+ extern int hakios_dada_wifi_verbose(void) __attribute__((weak));
+ extern bool hakios_dada_panel_is_off(void) __attribute__((weak));
+@@ -77,7 +78,7 @@
+ 		{ 397, "RX_RATE" }, { 403, "SOFTAP_EXT_CAPS" }, { 423, "COUNTRY_BAND_SUPPORT" },
+ 		{ 470, "DHCP_RENEWAL_DATA" }, { 471, "MOVING_NETWORK" }, { 473, "MIMO_CONFIG" },
+ 		{ 481, "HEARTBEAT" }, { 482, "INTERFACE_SETTING" }, { 483, "EXTERNAL_POWER_STATE" },
+-		{ 485, "APP_STATE" }, { 487, "DPS_SYMPTOMS_INPUT" }, { 511, "TRIGGER_DISCONNECT" },
++		{ 485, "APP_STATE" }, { 487, "DPS_SYMPTOMS_INPUT" }, { 503, "VIRTUAL_IF_STATE" }, { 511, "TRIGGER_DISCONNECT" },
+ 		{ 512, "INFRA_ENUMERATED" }, { 531, "ROAM_PARAMS" }, { 552, "DEVICE_TYPE_IN_DHCP_ALLOW" },
+ 		{ 560, "PROTOCOL_CLEANUP_COMPLETE" }, { 563, "CONNECTION_ID" }, { 564, "EVENT_FILTER" },
+ 		{ 571, "DEVICE_ORIENTATION" }, { 572, "ACCESSORY_STATE" }, { 582, "REAL_TIME_3PARTY_APP" },
+@@ -973,6 +974,9 @@
+ 		for (unsigned i = 0; i < sizeof(has); i++) {
+ 			bits[has[i] / 8] |= (uint8_t)(1u << (has[i] % 8));
+ 		}
++		if (!is_ap_if(request) && board_awdl_capable()) {
++			bits[4] |= 0x01u; /* bit 32: APPLE80211_CAP_AWDL (awdl=1 only) */
++		}
+ 		return give(request, bits, sizeof(bits));
+ 	}
+ 	case 19: {                              /* the radio's power: one radio. Until the driver is up it counts as on */
+@@ -1610,13 +1614,24 @@
+ 	if (request->req_data == USER_ADDR_NULL || request->req_len < sizeof(req)) {
+ 		return EINVAL;
+ 	}
+-	if (ap_ops == NULL || ap_ops->create_vif == NULL) {
++	if (!board_awdl_capable() && (ap_ops == NULL || ap_ops->create_vif == NULL)) {
+ 		return ENOTSUP;
+ 	}
+ 	bzero(&req, sizeof(req));
+ 	if ((error = copyin(request->req_data, &req, sizeof(req))) != 0) {
+ 		return error;
+ 	}
++	if (req.role == 6u && board_awdl_capable()) {
++		error = board_awdl_vif_create(&req, sizeof(req));
++		if (error != 0) {
++			return error;
++		}
++		snprintf(said, said_size, " (create %.*s role=%u awdl)", 15, req.if_name, req.role);
++		return copyout(&req, request->req_data, sizeof(req));
++	}
++	if (ap_ops == NULL || ap_ops->create_vif == NULL) {
++		return ENOTSUP;
++	}
+ 	if (req.role >= 6u) {
+ 		return ENOTSUP;
+ 	}
+@@ -1643,13 +1658,20 @@
+ 	if (request->req_data == USER_ADDR_NULL || request->req_len < sizeof(req)) {
+ 		return EINVAL;
+ 	}
+-	if (ap_ops == NULL || ap_ops->delete_vif == NULL) {
++	if (!board_awdl_capable() && (ap_ops == NULL || ap_ops->delete_vif == NULL)) {
+ 		return ENOTSUP;
+ 	}
+ 	bzero(&req, sizeof(req));
+ 	if ((error = copyin(request->req_data, &req, sizeof(req))) != 0) {
+ 		return error;
+ 	}
++	if (board_awdl_capable() && strncmp(req.if_name, "awdl", 4) == 0) {
++		snprintf(said, said_size, " (delete %.*s awdl)", 15, req.if_name);
++		return board_awdl_vif_delete(&req, sizeof(req));
++	}
++	if (ap_ops == NULL || ap_ops->delete_vif == NULL) {
++		return ENOTSUP;
++	}
+ 	snprintf(said, said_size, " (delete %.*s)", 15, req.if_name);
+ 	error = ap_ops->delete_vif(req.if_name);
+ 	lck_mtx_lock(&apple80211_lock);
+@@ -1911,6 +1933,21 @@
+ 		return set_virtual_if_create(request, said, said_size);
+ 	case 95:
+ 		return set_virtual_if_delete(request, said, said_size);
++	case 503: {                             /* VIRTUAL_IF_STATE (20 B, awdl=1 only) */
++		uint8_t state[20];
++		int error;
++
++		if (!board_awdl_capable()) {
++			return EOPNOTSUPP;
++		}
++		if (request->req_data == USER_ADDR_NULL || request->req_len != sizeof(state)) {
++			return EINVAL;
++		}
++		if ((error = copyin(request->req_data, state, sizeof(state))) != 0) {
++			return error;
++		}
++		return board_awdl_vif_state(state, sizeof(state));
++	}
+ 	case 25:
+ 	case 26:
+ 		return ap_set_ap_mode(request, said, said_size);
+--- a/bsd/dev/hakios_dada_wifi.c
++++ b/bsd/dev/hakios_dada_wifi.c
+@@ -28,6 +28,7 @@
+ #include <sys/vnode_internal.h>
+ #include <kern/kalloc.h>
+ #include "hakios_mhi_boot.h"
++#include "awdl/awdl_link.h"
+ 
+ #define say(...) redwood_tl("dwifi: " __VA_ARGS__)
+ extern void redwood_tl(const char *format, ...) __printflike(1, 2);
+@@ -5984,6 +5985,51 @@
+ 	bool woke = (__atomic_exchange_n(&wifi_tx_wake_pending, 0u, __ATOMIC_SEQ_CST) != 0u) || (wr == THREAD_AWAKENED);
+ 	return woke;
+ }
++/* ---- AWDL (awdl=1 only; default awdl=0 = zero overhead, zero calls, zero allocations) ---- */
++struct nw_wifi_awdl_events {
++	void (*state)(int running, int error, const uint8_t mac[6], uint64_t tsf_us);
++	void (*rx)(const uint8_t *frame, size_t length, uint64_t tsf_us, int has_tsf, int8_t rssi, int has_rssi);
++	void (*tx_done)(uint16_t token, unsigned outcome);
++	void (*tx_flush)(void);
++};
++__attribute__((weak)) int nw_wifi_awdl_enable(__unused int on, __unused const uint8_t mac[6]) { return ENOTSUP; }
++__attribute__((weak)) int nw_wifi_awdl_tx(__unused const uint8_t *frame, __unused size_t length, __unused int token, __unused uint64_t for_us) { return EAGAIN; }
++__attribute__((weak)) void nw_wifi_awdl_set_events(__unused const struct nw_wifi_awdl_events *ev) {}
++static int g_awdl_boot_on;
++
++static void
++awdl_radio_init_once(void)
++{
++	uint32_t on = 0;
++	extern bool hakios_dada_wlan_address(uint8_t *address);
++	uint8_t mac[6] = { 0 };
++
++	if (!PE_parse_boot_argn("awdl", &on, sizeof(on)) || on == 0) {
++		return;
++	}
++	(void)hakios_dada_wlan_address(mac);
++	g_awdl_boot_on = 1;
++	board_awdl_init(mac);
++}
++
++int
++pk_awdl_enable(int on, const uint8_t mac[6])
++{
++	if (!g_awdl_boot_on) {
++		return ENOTSUP;
++	}
++	return nw_wifi_awdl_enable(on, mac);
++}
++
++int
++pk_awdl_tx(const uint8_t *frame, size_t length, int token, uint64_t for_us)
++{
++	if (!g_awdl_boot_on) {
++		return EAGAIN;
++	}
++	return nw_wifi_awdl_tx(frame, length, token, for_us);
++}
++
+ static void
+ driver(void)
+ {
+@@ -6078,6 +6124,15 @@
+ 		extern void hakios_dada_wlan_events(void);
+ 
+ 		hakios_dada_wlan_events();     /* scan, join, link and frames to en0 and iOS (hakios_dada_wlan.c) */
++		if (g_awdl_boot_on) {
++			static const struct nw_wifi_awdl_events awdl_events = {
++				.state = board_awdl_state,
++				.rx = board_awdl_rx,
++				.tx_done = board_awdl_tx_done,
++				.tx_flush = board_awdl_tx_flush,
++			};
++			nw_wifi_awdl_set_events(&awdl_events);
++		}
+ 	}
+ 	r = nw_wifi_start(&plat, &board);
+ 	say("ath12k: the driver's start returns %d (stage %u, last error %d)\n", r, nw_wifi_stats.stage, nw_wifi_stats.last_err);
+@@ -6156,6 +6211,9 @@
+ 			hakios_dada_wlan_get_activity(&prev_deliv, &prev_drop);
+ 		}
+ 		int moved = nw_wifi_step();
++		if (g_awdl_boot_on) {
++			board_awdl_tx_flush();
++		}
+ 
+ 		/* Wave-53: immediate non-reentrant 5G failover as soon as plat_log() latches MHI RDDM/FATAL/SYS_ERR. */
+ 		if (__atomic_load_n(&wifi_fw_fault_pending, __ATOMIC_ACQUIRE) != 0u) {
+@@ -6487,6 +6545,7 @@
+ 		extern void hakios_dada_wlan_early(void);
+ 
+ 		hakios_dada_wlan_early();      /* en0 now: iOS's Wi-Fi side looks for it once, at its start (hakios_dada_wlan.c) */
++		awdl_radio_init_once();
+ 	}
+ 	if (kernel_thread_start(wifi_thread, (void *)(uintptr_t)stage, &thread) == KERN_SUCCESS) {
+ 		thread_deallocate(thread);

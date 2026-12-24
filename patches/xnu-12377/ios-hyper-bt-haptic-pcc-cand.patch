@@ -1,0 +1,364 @@
+# Candidate kernel patch for NX789J wave w20b (opt-in boot-args, default 0).
+# Integrates redwood_ios_hyper_cand.h into:
+#   1) bsd/dev/redwood_bt.c: gate behind boot-arg bt_le_scan_vsc=1 (or sysctl hw.nx789j_bt_le_scan_vsc=1)
+#      to translate Apple vendor 0xFE29 (_BCM_OlympicLESetScanEnable) -> standard 0x2042
+#      (LE Set Extended Scan Enable), wrap live 0x2041 updates in off/params/on (after PR #7 coex clamp),
+#      queue follow-up commands for bt_pump_thread() (zero recursion/lock inversion under g_bt_lock->g_h4_lock),
+#      and add 1000 ms rw_bt_scan_on_timeout() recovery. Preserves ALL live coex clamp & Wave-23 reset pulse lines.
+#   2) bsd/dev/redwood_haptic_stream.inc: gate behind boot-arg haptic_perceptual=1 (default 0, linear)
+#      to switch AW86927 gain curve via rw_haptic_strength_perceptual_q16() (strength^0.65) and enable
+#      rw_feel_pitch_hz() single-half-wave pitch fallback when crosses == 1.
+#   3) Display PCC (itemH7) lives in ios-hyper-nightshift-sm8750-pcc-cand.patch.
+--- a/bsd/dev/redwood_bt.c
++++ b/bsd/dev/redwood_bt.c
+@@ -57,6 +57,7 @@
+ #include <sys/vnode.h>
+ 
+ #include "redwood_bt.h"
++#include "redwood_ios_hyper_cand.h"
+ 
+ extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
+ extern kern_return_t thread_terminate(thread_t thread);
+@@ -71,6 +72,7 @@
+ extern bool hakios_dada_panel_is_off(void) __attribute__((weak));
+ extern bool hakios_dada_wifi_is_2g_active(void) __attribute__((weak));
+ static uint32_t g_bt_wifi_coex_en = 1u;
++static uint32_t g_bt_le_scan_en;
+ 
+ struct nw_wifi_stats {
+ 	uint32_t stage, scans, frames, beacons, bss_seen;
+@@ -3205,6 +3207,10 @@
+ static struct redwood_bt_h4_tx_state g_h4_tx_state;
+ static struct redwood_bt_h4_cmd_reasm g_h4_tx_cmd_reasm;
+ static struct redwood_bt_adv_cache g_h4_adv_cache;
++static rw_bt_le_scan_t g_bt_le_scan;
++static uint8_t g_bt_le_scan_pend[260];
++static uint32_t g_bt_le_scan_pend_len;
++static uint64_t g_bt_le_scan_cmd_at;
+ static volatile uint32_t g_bt_rx_fifo_overruns;
+ #ifndef KERNEL
+ static volatile uint32_t g_bt_mock_dark;
+@@ -3976,6 +3982,28 @@
+ 					g_bt.rx_ibs_dropped += (g_h4_rx_asm.ibs_dropped - ibs_before);
+ 				}
+ 				if (done) {
++					if (__atomic_load_n(&g_bt_le_scan_en, __ATOMIC_ACQUIRE) != 0u &&
++					    flen >= 7u &&
++					    g_h4_rx_asm.buf[0] == QCA_HCI_PKT_EVT &&
++					    g_h4_rx_asm.buf[1] == QCA_HCI_EVT_CMD_COMPLETE) {
++						uint8_t next_cmd[260];
++						uint32_t next_len = 0u;
++						flen = rw_bt_scan_on_ctrl_evt(&g_bt_le_scan,
++						    g_h4_rx_asm.buf, flen, REDWOOD_BT_H4_MAX_FRAME,
++						    next_cmd, &next_len);
++						if (next_len != 0u && next_len <= sizeof(g_bt_le_scan_pend)) {
++							memcpy(g_bt_le_scan_pend, next_cmd, next_len);
++							g_bt_le_scan_pend_len = next_len;
++							g_bt_le_scan_cmd_at = now_ticks;
++						} else if (g_bt_le_scan.stage == RW_BT_SCAN_IDLE) {
++							g_bt_le_scan_cmd_at = 0ULL;
++						}
++						if (flen == 0u) {
++							g_bt.rx_bytes_total++;
++							got++;
++							continue;
++						}
++					}
+ 					uint32_t ring_used = g_h4_in - g_h4_out;
+ 					bool has_voice = (g_h4_rx_filter.sco_handle_cnt != 0u ||
+ 					    g_h4_rx_filter.iso_handle_cnt != 0u);
+@@ -4871,6 +4899,9 @@
+ 	memset(&g_h4_tx_state, 0, sizeof(g_h4_tx_state));
+ 	memset(&g_h4_tx_cmd_reasm, 0, sizeof(g_h4_tx_cmd_reasm));
+ 	redwood_bt_adv_cache_clear_entries(&g_h4_adv_cache);
++	rw_bt_scan_init(&g_bt_le_scan, 0u);
++	g_bt_le_scan_pend_len = 0u;
++	g_bt_le_scan_cmd_at = 0ULL;
+ }
+ 
+ static void
+@@ -5130,11 +5161,14 @@
+ 	}
+ }
+ 
++static void bt_pump_wake(void);
++
+ static bool
+ bt_h4_send_chip(const uint8_t *p, uint32_t n)
+ {
+ 	bool ok = false;
+ 	bool rx_pulled = false;
++	bool scan_pend = false;
+ 
+ 	if (p == NULL || n == 0) {
+ 		return false;
+@@ -5154,6 +5188,7 @@
+ 
+ 		lck_mtx_lock(&g_h4_lock);
+ 		rx_pulled = (g_h4_rx_asm.frames_ok != f_before) && (g_h4_in != g_h4_out);
++		scan_pend = (g_bt_le_scan_pend_len != 0u);
+ 		lck_mtx_unlock(&g_h4_lock);
+ 	}
+ 	lck_mtx_unlock(&g_bt_lock);
+@@ -5161,6 +5196,9 @@
+ 	if (rx_pulled) {
+ 		bt_stage3_notify_rx();
+ 	}
++	if (scan_pend) {
++		bt_pump_wake();
++	}
+ 	return ok;
+ }
+ 
+@@ -5227,7 +5265,38 @@
+ 			if (bt_coex_maybe_clamp_h4_cmd(cmd_ptr, cmd_n, coex_buf, sizeof(coex_buf))) {
+ 				cmd_ptr = coex_buf;
+ 			}
+-			if (!bt_vsc_try_answer(cmd_ptr, cmd_n)) {
++			uint8_t scan_ctrl[260];
++			uint32_t scan_ctrl_len = 0u;
++			bool scan_intercepted = false;
++			if (__atomic_load_n(&g_bt_le_scan_en, __ATOMIC_ACQUIRE) != 0u) {
++				lck_mtx_lock(&g_h4_lock);
++				scan_intercepted = rw_bt_scan_on_host_cmd(&g_bt_le_scan,
++				    cmd_ptr, cmd_n, scan_ctrl, &scan_ctrl_len);
++				if (scan_intercepted) {
++					g_bt_le_scan_cmd_at = mach_absolute_time();
++				}
++				lck_mtx_unlock(&g_h4_lock);
++			}
++			if (scan_intercepted) {
++				bt_h4_observe_tx_cmd(scan_ctrl, scan_ctrl_len);
++				if (!bt_h4_send_chip(scan_ctrl, scan_ctrl_len)) {
++					uint8_t rec_evt[32];
++					uint32_t rec_len = 0u, rec_clen = 0u;
++					lck_mtx_lock(&g_h4_lock);
++					rec_len = rw_bt_scan_on_timeout(&g_bt_le_scan,
++					    rec_evt, sizeof(rec_evt), scan_ctrl, &rec_clen);
++					g_bt_le_scan.stage = RW_BT_SCAN_IDLE;
++					g_bt_le_scan.held_evt_len = 0u;
++					g_bt_le_scan.host_2041_len = 0u;
++					g_bt_le_scan_pend_len = 0u;
++					g_bt_le_scan_cmd_at = 0ULL;
++					lck_mtx_unlock(&g_h4_lock);
++					if (rec_len != 0u) {
++						bt_h4_push_synthetic(rec_evt, rec_len);
++					}
++					all_ok = false;
++				}
++			} else if (!bt_vsc_try_answer(cmd_ptr, cmd_n)) {
+ 				bt_h4_observe_tx_cmd(cmd_ptr, cmd_n);
+ 				if (!bt_h4_send_chip(cmd_ptr, cmd_n)) {
+ 					all_ok = false;
+@@ -6096,6 +6165,7 @@
+ {
+ 	uint64_t active_window;
+ 	uint64_t a2dp_window;
++	uint64_t scan_timeout_ticks;
+ 	uint32_t dark_idle_ms = BT_DARK_IDLE_DEFAULT_MS;
+ 	uint32_t v26_coal = 1u;
+ 
+@@ -6103,6 +6173,7 @@
+ 	(void)PE_parse_boot_argn("v26_dark_coalesce", &v26_coal, sizeof(v26_coal));
+ 	nanoseconds_to_absolutetime(250ULL * NSEC_PER_MSEC, &active_window);
+ 	nanoseconds_to_absolutetime(2000ULL * NSEC_PER_MSEC, &a2dp_window);
++	nanoseconds_to_absolutetime(1000ULL * NSEC_PER_MSEC, &scan_timeout_ticks);
+ 	while (!__atomic_load_n(&g_bt_leaving, __ATOMIC_ACQUIRE)) {
+ 		if (!__atomic_load_n(&g_bt_serving, __ATOMIC_ACQUIRE)) {
+ 			bt_pump_wait_us(500000u, 100000u);
+@@ -6135,7 +6206,46 @@
+ 		has_active_link = (g_h4_rx_filter.acl_handle_cnt != 0u || has_voice_link);
+ 		lck_mtx_unlock(&g_h4_lock);
+ 
+-		if (committed != 0u) {
++		bool scan_did_tx = false;
++		if (__atomic_load_n(&g_bt_le_scan_en, __ATOMIC_ACQUIRE) != 0u) {
++			uint8_t scan_tx[260];
++			uint32_t scan_tx_len = 0u;
++			uint8_t scan_tout_evt[32];
++			uint32_t scan_tout_len = 0u;
++			uint64_t scan_now = mach_absolute_time();
++			lck_mtx_lock(&g_h4_lock);
++			if (g_bt_le_scan_pend_len != 0u) {
++				scan_tx_len = g_bt_le_scan_pend_len;
++				memcpy(scan_tx, g_bt_le_scan_pend, scan_tx_len);
++				g_bt_le_scan_pend_len = 0u;
++			} else if (g_bt_le_scan.stage != RW_BT_SCAN_IDLE &&
++			    g_bt_le_scan_cmd_at != 0ULL &&
++			    scan_now >= g_bt_le_scan_cmd_at &&
++			    (scan_now - g_bt_le_scan_cmd_at) >= scan_timeout_ticks) {
++				scan_tout_len = rw_bt_scan_on_timeout(&g_bt_le_scan,
++				    scan_tout_evt, sizeof(scan_tout_evt), scan_tx, &scan_tx_len);
++				g_bt_le_scan_cmd_at = (scan_tx_len != 0u) ? scan_now : 0ULL;
++			}
++			lck_mtx_unlock(&g_h4_lock);
++			if (scan_tout_len != 0u) {
++				bt_h4_push_synthetic(scan_tout_evt, scan_tout_len);
++				has_data = true;
++			}
++			if (scan_tx_len != 0u) {
++				scan_did_tx = true;
++				bt_h4_observe_tx_cmd(scan_tx, scan_tx_len);
++				if (!bt_h4_send_chip(scan_tx, scan_tx_len)) {
++					lck_mtx_lock(&g_h4_lock);
++					g_bt_le_scan.stage = RW_BT_SCAN_IDLE;
++					g_bt_le_scan.held_evt_len = 0u;
++					g_bt_le_scan.host_2041_len = 0u;
++					g_bt_le_scan_pend_len = 0u;
++					g_bt_le_scan_cmd_at = 0ULL;
++					lck_mtx_unlock(&g_h4_lock);
++				}
++			}
++		}
++		if (committed != 0u || scan_did_tx) {
+ 			__atomic_store_n(&g_bt_last_io_at, mach_absolute_time(), __ATOMIC_RELEASE);
+ 		}
+ 		if (has_data && (__atomic_load_n(&g_bt_kctl_up, __ATOMIC_ACQUIRE) != 0 ||
+@@ -6146,7 +6256,7 @@
+ 		uint64_t now = mach_absolute_time();
+ 		uint64_t last_io = __atomic_load_n(&g_bt_last_io_at, __ATOMIC_ACQUIRE);
+ 		uint64_t last_a2dp = __atomic_load_n(&g_bt_a2dp_last_at, __ATOMIC_ACQUIRE);
+-		bool recent_io = (committed != 0u) || (now >= last_io && (now - last_io) < active_window);
++		bool recent_io = (committed != 0u || scan_did_tx) || (now >= last_io && (now - last_io) < active_window);
+ 		bool a2dp_active = has_active_link && last_a2dp != 0ULL &&
+ 		    now >= last_a2dp && (now - last_a2dp) <= a2dp_window;
+ 		bool client_attached = (__atomic_load_n(&g_bt_kctl_up, __ATOMIC_ACQUIRE) != 0 ||
+@@ -6823,6 +6933,43 @@
+ SYSCTL_PROC(_hw, OID_AUTO, nx789j_bt_stats, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
+     0, 0, sysctl_nx789j_bt_stats, "A", "NX789J QCC2072 BT Stage 2/3 status & telemetry");
+ 
++static int BT_COLD
++sysctl_nx789j_bt_le_scan_vsc(__unused struct sysctl_oid *oidp, __unused void *arg1,
++    __unused int arg2, struct sysctl_req *req)
++{
++	int val = (__atomic_load_n(&g_bt_le_scan_en, __ATOMIC_ACQUIRE) != 0u) ? 1 : 0;
++	int error = sysctl_handle_int(oidp, &val, 0, req);
++
++	if (error == 0 && req->newptr != USER_ADDR_NULL) {
++		if (val != 0 && val != 1) {
++			return EINVAL;
++		}
++		uint32_t prev = __atomic_exchange_n(&g_bt_le_scan_en, (uint32_t)val, __ATOMIC_ACQ_REL);
++		if (prev != 0u && val == 0) {
++			uint8_t rec_evt[32];
++			uint8_t rec_cmd[260];
++			uint32_t rec_len = 0u, rec_clen = 0u;
++			lck_mtx_lock(&g_h4_lock);
++			rec_len = rw_bt_scan_on_timeout(&g_bt_le_scan,
++			    rec_evt, sizeof(rec_evt), rec_cmd, &rec_clen);
++			g_bt_le_scan.stage = RW_BT_SCAN_IDLE;
++			g_bt_le_scan.held_evt_len = 0u;
++			g_bt_le_scan.host_2041_len = 0u;
++			g_bt_le_scan_pend_len = 0u;
++			g_bt_le_scan_cmd_at = 0ULL;
++			lck_mtx_unlock(&g_h4_lock);
++			if (rec_len != 0u) {
++				bt_h4_push_synthetic(rec_evt, rec_len);
++			}
++		}
++	}
++	return error;
++}
++
++SYSCTL_PROC(_hw, OID_AUTO, nx789j_bt_le_scan_vsc, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
++    0, 0, sysctl_nx789j_bt_le_scan_vsc, "I",
++    "NX789J translate Apple 0xFE29 LE scan VSC to 0x2042 (0=off, 1=on)");
++
+ size_t
+ redwood_bt_format_audio_link(const struct redwood_bt_audio_link *lnk, char *buf, size_t cap)
+ {
+@@ -6892,6 +7039,8 @@
+ 	}
+ 	/* Strictly ZERO hardware writes at boot (0 B cmdline, zero SPMI/TLMM/GCC/SE14 writes). */
+ 	(void)PE_parse_boot_argn("bt_wifi_coex", &g_bt_wifi_coex_en, sizeof(g_bt_wifi_coex_en));
++	(void)PE_parse_boot_argn("bt_le_scan_vsc", &g_bt_le_scan_en, sizeof(g_bt_le_scan_en));
++	rw_bt_scan_init(&g_bt_le_scan, 0u);
+ 	g_bt.state = REDWOOD_BT_STATE_IDLE;
+ 	g_bt.s3_enabled = redwood_bt_stage3_enabled();
+ 	bt_set_phase("idle");
+--- a/bsd/dev/redwood_haptic_stream.inc
++++ b/bsd/dev/redwood_haptic_stream.inc
+@@ -17,6 +17,8 @@
+  *     low-pitch ramps such as the 129-134 Hz charger vibration keep their full envelope).
+  */
+ 
++#include "redwood_ios_hyper_cand.h"
++
+ #define HAPTIC_AUDIO_RATE               48000u
+ #define HAPTIC_STREAM_RING              256u            /* ~1.53 s at 5981 us/period */
+ #define HAPTIC_STREAM_SAMPLE_UNITS      1000000u
+@@ -55,6 +57,8 @@
+ 	uint8_t  top_gain;                              /* hardware max gain (0x80 on NX789J) */
+ 	uint8_t  min_tap_gain;                          /* overcome LRA stiction on weakest micro-taps */
+ 	uint8_t  min_loop_gain;                         /* smooth floor for wav4 continuous loop */
++	bool     perceptual_curve;                      /* boot-arg haptic_perceptual=1: strength^0.65 */
++	rw_feel_pitch_t pitch;                          /* single-half-wave pitch estimator */
+ 
+ 	bool     burst;                                 /* a burst is actively being ingested */
+ 	bool     crossed;                               /* current period holds a voiced sign change */
+@@ -99,6 +103,16 @@
+ 	s->min_tap_gain = 0x04u;                        /* ~3% minimum: light airy ticks without stiction drop */
+ 	s->min_loop_gain = 0x08u;                       /* ~6% minimum for pre-scaled wav4 continuous loop */
+ 	s->drive_us = s->lra_period_us;
++#ifdef KERNEL
++	{
++		uint32_t perc = 0u;
++		(void)PE_parse_boot_argn("haptic_perceptual", &perc, sizeof(perc));
++		s->perceptual_curve = (perc != 0u);
++	}
++#else
++	s->perceptual_curve = false;
++#endif
++	rw_feel_pitch_init(&s->pitch);
+ }
+ 
+ static void
+@@ -139,6 +153,17 @@
+ 	uint32_t floor_g = is_loop ? s->min_loop_gain : s->min_tap_gain;
+ 	uint32_t g;
+ 
++	if (s->perceptual_curve) {
++		uint32_t scale_q16 = rw_haptic_strength_perceptual_q16(strength);
++		g = (scale_q16 * top + 32768u) >> 16;
++		if (g < floor_g) {
++			g = floor_g;
++		}
++		if (g > top) {
++			g = top;
++		}
++		return (uint8_t)g;
++	}
+ 	if (strength >= 32768u) {
+ 		return (uint8_t)top;
+ 	}
+@@ -262,6 +287,7 @@
+ 	s->drive_us = s->lra_period_us;
+ 	s->quiet_samples = 0;
+ 	s->sign = 0;
++	rw_feel_pitch_init(&s->pitch);
+ 	s->bursts_seen++;
+ }
+ 
+@@ -303,6 +329,12 @@
+ static uint32_t
+ haptic_stream_measured_hz(const struct haptic_stream *s)
+ {
++	if (s->perceptual_curve && s->crosses == 1u) {
++		uint32_t est = rw_feel_pitch_hz(&s->pitch, HAPTIC_AUDIO_RATE);
++		if (est >= 40u && est <= 400u) {
++			return est;
++		}
++	}
+ 	if (s->crosses < 2u || s->last_cross <= s->first_cross) {
+ 		return s->lra_f0_decihz / 10u;
+ 	}
+@@ -449,6 +481,9 @@
+ 		} else {
+ 			s->quiet_samples = 0;
+ 		}
++		if (s->perceptual_curve) {
++			rw_feel_pitch_add(&s->pitch, x);
++		}
+ 		if (mag > cross_thresh) {
+ 			int8_t sign = x < 0 ? -1 : 1;
+ 			bool crossing = (s->sign != 0 && sign != s->sign);

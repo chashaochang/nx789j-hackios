@@ -1,0 +1,640 @@
+--- a/bsd/dev/redwood_input.c
++++ b/bsd/dev/redwood_input.c
+@@ -178,22 +178,115 @@
+ 
+ /* when a finger last touched the screen, in absolute time: the dada governor boosts the clocks for a while after (hakios_dada_cpu.c) */
+ uint64_t redwood_touch_last;
++/* w21: boost timestamp that stops refreshing after 600 ms continuous hold so gaming joysticks decay cleanly */
++uint64_t redwood_touch_boost_last;
+ extern void hakios_dada_cpu_touch_hint(void) __attribute__((weak));
+ 
++#define REDWOOD_TOUCH_HOLD_MAX_NS_W21       600000000ull    /* 600 ms max continuous-hold boost refresh */
++#define REDWOOD_TOUCH_LIFT_COOLDOWN_NS_W21  150000000ull    /* 150 ms lift cooldown before restarting expired session */
++#define REDWOOD_TOUCH_STALE_UP_NS_W21       1000000000ull   /* 1000 ms missed-UP safety reset */
++
++struct redwood_touch_boost_state_w21 {
++	uint32_t active_fingers;
++	bool     session_active;
++	uint64_t session_start_ns;
++	uint64_t last_all_up_ns;
++	uint64_t last_any_touch_ns;
++};
++
++static struct redwood_touch_boost_state_w21 g_touch_boost_st_w21;
++
++static inline bool
++redwood_touch_boost_should_refresh_w21(struct redwood_touch_boost_state_w21 *st,
++    uint32_t type, uint32_t finger, uint64_t now_ns)
++{
++	if (st == NULL) {
++		return false;
++	}
++	/* Safe recovery if a REDWOOD_TOUCH_UP was ever missed. */
++	if (st->active_fingers != 0u && st->last_any_touch_ns != 0ull &&
++	    now_ns >= st->last_any_touch_ns &&
++	    (now_ns - st->last_any_touch_ns) > REDWOOD_TOUCH_STALE_UP_NS_W21) {
++		st->active_fingers = 0u;
++		st->last_all_up_ns = st->last_any_touch_ns;
++		st->session_active = false;
++	}
++	if (type == REDWOOD_TOUCH_UP) {
++		if (finger < 32u && st->active_fingers != 0u) {
++			st->active_fingers &= ~(1u << finger);
++			if (st->active_fingers == 0u) {
++				st->last_all_up_ns = now_ns;
++			}
++		}
++		st->last_any_touch_ns = now_ns;
++		return false;
++	}
++	if (type == REDWOOD_BUTTON_DOWN) {
++		st->session_start_ns = now_ns;
++		st->session_active = true;
++		st->last_any_touch_ns = now_ns;
++		return true;
++	}
++	if (type == REDWOOD_TOUCH_DOWN) {
++		uint32_t prev_active = st->active_fingers;
++
++		if (finger < 32u) {
++			st->active_fingers |= (1u << finger);
++		}
++		st->last_any_touch_ns = now_ns;
++		if (prev_active == 0u) {
++			bool cooldown_ok = (st->last_all_up_ns == 0ull ||
++			    (now_ns >= st->last_all_up_ns &&
++			     (now_ns - st->last_all_up_ns) >= REDWOOD_TOUCH_LIFT_COOLDOWN_NS_W21));
++			if (cooldown_ok) {
++				st->session_start_ns = now_ns;
++				st->session_active = true;
++				return true;
++			}
++			/* Quick re-tap (<150 ms after lift): only keep refreshing while current session <= 600 ms. */
++			return st->session_active && now_ns >= st->session_start_ns &&
++			    (now_ns - st->session_start_ns) <= REDWOOD_TOUCH_HOLD_MAX_NS_W21;
++		}
++		/* Additional multi-touch finger during hold: only refresh within 600 ms session cap. */
++		return st->session_active && now_ns >= st->session_start_ns &&
++		    (now_ns - st->session_start_ns) <= REDWOOD_TOUCH_HOLD_MAX_NS_W21;
++	}
++	if (type == REDWOOD_TOUCH_MOVE) {
++		if (st->active_fingers == 0u) {
++			return false;
++		}
++		st->last_any_touch_ns = now_ns;
++		return st->session_active && now_ns >= st->session_start_ns &&
++		    (now_ns - st->session_start_ns) <= REDWOOD_TOUCH_HOLD_MAX_NS_W21;
++	}
++	return false;
++}
++
+ static inline void
+-redwood_touch_notify_governor(uint32_t type)
++redwood_touch_notify_governor(uint32_t type, uint32_t finger, uint64_t now_abs)
+ {
+-	if (hakios_dada_cpu_touch_hint != NULL &&
+-	    (type == REDWOOD_TOUCH_DOWN || type == REDWOOD_TOUCH_MOVE || type == REDWOOD_BUTTON_DOWN)) {
+-		hakios_dada_cpu_touch_hint();
++	uint64_t now_ns = 0ull;
++	bool refresh;
++
++	absolutetime_to_nanoseconds(now_abs, &now_ns);
++	lck_mtx_lock(&touch_lock);
++	refresh = redwood_touch_boost_should_refresh_w21(&g_touch_boost_st_w21, type, finger, now_ns);
++	lck_mtx_unlock(&touch_lock);
++	if (refresh) {
++		__atomic_store_n(&redwood_touch_boost_last, now_abs, __ATOMIC_RELEASE);
++		if (hakios_dada_cpu_touch_hint != NULL) {
++			hakios_dada_cpu_touch_hint();
++		}
+ 	}
+ }
+ 
+ void
+ redwood_touch_post(uint32_t type, uint32_t finger, uint32_t x, uint32_t y)
+ {
+-	redwood_touch_last = mach_absolute_time();
+-	redwood_touch_notify_governor(type);
++	uint64_t now = mach_absolute_time();
++
++	__atomic_store_n(&redwood_touch_last, now, __ATOMIC_RELEASE);
++	redwood_touch_notify_governor(type, finger, now);
+ 	touch_post(type, finger, x, y, true);
+ }
+ 
+@@ -251,8 +344,12 @@
+ 		if (t.type < REDWOOD_TOUCH_DOWN || t.type > REDWOOD_BUTTON_UP) {
+ 			return EINVAL;
+ 		}
+-		redwood_touch_last = mach_absolute_time();
+-		redwood_touch_notify_governor(t.type);
++		{
++			uint64_t now = mach_absolute_time();
++
++			__atomic_store_n(&redwood_touch_last, now, __ATOMIC_RELEASE);
++			redwood_touch_notify_governor(t.type, t.finger, now);
++		}
+ 		touch_post(t.type, t.finger, t.x, t.y, false);
+ 	}
+ 	return error;
+--- a/bsd/dev/hakios_dada_cpu.c
++++ b/bsd/dev/hakios_dada_cpu.c
+@@ -577,6 +577,7 @@
+ static volatile uint32_t g_stat_prime_max_opp_khz; /* v58-w47: highest SCMI OPP kHz reported for domain 1 */
+ static volatile uint32_t g_stat_prime_turbo_hits;  /* v58-w47: ticks where 1T >hw_sustained OPP succeeded */
+ static volatile int      g_dark_cap_en = 1;        /* v58-w49: 0=off, 1=dark-standby Oryon sweet-spot cap */
++static volatile int      g_touch_hold_decay = 1;   /* w21: 0=legacy redwood_touch_last, 1=600 ms hold decay + C4 gate */
+ static volatile uint64_t g_stat_dark_caps;         /* v58-w49: dark-standby CPU clock cap clamp hits */
+ 
+ static inline bool dada_cpu_touch_hint_allowed_w22(bool gov_running, bool panel_dark);
+@@ -1260,6 +1261,7 @@
+  * starts to move (Android's touch boost does the same). 0: off.
+  */
+ extern uint64_t redwood_touch_last;
++extern uint64_t redwood_touch_boost_last;
+ static uint32_t touch_boost_ms = 1500, gpu_boost = 10;
+ static int32_t any_too_hot = 950;   /* any sensor over this halves every cap (dadaanyhot, tenths; was 110 C) */
+ #define ANY_TOO_HOT             any_too_hot
+@@ -1709,6 +1711,32 @@
+ 	return (touch_stage == 1u) || (gpu_ema >= 350u);
+ }
+ 
++/* w21: select decaying boost timestamp when enabled (fallback to redwood_touch_last). */
++static inline uint64_t
++dada_pick_touch_ts_w21(int hold_decay_en, uint64_t touch_last, uint64_t touch_boost_last)
++{
++	if (hold_decay_en != 0 && touch_boost_last != 0ull) {
++		return touch_boost_last;
++	}
++	return touch_last;
++}
++
++/* w21: in eff_mode == 1 with touch_stage == 0, moderate GPU (35..49%), and low CPU (< 50%),
++ * allow C4 retention instead of pinning all 8 cores in WFI. Preserves touch_stage == 1 WFI and
++ * heavy GPU (>= 50%) WFI; gated by hw.nx789j_touch_hold_decay for live A/B testing. */
++static inline bool
++dada_psci_interactive_w21(bool base_interactive, int eff_mode, bool panel_dark,
++    uint32_t touch_stage, uint32_t gpu_ema, uint32_t cpu_busy_max, int en)
++{
++	if (en == 0 || !base_interactive || panel_dark || eff_mode != 1) {
++		return base_interactive;
++	}
++	if (touch_stage == 0u && gpu_ema >= 350u && gpu_ema < 500u && cpu_busy_max < 500u) {
++		return false;
++	}
++	return base_interactive;
++}
++
+ /*
+  * Touch-aware CPU DVFS target:
+  *   - Active touch/scroll inertia (touch_stage != 0), gaming (profile == 2), dark screen, or legacy
+@@ -4817,10 +4845,13 @@
+ 		uint32_t leeway_ms = dada_gov_dark_leeway_ms(sleep_ms, dark_sleep, coalesce);
+ 		{
+ 			bool w10_touch = false;
+-			if (!dark_sleep && touch_boost_ms != 0 && redwood_touch_last != 0) {
++			uint64_t t_last = dada_pick_touch_ts_w21(g_touch_hold_decay,
++			    __atomic_load_n(&redwood_touch_last, __ATOMIC_ACQUIRE),
++			    __atomic_load_n(&redwood_touch_boost_last, __ATOMIC_ACQUIRE));
++			if (!dark_sleep && touch_boost_ms != 0 && t_last != 0) {
+ 				uint64_t t_now = mach_absolute_time(), t_since = 0;
+-				if (t_now >= redwood_touch_last) {
+-					absolutetime_to_nanoseconds(t_now - redwood_touch_last, &t_since);
++				if (t_now >= t_last) {
++					absolutetime_to_nanoseconds(t_now - t_last, &t_since);
+ 					w10_touch = (t_since < (uint64_t)touch_boost_ms * NSEC_PER_MSEC);
+ 				}
+ 			}
+@@ -5087,10 +5118,13 @@
+ 		uint32_t touch_stage = 0u;
+ 		uint64_t touch_since_ns = UINT64_MAX;
+ 		uint64_t gburst_since_ns = UINT64_MAX;
+-		if (!panel_dark && touch_boost_ms != 0 && redwood_touch_last != 0) {
++		uint64_t t_last_gov = dada_pick_touch_ts_w21(g_touch_hold_decay,
++		    __atomic_load_n(&redwood_touch_last, __ATOMIC_ACQUIRE),
++		    __atomic_load_n(&redwood_touch_boost_last, __ATOMIC_ACQUIRE));
++		if (!panel_dark && touch_boost_ms != 0 && t_last_gov != 0 && now >= t_last_gov) {
+ 			uint64_t since;
+ 
+-			absolutetime_to_nanoseconds(now - redwood_touch_last, &since);
++			absolutetime_to_nanoseconds(now - t_last_gov, &since);
+ 			touch_since_ns = since;
+ 			touch_stage = dada_touch_boost_stage_v28(eff_mode, g_cpu_profile, since, touch_boost_ms);
+ 			touch_stage = dada_touch_boost_apply_batt_v54(touch_stage, bcaps.touch_cap, since, touch_boost_ms);
+@@ -5162,8 +5196,11 @@
+ 			if (hakios_psci_set_interactive != NULL) {
+ 				uint32_t prime_busy_now = (domains > 1) ? busy[1] : 0u;
+ 				bool base_interactive = dada_psci_interactive_v54(eff_mode, panel_dark, touch_stage, gpu_busy, gpu_ema);
+-				bool interactive = base_interactive || dada_psci_interactive_w22(eff_mode, panel_dark, touch_stage,
+-				    gpu_busy, gpu_ema, prime_busy_now, (g_cl5_backoff_en != 0 && cl5_bo.hold_ms > 0u)) ||
++				bool w22_interactive = dada_psci_interactive_w22(eff_mode, panel_dark, touch_stage,
++				    gpu_busy, gpu_ema, prime_busy_now, (g_cl5_backoff_en != 0 && cl5_bo.hold_ms > 0u));
++				bool interactive = dada_psci_interactive_w21(base_interactive || w22_interactive,
++				    eff_mode, panel_dark, touch_stage, gpu_ema, max_cpu_busy,
++				    g_touch_hold_decay != 0 && !short_sample && !(g_cl5_backoff_en != 0 && cl5_bo.hold_ms > 0u)) ||
+ 				    (panel_dark && g_cl5_backoff_en != 0 && dark_cl5_bo.active != 0u);
+ 				hakios_psci_set_interactive(interactive, panel_dark);
+ 			}
+@@ -6045,6 +6082,27 @@
+     0, 0, sysctl_nx789j_dark_cap, "I",
+     "NX789J Wave-49 dark-standby Oryon CPU frequency efficiency ceiling (0=off, 1=1.79/1.96G sweet spot)");
+ 
++static int
++sysctl_nx789j_touch_hold_decay(__unused struct sysctl_oid *oidp, __unused void *arg1, __unused int arg2,
++    struct sysctl_req *req)
++{
++	int val = g_touch_hold_decay;
++	int err = sysctl_handle_int(oidp, &val, 0, req);
++
++	if (err != 0 || req->newptr == USER_ADDR_NULL) {
++		return err;
++	}
++	if (val < 0 || val > 1) {
++		return EINVAL;
++	}
++	g_touch_hold_decay = val;
++	return 0;
++}
++
++SYSCTL_PROC(_hw, OID_AUTO, nx789j_touch_hold_decay, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
++    0, 0, sysctl_nx789j_touch_hold_decay, "I",
++    "NX789J w21 sustained-hold touch boost decay (0=legacy redwood_touch_last, 1=600 ms hold decay)");
++
+ /*
+  * Wave-25 kern.redwood.thermal* compatibility sysctls for SM8750 (replaces SM7325 redwood_thermal.c):
+  *   - kern.redwood.thermal_pressure (RD, 0..4): live iOS OSThermalPressureLevel from TSENS + battery.
+--- a/bsd/dev/hakios_dada_gpu.c
++++ b/bsd/dev/hakios_dada_gpu.c
+@@ -1086,8 +1086,15 @@
+ 
+ static TUNABLE(uint32_t, gpu_hwcg_on, "dadagpu_hwcg", 1);
+ static TUNABLE(uint32_t, gpu_ifpc_on, "dadagpu_ifpc", 1);
+-static TUNABLE(uint32_t, gpu_active_floor_cfg, "dadagpu_active_floor", 7);     /* idx 7 = 607 MHz / bus 6 during >=1.5ms bursts; 0=off */
+-static TUNABLE(uint32_t, gpu_active_hold_ms, "dadagpu_active_hold_ms", 400);   /* hold window (ms) after slow GPU submit */
++static TUNABLE(uint32_t, gpu_active_floor_cfg, "dadagpu_active_floor", 5);     /* w21: idx 5 = 443 MHz / bus 4 (6.07 GB/s SVS) during >=1.5ms bursts; 0=off */
++static TUNABLE(uint32_t, gpu_active_hold_ms, "dadagpu_active_hold_ms", 160);   /* w21: hold window (ms) after slow GPU submit */
++static volatile int32_t gpu_active_floor_rt = -1; /* w21: writable __DATA runtime override (-1 = use dadagpu_active_floor tunable) */
++static inline uint32_t
++gpu_active_floor_get(void)
++{
++	int32_t rt = __atomic_load_n(&gpu_active_floor_rt, __ATOMIC_ACQUIRE);
++	return (rt >= 0) ? (uint32_t)rt : gpu_active_floor_cfg;
++}
+ static TUNABLE(uint32_t, gpu_active_hot_dc, "dadagpu_floor_hot_dc", 810);      /* thermal cutoff in 0.1 C (default 81.0 C < dadahot 85 C) */
+ static TUNABLE(uint32_t, gpu_splash_zc_cfg, "dadascan_zc", 0);                 /* opt-in zero-copy DPU splash scanout probe (0=off until verified) */
+ static TUNABLE(uint32_t, gpu_iocoher_arg, "dadagpu_iocoher", 1);               /* Wave-54: hardware IO-coherency probe & MSM_BO_CACHED_COHERENT (0=WC only) */
+@@ -4453,7 +4460,7 @@
+ 			}
+ 			absolutetime_to_nanoseconds(chk_now, &chk_now_ns);
+ 			bool r1_hw_now = gpu_r1_hw_busy();
+-			bool r1_burst_due = (!gpu_panel_is_dark() && gpu_active_floor_cfg != 0u &&
++			bool r1_burst_due = (!gpu_panel_is_dark() && gpu_active_floor_get() != 0u &&
+ 			    lock_i == 0u && cur < top_sp &&
+ 			    dada_gpu_r1_inflight_burst_active_v71(chk_now_ns,
+ 			        __atomic_load_n(&gpu_r1_active_since_ns, __ATOMIC_ACQUIRE), r1_hw_now, false));
+@@ -4523,7 +4530,7 @@
+ 			uint32_t idle_wait_ms = dada_gpu_preempt_idle_wait_ms(active_floor_held,
+ 			    __atomic_load_n(&gpu_slumbering, __ATOMIC_ACQUIRE), p_dark, has_stats);
+ 			idle_wait_ms = dada_gpu_preempt_r1_watch_ms_w23e(idle_wait_ms, p_dark, !ring_idle(1u),
+-			    __atomic_load_n(&gpu_r1_active_since_ns, __ATOMIC_RELAXED), gpu_active_floor_cfg,
++			    __atomic_load_n(&gpu_r1_active_since_ns, __ATOMIC_RELAXED), gpu_active_floor_get(),
+ 			    __atomic_load_n(&gpu_cur_speed, __ATOMIC_RELAXED), gpu_boot_cap_idx,
+ 			    __atomic_load_n(&gpu_lock_idx, __ATOMIC_RELAXED), GPU_SPEEDS);
+ 
+@@ -4924,7 +4931,7 @@
+ 		uint64_t pre_ns = gpu_now_ns();
+ 		uint64_t prev_r1_ns = __atomic_exchange_n(&gpu_last_r1_submit_ns, pre_ns, __ATOMIC_ACQ_REL);
+ 		if (dada_gpu_r1_cold_launch_needed_v70(r, gpu_panel_is_dark(), pre_ns, prev_r1_ns,
+-		    gpu_active_floor_cfg, __atomic_load_n(&gpu_cur_speed, __ATOMIC_ACQUIRE),
++		    gpu_active_floor_get(), __atomic_load_n(&gpu_cur_speed, __ATOMIC_ACQUIRE),
+ 		    gpu_boot_cap_idx, __atomic_load_n(&gpu_lock_idx, __ATOMIC_ACQUIRE), GPU_SPEEDS)) {
+ 			__atomic_store_n(&gpu_last_r1_launch_ns, pre_ns, __ATOMIC_RELEASE);
+ 			r1_launch_now = true;
+@@ -5134,12 +5141,12 @@
+ 	uint32_t min_sp = __atomic_load_n(&gpu_min_idx, __ATOMIC_RELAXED);
+ 	uint32_t lock_sp = __atomic_load_n(&gpu_lock_idx, __ATOMIC_RELAXED);
+ 	bool need_wake = dada_gpu_need_preempt_wake(preempt_state, other_busy, slow_seen && !panel_dark,
+-	    cur_sp, req_sp, gpu_active_floor_cfg, min_sp, lock_sp);
++	    cur_sp, req_sp, gpu_active_floor_get(), min_sp, lock_sp);
+ 	bool emit_wake = dada_gpu_should_emit_preempt_wake(need_wake, preempt_state, other_busy,
+-	    mid_hit, heavy_hit, panel_dark, cur_sp, req_sp, gpu_active_floor_cfg, gpu_boot_cap_idx,
++	    mid_hit, heavy_hit, panel_dark, cur_sp, req_sp, gpu_active_floor_get(), gpu_boot_cap_idx,
+ 	    min_sp, lock_sp, sub_ns, cur_mid_ns, cur_heavy_ns, gpu_active_hold_ms,
+ 	    gpu_last_preempt_wake_ns, gpu_last_floor_wake_ns);
+-	if (!emit_wake && !panel_dark && burst_hit && gpu_active_floor_cfg != 0u && lock_sp == 0u) {
++	if (!emit_wake && !panel_dark && burst_hit && gpu_active_floor_get() != 0u && lock_sp == 0u) {
+ 		uint32_t btop = GPU_SPEEDS > 1u ? GPU_SPEEDS - 1u : 1u;
+ 		if (gpu_boot_cap_idx >= 1u && gpu_boot_cap_idx < btop) {
+ 			btop = gpu_boot_cap_idx;
+@@ -5151,7 +5158,7 @@
+ 	}
+ 	bool r1_cold_only = false;
+ 	if (!emit_wake && dada_gpu_r1_cold_wake_needed_w23e(r, panel_dark, r1_armed_now,
+-	    gpu_active_floor_cfg, cur_sp, gpu_boot_cap_idx, lock_sp, GPU_SPEEDS, sub_ns,
++	    gpu_active_floor_get(), cur_sp, gpu_boot_cap_idx, lock_sp, GPU_SPEEDS, sub_ns,
+ 	    gpu_last_floor_wake_ns, DADA_WAKE_FLOOR_UP_COALESCE_NS)) {
+ 		emit_wake = true;
+ 		r1_cold_only = true;
+@@ -5160,7 +5167,7 @@
+ 	bool floor_due = (gpu_last_floor_wake_ns == 0ull || sub_ns < gpu_last_floor_wake_ns ||
+ 	    (sub_ns - gpu_last_floor_wake_ns) >= DADA_WAKE_FLOOR_UP_COALESCE_NS);
+ 	bool floor_boost_want = (raw_emit_wake && !r1_cold_only && !panel_dark && floor_due &&
+-	    gpu_active_floor_cfg != 0u && lock_sp == 0u &&
++	    gpu_active_floor_get() != 0u && lock_sp == 0u &&
+ 	    (mid_hit || heavy_hit || burst_hit || (cur_sp > req_sp && min_sp == 0u)));
+ 	bool floor_recheck = false;
+ 	emit_wake = dada_gpu_poller_wake_filter_w23(emit_wake, gpu_poller_state, gpu_poller_deadline_ns,
+@@ -5925,7 +5932,7 @@
+ 	absolutetime_to_nanoseconds(mach_absolute_time(), &now_ns);
+ 	uint64_t r1_since_eff = gpu_r1_hw_busy()
+ 	    ? __atomic_load_n(&gpu_r1_active_since_ns, __ATOMIC_ACQUIRE) : 0ull;
+-	uint32_t base_floor = dada_gpu_active_floor_index_v70(gpu_active_floor_cfg, dark_or_idle, temp_dc,
++	uint32_t base_floor = dada_gpu_active_floor_index_v70(gpu_active_floor_get(), dark_or_idle, temp_dc,
+ 	    (int32_t)gpu_active_hot_dc, now_ns,
+ 	    __atomic_load_n(&gpu_last_mid_ns, __ATOMIC_ACQUIRE),
+ 	    __atomic_load_n(&gpu_last_heavy_ns, __ATOMIC_ACQUIRE),
+@@ -6172,6 +6179,26 @@
+     &gpu_lock_idx, 0, sysctl_nx789j_gpu_bound, "I", "NX789J Adreno 830 runtime locked GPU frequency MHz (0=unlocked)");
+ 
+ static int
++sysctl_nx789j_gpu_active_floor(__unused struct sysctl_oid *oidp, __unused void *arg1, __unused int arg2,
++    struct sysctl_req *req)
++{
++	int val = (int)gpu_active_floor_get();
++	int err = sysctl_handle_int(oidp, &val, 0, req);
++
++	if (err != 0 || req->newptr == USER_ADDR_NULL) {
++		return err;
++	}
++	if (val < 0 || val > 14) {
++		return EINVAL;
++	}
++	__atomic_store_n(&gpu_active_floor_rt, (int32_t)val, __ATOMIC_RELEASE);
++	return 0;
++}
++
++SYSCTL_PROC(_hw, OID_AUTO, nx789j_gpu_active_floor, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
++    0, 0, sysctl_nx789j_gpu_active_floor, "I", "NX789J Adreno 830 runtime active-render GPU floor OPP index (0..14)");
++
++static int
+ sysctl_nx789j_gpu_stats(__unused struct sysctl_oid *oidp, __unused void *arg1, __unused int arg2,
+     struct sysctl_req *req)
+ {
+--- a/bsd/dev/redwood_sensors.h
++++ b/bsd/dev/redwood_sensors.h
+@@ -134,6 +134,8 @@
+ #define RW_SENSOR_ACCEL_HZ_DEFAULT      20u
+ #define RW_SENSOR_ATTR_MAX_TRIES        3u
+ #define RW_SENSOR_ACCEL_IDLE_BATCH_US   250000u         /* 250 ms QSH batching when bright-idle (4 Hz AP wakeups) */
++#define RW_SENSOR_ACCEL_CLIENT_BATCH_US 100000u         /* w21: 100 ms QSH batching for <=60 Hz accel clients w/o gyro/raw_dev (10 Hz AP wakeups) */
++#define RW_SENSOR_ACCEL_RSMP_MAX_HZ_W21 60u             /* w21: max accel target Hz eligible for inline resampler + 100 ms batching */
+ #define RW_SENSOR_ALS_IDLE_BATCH_US     1000000u        /* 1000 ms QSH batching for ON_CHANGE ALS (<=1 Hz AP wakeups) */
+ #define RW_SENSOR_RESAMPLER_MIN_GAP_MHZ 5000u           /* enable inline QSH resampler when min HW ODR > rate + 5 Hz */
+ 
+@@ -559,8 +561,13 @@
+ uint32_t rw_ssc_pick_low_power_rate_milli_hz(const struct rw_ssc_attr_info *attr, uint32_t max_mhz,
+              uint32_t fallback_mhz);
+ bool     rw_ssc_accel_needs_resampler(const struct rw_ssc_attr_info *attr, uint32_t rate_mhz);
++uint32_t rw_sensors_pick_accel_rate_and_rsmp_w21(const struct rw_ssc_attr_info *attr, uint32_t target_hz,
++             uint32_t enable_mask, uint32_t client_refs, bool gyro_active, bool rsmp_unsup,
++             bool *use_rsmp_out);
+ uint32_t rw_sensors_pick_batch_period_us(enum rw_sensor_kind kind, uint32_t target_hz,
+              uint32_t enable_mask, uint32_t client_refs);
++uint32_t rw_sensors_pick_batch_period_us_w21(enum rw_sensor_kind kind, uint32_t target_hz,
++             uint32_t enable_mask, uint32_t client_refs, bool gyro_active);
+ bool     rw_sensors_reconfig_needs_disable(bool was_sub, bool prev_rsmp, bool new_rsmp,
+              uint32_t prev_batch_us, uint32_t new_batch_us);
+ uint32_t rw_sensors_worker_sleep_ms_w16(bool panel_dark, uint32_t active_sub_mask, uint32_t enable_mask,
+--- a/bsd/dev/redwood_sensors.c
++++ b/bsd/dev/redwood_sensors.c
+@@ -1596,12 +1596,66 @@
+ }
+ 
+ uint32_t
+-rw_sensors_pick_batch_period_us(enum rw_sensor_kind kind, uint32_t target_hz,
+-    uint32_t enable_mask, uint32_t client_refs)
++rw_sensors_pick_accel_rate_and_rsmp_w21(const struct rw_ssc_attr_info *attr, uint32_t target_hz,
++    uint32_t enable_mask, uint32_t client_refs, bool gyro_active, bool rsmp_unsup,
++    bool *use_rsmp_out)
++{
++	uint32_t rate_mhz;
++	bool use_rsmp = false;
++
++	if (client_refs > 0u) {
++		bool raw_dev = ((enable_mask & RW_SENSOR_EN_RAW_ACCEL_DEV) != 0u);
++		if (target_hz > 0u && target_hz <= RW_SENSOR_ACCEL_RSMP_MAX_HZ_W21 &&
++		    !raw_dev && !gyro_active) {
++			uint32_t req_mhz = target_hz * 1000u;
++			uint32_t native_mhz = 0u;
++			if (attr != NULL && attr->rate_count > 0u) {
++				for (unsigned i = 0u; i < attr->rate_count && i < RW_SSC_MAX_ATTR_RATES; i++) {
++					uint32_t r = attr->rates_milli_hz[i];
++					if (r >= req_mhz && (r - req_mhz) <= RW_SENSOR_RESAMPLER_MIN_GAP_MHZ &&
++					    (native_mhz == 0u || r < native_mhz)) {
++						native_mhz = r;
++					}
++				}
++			}
++			if (native_mhz != 0u) {
++				rate_mhz = native_mhz;
++				use_rsmp = false;
++			} else if (!rsmp_unsup && rw_ssc_accel_needs_resampler(attr, req_mhz)) {
++				rate_mhz = req_mhz;
++				use_rsmp = true;
++			} else {
++				rate_mhz = rw_ssc_pick_accel_high_rate_milli_hz(attr, target_hz);
++				use_rsmp = false;
++			}
++		} else {
++			/* High-rate (>60 Hz), raw_dev, or gyro active: zero-latency native hardware ODR */
++			rate_mhz = rw_ssc_pick_accel_high_rate_milli_hz(attr, target_hz);
++			use_rsmp = false;
++		}
++	} else {
++		rate_mhz = rw_ssc_pick_accel_high_rate_milli_hz(attr, target_hz);
++		use_rsmp = !rsmp_unsup && rw_ssc_accel_needs_resampler(attr, rate_mhz);
++	}
++	if (use_rsmp_out != NULL) {
++		*use_rsmp_out = use_rsmp;
++	}
++	return rate_mhz;
++}
++
++uint32_t
++rw_sensors_pick_batch_period_us_w21(enum rw_sensor_kind kind, uint32_t target_hz,
++    uint32_t enable_mask, uint32_t client_refs, bool gyro_active)
+ {
+ 	if (kind == RW_SENSOR_ACCEL) {
+-		if (client_refs > 0u || (enable_mask & RW_SENSOR_EN_RAW_ACCEL_DEV) != 0u ||
+-		    target_hz > RW_SENSOR_ACCEL_HZ_MAX) {
++		if ((enable_mask & RW_SENSOR_EN_RAW_ACCEL_DEV) != 0u || gyro_active) {
++			return 0u;
++		}
++		if (client_refs > 0u) {
++			return (target_hz > 0u && target_hz <= RW_SENSOR_ACCEL_RSMP_MAX_HZ_W21) ?
++			    RW_SENSOR_ACCEL_CLIENT_BATCH_US : 0u;
++		}
++		if (target_hz > RW_SENSOR_ACCEL_HZ_MAX) {
+ 			return 0u;
+ 		}
+ 		return RW_SENSOR_ACCEL_IDLE_BATCH_US;
+@@ -1612,6 +1666,13 @@
+ 	return 0u;
+ }
+ 
++uint32_t
++rw_sensors_pick_batch_period_us(enum rw_sensor_kind kind, uint32_t target_hz,
++    uint32_t enable_mask, uint32_t client_refs)
++{
++	return rw_sensors_pick_batch_period_us_w21(kind, target_hz, enable_mask, client_refs, false);
++}
++
+ /*
+  * Wave-18 QSH stream topology transition guard (FP_ARITH=0, host-testable):
+  * When switching an active accel subscription across inline-resampler modes (e.g. 20 Hz resampled
+@@ -6787,10 +6848,11 @@
+ 			g_sns.slots[idx].attr_done = true;
+ 			if (idx == RW_SENSOR_ACCEL && g_sns.slots[idx].subscribed &&
+ 			    attr.rate_count > 0u) {
+-				uint32_t want_mhz = rw_ssc_pick_accel_high_rate_milli_hz(&attr,
+-				    g_sns.applied_accel_hz ? g_sns.applied_accel_hz : g_sns.accel_hz);
+-				bool want_rsmp = !g_sns.accel_resampler_unsupported &&
+-				    rw_ssc_accel_needs_resampler(&attr, want_mhz);
++				uint32_t eff_hz = g_sns.applied_accel_hz ? g_sns.applied_accel_hz : g_sns.accel_hz;
++				bool want_rsmp = false;
++				uint32_t want_mhz = rw_sensors_pick_accel_rate_and_rsmp_w21(&attr, eff_hz,
++				    g_sns.enable_mask, g_sns.accel_client_refs, g_sns.gyro_client_refs > 0u,
++				    g_sns.accel_resampler_unsupported, &want_rsmp);
+ 				if (want_mhz != g_sns.slots[idx].active_rate_mhz ||
+ 				    want_rsmp != g_sns.applied_accel_rsmp) {
+ 					g_sns.applied_accel_hz = 0u;
+@@ -7421,9 +7483,9 @@
+ 	uint8_t pb[RW_SSC_MAX_REQ_PB];
+ 	struct rw_ssc_suid uid;
+ 	struct rw_ssc_attr_info attr;
+-	bool disc, rsmp_unsup, was_sub_pre, prev_rsmp;
++	bool disc, rsmp_unsup, was_sub_pre, prev_rsmp, gyro_act;
+ 	bool use_rsmp = false, need_disable = false;
+-	uint32_t prev_batch_us = 0u;
++	uint32_t prev_batch_us = 0u, en_mask = 0u, a_refs = 0u;
+ 	int len = -1;
+ 	uint32_t rate_mhz = 0u;
+ 	uint32_t flush_us = (batch_period_us > 0u) ? (batch_period_us * 2u) : 0u;
+@@ -7436,14 +7498,17 @@
+ 	rsmp_unsup = g_sns.accel_resampler_unsupported;
+ 	prev_rsmp = g_sns.applied_accel_rsmp;
+ 	prev_batch_us = g_sns.applied_accel_batch_us;
++	en_mask = g_sns.enable_mask;
++	a_refs = g_sns.accel_client_refs;
++	gyro_act = (g_sns.gyro_client_refs > 0u);
+ 	lck_mtx_unlock(&sensors_lock);
+ 
+ 	if (!disc) {
+ 		return;
+ 	}
+ 	if (kind == RW_SENSOR_ACCEL) {
+-		rate_mhz = rw_ssc_pick_accel_high_rate_milli_hz(&attr, target_hz);
+-		use_rsmp = !rsmp_unsup && rw_ssc_accel_needs_resampler(&attr, rate_mhz);
++		rate_mhz = rw_sensors_pick_accel_rate_and_rsmp_w21(&attr, target_hz,
++		    en_mask, a_refs, gyro_act, rsmp_unsup, &use_rsmp);
+ 		need_disable = rw_sensors_reconfig_needs_disable(was_sub_pre, prev_rsmp, use_rsmp,
+ 		    prev_batch_us, batch_period_us);
+ 		if (need_disable) {
+@@ -7759,7 +7824,12 @@
+ 		ctl->active_refs = g_sns.accel_client_refs;
+ 		ctl->applied_mhz = g_sns.slots[RW_SENSOR_ACCEL].active_rate_mhz;
+ 		if (wake || (!g_sns.panel_dark && g_sns.accel_client_refs > 0u &&
+-		    (!g_sns.slots[RW_SENSOR_ACCEL].subscribed || g_sns.applied_accel_batch_us > 0u))) {
++		    (!g_sns.slots[RW_SENSOR_ACCEL].subscribed ||
++		     (g_sns.applied_accel_batch_us > 0u &&
++		      (g_sns.accel_target_hz == 0u ||
++		       g_sns.accel_target_hz > RW_SENSOR_ACCEL_RSMP_MAX_HZ_W21 ||
++		       g_sns.gyro_client_refs > 0u ||
++		       (g_sns.enable_mask & RW_SENSOR_EN_RAW_ACCEL_DEV) != 0u))))) {
+ 			g_sns.ctl_seq++;
+ 			wakeup(&g_sns);
+ 		}
+@@ -8764,8 +8834,8 @@
+ 		}
+ 		target_hz = rw_sensors_effective_accel_hz(g_sns.accel_hz, g_sns.accel_client_refs,
+ 		    g_sns.accel_target_hz);
+-		want_accel_batch_us = rw_sensors_pick_batch_period_us(RW_SENSOR_ACCEL, target_hz,
+-		    en, g_sns.accel_client_refs);
++		want_accel_batch_us = rw_sensors_pick_batch_period_us_w21(RW_SENSOR_ACCEL, target_hz,
++		    en, g_sns.accel_client_refs, g_sns.gyro_client_refs > 0u);
+ 		want_als_batch_us = rw_sensors_pick_batch_period_us(RW_SENSOR_ALS, 0u, en, 0u);
+ 		mag_hz = rw_sensors_effective_mag_hz((en & RW_SENSOR_EN_MAG) != 0u, g_sns.mag_client_refs,
+ 		    g_sns.mag_target_hz);
+--- a/bsd/dev/redwood_rm_fan.c
++++ b/bsd/dev/redwood_rm_fan.c
+@@ -516,6 +516,36 @@
+ 	return chgr_state >= 3 && chgr_state <= 5;
+ }
+ 
++/* ---- Pure w21 screen-off auto fan pause (FP_ARITH=0) ---- */
++#define FAN_DARK_PAUSE_BATT_DC_W21  400   /* 40.0 C */
++#define FAN_DARK_PAUSE_SOC_DC_W21   550   /* 55.0 C */
++
++static inline int __attribute__((unused))
++fan_effective_duty_w21(bool panel_off, int manual_duty, int auto_mode, int auto_duty,
++    int batt_dc, int soc_dc, int chgr_state, bool *dark_paused_out)
++{
++	if (dark_paused_out != NULL) {
++		*dark_paused_out = false;
++	}
++	if (manual_duty > 0) {
++		return (manual_duty > 100) ? 100 : manual_duty;
++	}
++	if (auto_mode > 0 && auto_duty > 0) {
++		bool batt_valid = (batt_dc > -2000 && batt_dc <= 1200);
++		bool soc_valid = (soc_dc > -200 && soc_dc <= 1300);
++		if (panel_off && !fan_is_fast_charging_w6(chgr_state) &&
++		    batt_valid && soc_valid &&
++		    batt_dc < FAN_DARK_PAUSE_BATT_DC_W21 &&
++		    soc_dc < FAN_DARK_PAUSE_SOC_DC_W21) {
++			if (dark_paused_out != NULL) {
++				*dark_paused_out = true;
++			}
++			return 0;
++		}
++	}
++	return fan_effective_duty_v54(manual_duty, auto_mode, auto_duty);
++}
++
+ /*
+  * Pure integer 1/4-order low-pass EMA filter for thermal sensors (deci-Celsius).
+  *   - Rejects invalid/out-of-range readings without corrupting filter state.
+@@ -1799,7 +1829,9 @@
+ 		int want_duty, next_duty;
+ 		int batt_dc = g_last_batt_dc;
+ 		int soc_dc = g_last_soc_dc;
++		int chgr_state = -1;
+ 		bool fast_chg = false;
++		bool dark_paused = false;
+ 		bool emergency_heat = false;
+ 		bool immediate_stop = (manual <= 0 && auto_mode <= 0);
+ 
+@@ -1836,7 +1868,8 @@
+ 					temp_dc = tc * 10;
+ 				}
+ 			}
+-			fast_chg = fan_is_fast_charging_w6(telem.chgr_state);
++			chgr_state = telem.chgr_state;
++			fast_chg = fan_is_fast_charging_w6(chgr_state);
+ 			g_fast_charging = fast_chg;
+ 			g_last_batt_dc = temp_dc;
+ 			g_last_soc_dc = raw_soc_dc;
+@@ -1888,9 +1921,10 @@
+ 			}
+ 		}
+ 		g_auto_duty = auto_duty;
+-		g_paused_dark = false;
+-		want_duty = g_stall.stalled ? 0 : fan_effective_duty_v54(manual, auto_mode, auto_duty);
+-		if (g_stall.kicking && !immediate_stop && !g_stall.stalled) {
++		want_duty = g_stall.stalled ? 0 : fan_effective_duty_w21(panel_off, manual, auto_mode,
++		    auto_duty, batt_dc, soc_dc, chgr_state, &dark_paused);
++		g_paused_dark = dark_paused;
++		if (g_stall.kicking && !immediate_stop && !g_stall.stalled && !dark_paused) {
+ 			/* Hold 100% torque during bounded 1.5 s post-kick verification window. */
+ 			want_duty = 100;
+ 		}

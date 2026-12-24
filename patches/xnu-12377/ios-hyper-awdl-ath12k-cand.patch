@@ -1,0 +1,76 @@
+--- a/gen/src/nw_wifi.c
++++ b/gen/src/nw_wifi.c
+@@ -21,7 +21,8 @@
+ extern unsigned int ath12k_debug_mask;
+ 
+ struct nw_wifi_stats nw_wifi_stats;
+-static void on_rx(struct ieee80211_hw *hw, struct sk_buff *skb) { (void)hw; if (!nw_ap_rx(skb)) nw_sta_rx(skb); }
++int nw_awdl_rx(struct sk_buff *skb); void nw_awdl_run(void); int nw_awdl_tx_pending(void); unsigned nw_awdl_tx_submitted(void);
++static void on_rx(struct ieee80211_hw *hw, struct sk_buff *skb) { (void)hw; if (!nw_awdl_rx(skb) && !nw_ap_rx(skb)) nw_sta_rx(skb); }
+ static void on_scan_done(struct ieee80211_hw *hw, bool aborted) { (void)hw; nw_sta_scan_done(aborted); }
+ static void on_lost(void) { nw_sta_link_lost(); }
+ static void on_eapol_status(bool acked) { nw_sta_eapol_status(acked); }
+@@ -289,8 +290,8 @@
+  * lx_pump's own result is no guide, every handler is offered a look on each call. */
+ int nw_wifi_step(void) {
+   extern unsigned nw_sta_tx_submitted(void);
+-  static unsigned last_frames, last_tx; irq_poll(); lx_pump(); nw_sta_run(); nw_ap_run(); wmi_stuck();
+-  const unsigned f = nw_wifi_stats.frames, t = nw_sta_tx_submitted() + nw_ap_tx_submitted();
++  static unsigned last_frames, last_tx; irq_poll(); lx_pump(); nw_sta_run(); nw_ap_run(); nw_awdl_run(); wmi_stuck();
++  const unsigned f = nw_wifi_stats.frames, t = nw_sta_tx_submitted() + nw_ap_tx_submitted() + nw_awdl_tx_submitted();
+   const int moved = (f != last_frames) || (t != last_tx); last_frames = f; last_tx = t;
+-  return moved || nw_sta_tx_pending() || nw_ap_tx_pending(); }
++  return moved || nw_sta_tx_pending() || nw_ap_tx_pending() || nw_awdl_tx_pending(); }
+ void nw_wifi_stop(void) { ath12k_wifi7_pci_exit(); }
+--- a/gen/src/nw_mac80211.c
++++ b/gen/src/nw_mac80211.c
+@@ -126,8 +126,9 @@
+ 
+ /* transmit completion and queue control */
+ unsigned nw_eapol_tx[3];
+-void ieee80211_free_txskb(struct ieee80211_hw *hw, struct sk_buff *skb) { (void)hw; if (skb && skb->protocol == cpu_to_be16(ETH_P_PAE)) nw_eapol_tx[2]++; kfree_skb(skb); }
+-void ieee80211_tx_status_irqsafe(struct ieee80211_hw *hw, struct sk_buff *skb) { (void)hw; kfree_skb(skb); }
++void nw_awdl_tx_complete(struct sk_buff *skb, int acked);
++void ieee80211_free_txskb(struct ieee80211_hw *hw, struct sk_buff *skb) { (void)hw; if (skb) { nw_awdl_tx_complete(skb, -1); if (skb->protocol == cpu_to_be16(ETH_P_PAE)) nw_eapol_tx[2]++; } kfree_skb(skb); }
++void ieee80211_tx_status_irqsafe(struct ieee80211_hw *hw, struct sk_buff *skb) { (void)hw; if (skb) nw_awdl_tx_complete(skb, !!(IEEE80211_SKB_CB(skb)->flags & IEEE80211_TX_STAT_ACK)); kfree_skb(skb); }
+ void ieee80211_tx_status_ext(struct ieee80211_hw *hw, struct ieee80211_tx_status *st) {
+   (void)hw; if (!st || !st->skb) return;
+   if (st->skb->protocol == cpu_to_be16(ETH_P_PAE)) { bool ack = !!(IEEE80211_SKB_CB(st->skb)->flags & IEEE80211_TX_STAT_ACK);
+--- a/gen/src/nw_ap.c
++++ b/gen/src/nw_ap.c
+@@ -619,8 +619,11 @@
+ 		ap_derive_mac(bssid, perm);
+ 	}
+ 
++	extern struct ieee80211_chanctx_conf *nw_awdl_active_chanctx(u32 *freq_mhz_out);
+ 	u32 sta_freq = 0;
+ 	struct ieee80211_chanctx_conf *shared_ctx = nw_sta_active_chanctx(&sta_freq);
++	if (!shared_ctx)
++		shared_ctx = nw_awdl_active_chanctx(&sta_freq);
+ 	struct ieee80211_chanctx_conf *ctx = 0;
+ 	bool own_ctx = false;
+ 	struct ieee80211_channel *ch = 0;
+@@ -1212,10 +1215,22 @@
+ 	nw_wifi_set_bcn_cb(ap_beacon_cb);
+ }
+ 
++struct ieee80211_chanctx_conf *
++nw_ap_active_chanctx(u32 *freq_mhz_out)
++{
++	if (A.active && A.ctx) {
++		if (freq_mhz_out)
++			*freq_mhz_out = A.freq_mhz;
++		return A.ctx;
++	}
++	return 0;
++}
++
+ void
+ nw_ap_restart(struct ieee80211_hw *hw)
+ {
+-	(void)hw;
++	extern void nw_awdl_restart(struct ieee80211_hw *hw);
++	nw_awdl_restart(hw);
+ 	for (int i = 0; i < NW_AP_MAX_CLIENTS; i++) {
+ 		if (A.clients[i].used) {
+ 			u8 mac[6];

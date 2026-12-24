@@ -1,0 +1,63 @@
+# Candidate out-of-tree ath12k patch for NX789J (apply in $XNU_BASE/build-ath12k).
+# Integrates rw_wifi_resolve_5g_chan_width() from redwood_pkr110_hardening.h into gen/src/nw_sta.c:
+#   - Adds #include "redwood_pkr110_hardening.h" (rebuild with -I$XNU_BASE/xnu-12377/bsd/dev).
+#   - Removes unused static freq_of_index() and dead lines after return in ap_width().
+#   - Strictly gates 160 MHz behind boot-arg dadawifi_maxbw=160 (default 80 MHz in hakios_dada_wifi.c).
+#   - Fixes legacy VHT width==2 clamping when max_bw==80 (previously returned 160 MHz unconditionally)
+#     and adds modern Wi-Fi 6/7 160 MHz detection (width==1 && |ccfs1 - ccfs0| == 8).
+#   - Note: live device /redwood/fw/ contains no qdss_trace_config_v2.cfg (plat_fw_get returns 2);
+#     verify firmware QDSS config behavior before enabling dadawifi_maxbw=160 on device.
+
+--- a/gen/src/nw_sta.c
++++ b/gen/src/nw_sta.c
+@@ -8,6 +8,7 @@
+ #include "nw_crypto.h"
+ #include "nw_mac80211.h"
+ #include "nw_sta.h"
++#include "redwood_pkr110_hardening.h"
+ 
+ #define MAX_BSS 48
+ #define IE_MAX 384
+@@ -227,10 +228,6 @@
+ static enum nl80211_band g_cap_band;
+ static bool g_ht_on, g_vht_on;
+ 
+-/* freq from a channel number: 2.4 GHz starts at 2407 (channel 14 is 2484), 5 GHz at 5000, 6 GHz at 5950. */
+-static u32 freq_of_index(u8 idx, u32 primary_mhz) {
+-  if (idx <= 14) return idx == 14 ? 2484 : 2407 + 5u * idx;
+-  return (primary_mhz >= 5925 ? 5950u : 5000u) + 5u * idx; }
+ /* The width the access point announces in its own beacons: HT Operation says whether 40 MHz is in use and on which side, VHT Operation
+  * raises a 5 GHz link to 80 MHz. The request, the station entry and the channel context all state this one width — announcing more than
+  * the access point runs gets the association refused, announcing less pins the firmware to a quarter of the usable rate. */
+@@ -246,20 +243,17 @@
+   const bool any40 = (param & 0x04) && offset;
+   extern int hakios_dada_wifi_max_bw(void);
+   int max_bw = hakios_dada_wifi_max_bw();
+-  if (max_bw >= 80 && vht && vht[1] >= 5 && primary >= 4900) {
+-    const u8 width = vht[2]; u32 centre = freq_of_index(vht[3], primary);
+-    if (width == 2 && vht[4] < 200) {                                /* 160 MHz: segment 0 is one half, segment 1 the other */
+-      u32 other = freq_of_index(vht[4], primary);
+-      if (other == centre - 40 || other == centre + 40) centre = (centre + other) / 2; }
+-    if (centre && (centre == primary - 30 || centre == primary - 10 || centre == primary + 10 || centre == primary + 30
+-                   || centre == primary - 50 || centre == primary + 50 || centre == primary - 70 || centre == primary + 70)) {
+-      g_center_freq1 = centre;
+-      if (width == 2) return NL80211_CHAN_WIDTH_160;
+-      if (width == 1) return NL80211_CHAN_WIDTH_80;
+-      if (width == 3 && vht[4] < 200) return NL80211_CHAN_WIDTH_80P80; } }
+-  if (!any40 || max_bw < 40) return NL80211_CHAN_WIDTH_20;
+-  g_center_freq1 = offset == 1 ? primary + 10 : primary - 10;
+-  return NL80211_CHAN_WIDTH_40; }
++  {
++    u32 c_out = primary;
++    rw_wifi_chan_width_t rw_w = rw_wifi_resolve_5g_chan_width(
++        primary, max_bw, any40, offset,
++        vht, vht ? (size_t)vht[1] + 2u : 0u, &c_out);
++    g_center_freq1 = c_out;
++    if (rw_w == RW_WIFI_BW_160) return NL80211_CHAN_WIDTH_160;
++    if (rw_w == RW_WIFI_BW_80)  return NL80211_CHAN_WIDTH_80;
++    if (rw_w == RW_WIFI_BW_40)  return NL80211_CHAN_WIDTH_40;
++    return NL80211_CHAN_WIDTH_20;
++  } }
+ static const char *width_name(enum nl80211_chan_width w) {
+   switch (w) { case NL80211_CHAN_WIDTH_160: return "160"; case NL80211_CHAN_WIDTH_80P80: return "80+80";
+   case NL80211_CHAN_WIDTH_80: return "80"; case NL80211_CHAN_WIDTH_40: return "40"; case NL80211_CHAN_WIDTH_20: return "20";

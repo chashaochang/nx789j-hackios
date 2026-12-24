@@ -1,0 +1,540 @@
+# Candidate patch (w20c): Dual-SIM 5G SA + Dynamic DDS + Voice OR-gate
+# Targets the REAL NX789J XNU-12377 files (bsd/dev/hakios_mpss.c does NOT exist;
+# bsd/dev/redwood_adsp.c has zero voice/hakios_adsp_voice code and is untouched,
+# preserving itemL4 QRTR table lines 3311-3489 and w16 ADSP backoff).
+#
+# Targets:
+#   - bsd/dev/hakios_bb_qmux.c    (NAS 0x0033, DSD 0x0046/0x0047, WDS 0x00af,
+#                                  VOICE 0x0044, optional VOICE2_ID_OFFSET=64 on
+#                                  fixed 1-byte TLVs 0x0021/0x0022/0x0020,
+#                                  per-sub NAS 0x00a1 call-depth OR-gate cb,
+#                                  opt-in builders using redwood_dualsim_5g_cand.h)
+#   - bsd/dev/hakios_nx789j_modem.c (boot-args modem_dsds=0, modem_dual_5g_sa=0,
+#                                  modem_voice_id_remap=0; lockless voice gate
+#                                  wakeup to worker loop; weak audio hook)
+#   - bsd/dev/hakios_dada_audio.c (hakios_dada_audio_update_sub_voice() OR-gate
+#                                  backed by rw_adsp_voice_dual_active())
+#
+# Safety invariants:
+#   - Strictly opt-in (modem_dsds=0 default); zero behavior change for single-SIM
+#     5G-A or userland bb_block_resets=1 (userland/inject_bb26.c).
+#   - Does NOT touch HakiosBaseband.cpp, hakios_bb_bridge.h ABI, redwood_adsp.c,
+#     or sensors-hook-t111.patch.
+#   - Does NOT invent/append speculative NAS 0x0033 TLV 0x2e when absent, and
+#     does NOT mutate variable-stride VOICE 0x002e ALL_CALL_STATUS_IND without a
+#     live SM8750 2-SIM capture.
+#   - Requires patches/xnu-12377/added/bsd/dev/redwood_dualsim_5g_cand.h in bsd/dev/.
+--- a/bsd/dev/hakios_bb_qmux.c
++++ b/bsd/dev/hakios_bb_qmux.c
+@@ -21,6 +21,7 @@
+ 
+ #include <string.h>
+ #include <sys/hakios_bb_bridge.h>
++#include "redwood_dualsim_5g_cand.h"
+ #ifdef KERNEL
+ #include <libkern/libkern.h>
+ #include <sys/sysctl.h>
+@@ -1146,6 +1147,10 @@
+ 	struct qmux_nas_txn_entry    nas_txn[QMUX_NAS_TXN_MAP_CAP];
+ 	uint16_t                     nas_next_txn;
+ 	uint32_t                     nas_txn_seq;
++	uint8_t                      wds_sub[HAKIOS_BB_MAX_CLIENTS];
++	uint8_t                      voice_sub[HAKIOS_BB_MAX_CLIENTS];
++	uint8_t                      dualsim_init;
++	struct rw_dualsim_dds_state  dualsim;
+ };
+ 
+ static struct qmux_wds_state g_wds_states[QMUX_WDS_INST_MAX];
+@@ -1155,6 +1160,50 @@
+ static hakios_bb_qmap_cb_fn  g_default_qmap_cb;
+ static void                 *g_default_qmap_ctx;
+ 
++typedef void (*hakios_bb_voice_gate_cb_fn)(void *ctx, bool is_sim2, bool active);
++static uint8_t                    g_default_dualsim_en;
++static uint8_t                    g_default_dual_5g_sa;
++static uint8_t                    g_default_voice_id_remap;
++static hakios_bb_voice_gate_cb_fn g_default_voice_gate_cb;
++static void                      *g_default_voice_gate_ctx;
++
++static void
++qmux_dualsim_ensure(struct qmux_wds_state *st)
++{
++	if (st != NULL && st->dualsim_init == 0U) {
++		rw_dualsim_dds_state_init(&st->dualsim);
++		st->dualsim_init = 1U;
++	}
++}
++
++static void
++qmux_dualsim_voice_emit(bool is_sim2, bool active)
++{
++	hakios_bb_voice_gate_cb_fn cb = __atomic_load_n(&g_default_voice_gate_cb, __ATOMIC_ACQUIRE);
++	void *cb_ctx = __atomic_load_n(&g_default_voice_gate_ctx, __ATOMIC_ACQUIRE);
++	if (cb != NULL) {
++		cb(cb_ctx, is_sim2, active);
++	}
++}
++
++static void
++qmux_dualsim_voice_clear_all(struct qmux_wds_state *st)
++{
++	if (st == NULL || st->dualsim_init == 0U) {
++		return;
++	}
++	bool was0 = (st->dualsim.voice_call_depth[0] != 0U);
++	bool was1 = (st->dualsim.voice_call_depth[1] != 0U);
++	st->dualsim.voice_call_depth[0] = 0U;
++	st->dualsim.voice_call_depth[1] = 0U;
++	if (was0) {
++		qmux_dualsim_voice_emit(false, false);
++	}
++	if (was1) {
++		qmux_dualsim_voice_emit(true, false);
++	}
++}
++
+ static struct qmux_wds_state *
+ qmux_wds_state_of(const struct hakios_bb_qmux *q, bool create, bool reset)
+ {
+@@ -1358,6 +1407,206 @@
+ 	qmux_wds_reconcile(q, st);
+ }
+ 
++void hakios_bb_qmux_set_default_dualsim_cfg(bool dsds_en, bool dual_5g_sa, bool voice_id_remap);
++void
++hakios_bb_qmux_set_default_dualsim_cfg(bool dsds_en, bool dual_5g_sa, bool voice_id_remap)
++{
++	__atomic_store_n(&g_default_dual_5g_sa, dual_5g_sa ? 1U : 0U, __ATOMIC_RELEASE);
++	__atomic_store_n(&g_default_voice_id_remap, voice_id_remap ? 1U : 0U, __ATOMIC_RELEASE);
++	__atomic_store_n(&g_default_dualsim_en, dsds_en ? 1U : 0U, __ATOMIC_RELEASE);
++}
++
++void hakios_bb_qmux_set_default_voice_gate_cb(hakios_bb_voice_gate_cb_fn cb, void *ctx);
++void
++hakios_bb_qmux_set_default_voice_gate_cb(hakios_bb_voice_gate_cb_fn cb, void *ctx)
++{
++	__atomic_store_n(&g_default_voice_gate_ctx, ctx, __ATOMIC_RELEASE);
++	__atomic_store_n(&g_default_voice_gate_cb, cb, __ATOMIC_RELEASE);
++}
++
++uint8_t hakios_bb_qmux_dualsim_get_applied_dds(const struct hakios_bb_qmux *q);
++uint8_t
++hakios_bb_qmux_dualsim_get_applied_dds(const struct hakios_bb_qmux *q)
++{
++	const struct qmux_wds_state *st = qmux_wds_state_of(q, false, false);
++	if (st != NULL && st->dualsim_init != 0U &&
++	    (st->dualsim.applied_dds == 1U || st->dualsim.applied_dds == 2U)) {
++		return st->dualsim.applied_dds;
++	}
++	return 1U;
++}
++
++uint32_t hakios_bb_qmux_build_dsd_switch_dds_sdu(uint16_t txn, uint8_t sub_1based, uint8_t *out, uint32_t room);
++uint32_t
++hakios_bb_qmux_build_dsd_switch_dds_sdu(uint16_t txn, uint8_t sub_1based, uint8_t *out, uint32_t room)
++{
++	if (out == NULL || room < 14U) {
++		return 0U;
++	}
++	uint8_t tmp[24];
++	uint32_t n = rw_qmi_dsd_build_switch_dds(txn, sub_1based, tmp);
++	if (n == 0U || n > room) {
++		return 0U;
++	}
++	memcpy(out, tmp, n);
++	return n;
++}
++
++uint32_t hakios_bb_qmux_build_wds_bind_sub_sdu(uint16_t txn, uint32_t sub_1based, uint8_t *out, uint32_t room);
++uint32_t
++hakios_bb_qmux_build_wds_bind_sub_sdu(uint16_t txn, uint32_t sub_1based, uint8_t *out, uint32_t room)
++{
++	if (out == NULL || room < 14U) {
++		return 0U;
++	}
++	uint8_t tmp[24];
++	uint32_t n = rw_qmi_wds_build_bind_subscription(txn, sub_1based, tmp);
++	if (n == 0U || n > room) {
++		return 0U;
++	}
++	memcpy(out, tmp, n);
++	return n;
++}
++
++uint32_t hakios_bb_qmux_build_nas_5g_pref_sdu(const struct hakios_bb_qmux *q, uint8_t sim_slot_1based, uint16_t txn, bool allow_5g, uint8_t *out, uint32_t room);
++uint32_t
++hakios_bb_qmux_build_nas_5g_pref_sdu(const struct hakios_bb_qmux *q, uint8_t sim_slot_1based, uint16_t txn, bool allow_5g, uint8_t *out, uint32_t room)
++{
++	if (out == NULL || room < 31U) {
++		return 0U;
++	}
++	bool dual_sa = (__atomic_load_n(&g_default_dual_5g_sa, __ATOMIC_ACQUIRE) != 0U);
++	bool allow_sa = rw_dualsim_sim_allows_5g_sa(
++	    sim_slot_1based, hakios_bb_qmux_dualsim_get_applied_dds(q), dual_sa);
++	uint8_t tmp[48];
++	uint32_t n = rw_qmi_nas_build_set_5g_pref(txn, allow_5g, allow_sa, tmp);
++	if (n == 0U || n > room) {
++		return 0U;
++	}
++	memcpy(out, tmp, n);
++	return n;
++}
++
++uint32_t hakios_bb_qmux_build_voice_bind_sub_sdu(uint16_t txn, uint8_t sub_0based, uint8_t *out, uint32_t room);
++uint32_t
++hakios_bb_qmux_build_voice_bind_sub_sdu(uint16_t txn, uint8_t sub_0based, uint8_t *out, uint32_t room)
++{
++	if (out == NULL || room < 11U) {
++		return 0U;
++	}
++	uint8_t tmp[16];
++	uint32_t n = rw_qmi_voice_build_bind_subscription(txn, sub_0based, tmp);
++	if (n == 0U || n > room) {
++		return 0U;
++	}
++	memcpy(out, tmp, n);
++	return n;
++}
++
++static void
++qmux_dualsim_observe_host_req(struct hakios_bb_qmux *q, uint32_t slot, uint8_t service,
++    uint8_t cid, uint16_t txn, uint16_t msg_id, uint8_t nas_sub,
++    uint8_t *out_tlvs, uint32_t out_tlv_len)
++{
++	if (__atomic_load_n(&g_default_dualsim_en, __ATOMIC_ACQUIRE) == 0U ||
++	    slot >= HAKIOS_BB_MAX_CLIENTS || out_tlvs == NULL) {
++		return;
++	}
++	struct qmux_wds_state *st = qmux_wds_state_of(q, true, false);
++	if (st == NULL) {
++		return;
++	}
++	qmux_dualsim_ensure(st);
++	bool dual_sa = (__atomic_load_n(&g_default_dual_5g_sa, __ATOMIC_ACQUIRE) != 0U);
++	bool v_remap = (__atomic_load_n(&g_default_voice_id_remap, __ATOMIC_ACQUIRE) != 0U);
++	const uint8_t *v = NULL;
++	uint16_t vl = 0U;
++	uint32_t sub = 0U;
++
++	if (service == HAKIOS_BB_SVC_NAS && msg_id == RW_QMI_NAS_SET_SYS_SEL_PREF) {
++		st->dualsim.nas_0033_tx++;
++		if (rw_qmi_nas_clamp_0033_nr5g_sa(out_tlvs, out_tlv_len,
++		    (uint8_t)(nas_sub + 1U), st->dualsim.applied_dds, dual_sa)) {
++			st->dualsim.nas_0033_sa_clamped++;
++		}
++	} else if (service == HAKIOS_BB_SVC_DSD && msg_id == RW_QMI_DSD_SWITCH_DDS) {
++		if (rw_qmi_tlv_stream_find(out_tlvs, out_tlv_len, 0x01U, &v, &vl) &&
++		    rw_qmi_parse_sub_u32_or_u8(v, vl, &sub) && (sub == 1U || sub == 2U)) {
++			st->dualsim.pending_dds_valid = 1U;
++			st->dualsim.pending_dds = (uint8_t)sub;
++			st->dualsim.pending_dds_cid = cid;
++			st->dualsim.pending_dds_txn = txn;
++			st->dualsim.dsd_0046_tx++;
++		}
++	} else if (service == HAKIOS_BB_SVC_WDS && msg_id == RW_QMI_WDS_BIND_SUBSCRIPTION) {
++		if (rw_qmi_tlv_stream_find(out_tlvs, out_tlv_len, 0x01U, &v, &vl) &&
++		    rw_qmi_parse_sub_u32_or_u8(v, vl, &sub) && (sub == 1U || sub == 2U)) {
++			st->wds_sub[slot] = (uint8_t)sub;
++			st->dualsim.wds_00af_tx++;
++		}
++	} else if (service == HAKIOS_BB_SVC_VOICE && msg_id == RW_QMI_VOICE_BIND_SUBSCRIPTION) {
++		if (rw_qmi_tlv_stream_find(out_tlvs, out_tlv_len, 0x01U, &v, &vl) &&
++		    rw_qmi_parse_sub_u32_or_u8(v, vl, &sub) && sub <= 1U) {
++			st->voice_sub[slot] = (uint8_t)sub;
++			st->dualsim.voice_0044_tx++;
++		}
++	} else if (v_remap && service == HAKIOS_BB_SVC_VOICE &&
++	    (msg_id == RW_QMI_VOICE_END_CALL || msg_id == RW_QMI_VOICE_ANSWER_CALL)) {
++		if (st->voice_sub[slot] == 1U &&
++		    rw_qmi_voice_remap_call_id_tlv(out_tlvs, out_tlv_len, 0x01U, true, true)) {
++			st->dualsim.voice_id_unmapped++;
++		}
++	}
++}
++
++static void
++qmux_dualsim_observe_modem_sdu(struct hakios_bb_qmux *q, uint32_t slot, uint8_t service,
++    uint8_t cid, uint8_t flags, uint16_t txn, uint16_t msg_id,
++    uint8_t *host_tlvs, uint32_t tlv_len)
++{
++	if (__atomic_load_n(&g_default_dualsim_en, __ATOMIC_ACQUIRE) == 0U ||
++	    slot >= HAKIOS_BB_MAX_CLIENTS || flags != HAKIOS_BB_QMI_FLAG_RESP ||
++	    host_tlvs == NULL) {
++		return;
++	}
++	struct qmux_wds_state *st = qmux_wds_state_of(q, false, false);
++	if (st == NULL) {
++		return;
++	}
++	qmux_dualsim_ensure(st);
++	bool v_remap = (__atomic_load_n(&g_default_voice_id_remap, __ATOMIC_ACQUIRE) != 0U);
++
++	if (service == HAKIOS_BB_SVC_DSD && msg_id == RW_QMI_DSD_SWITCH_DDS) {
++		if (st->dualsim.pending_dds_valid != 0U &&
++		    st->dualsim.pending_dds_txn == txn &&
++		    st->dualsim.pending_dds_cid == cid) {
++			uint8_t target = st->dualsim.pending_dds;
++			st->dualsim.pending_dds_valid = 0U;
++			if ((target == 1U || target == 2U) &&
++			    rw_qmi_resp_result_ok(host_tlvs, tlv_len)) {
++				st->dualsim.applied_dds = target;
++				st->dualsim.dsd_0046_ok++;
++			}
++		}
++	} else if (service == HAKIOS_BB_SVC_DSD && msg_id == RW_QMI_DSD_GET_CURRENT_DDS) {
++		const uint8_t *v = NULL;
++		uint16_t vl = 0U;
++		uint32_t cur_dds = 0U;
++		if (rw_qmi_resp_result_ok(host_tlvs, tlv_len) &&
++		    rw_qmi_tlv_stream_find(host_tlvs, tlv_len, RW_QMI_TLV_DSD_CURRENT_DDS, &v, &vl) &&
++		    rw_qmi_parse_sub_u32_or_u8(v, vl, &cur_dds) &&
++		    (cur_dds == 1U || cur_dds == 2U)) {
++			st->dualsim.applied_dds = (uint8_t)cur_dds;
++			st->dualsim.dsd_0047_rx++;
++		}
++	} else if (v_remap && service == HAKIOS_BB_SVC_VOICE && msg_id == RW_QMI_VOICE_DIAL_CALL) {
++		if (st->voice_sub[slot] == 1U && rw_qmi_resp_result_ok(host_tlvs, tlv_len) &&
++		    rw_qmi_voice_remap_call_id_tlv(host_tlvs, tlv_len, 0x10U, true, false)) {
++			st->dualsim.voice_id_mapped++;
++		}
++	}
++}
++
+ void
+ hakios_bb_qmux_set_voice_dial_tlv_strip(struct hakios_bb_qmux *q, bool enable)
+ {
+@@ -1808,6 +2057,7 @@
+ 	}
+ 	if (!any_nas_client) {
+ 		q->active_call_depth = 0U;
++		qmux_dualsim_voice_clear_all(st);
+ 	}
+ }
+ 
+@@ -2955,8 +3205,13 @@
+ 				break;
+ 			}
+ 		}
++		struct qmux_wds_state *vst = qmux_wds_state_of(q, false, false);
++		if (vst != NULL) {
++			vst->voice_sub[slot] = 0U;
++		}
+ 		if (!any_voice) {
+ 			q->active_call_depth = 0U;
++			qmux_dualsim_voice_clear_all(vst);
+ 		}
+ 	}
+ 	if (is_wds) {
+@@ -2964,6 +3219,7 @@
+ 		if (st != NULL) {
+ 			bool was_up = (st->wds[slot].up != 0U);
+ 			memset(&st->wds[slot], 0, sizeof(st->wds[slot]));
++			st->wds_sub[slot] = 0U;
+ 			qmux_wds_msgid_map_clear_slot(st, slot);
+ 			if (was_up) {
+ 				qmux_wds_reconcile(q, st);
+@@ -3298,6 +3554,10 @@
+ 			memset(st->nas_txn, 0, sizeof(st->nas_txn));
+ 			st->nas_next_txn = 0U;
+ 			st->nas_txn_seq = 0U;
++			if (st->dualsim_init != 0U) {
++				qmux_dualsim_voice_clear_all(st);
++				rw_dualsim_dds_reset_epoch(&st->dualsim);
++			}
+ 		}
+ 	}
+ 	memset(q->uim_pending_txn, 0, sizeof(q->uim_pending_txn));
+@@ -4498,6 +4758,20 @@
+ 					q->active_call_depth--;
+ 				}
+ 			}
++			if (__atomic_load_n(&g_default_dualsim_en, __ATOMIC_ACQUIRE) != 0U) {
++				struct qmux_wds_state *dst = qmux_wds_state_of(q, true, false);
++				if (dst != NULL) {
++					qmux_dualsim_ensure(dst);
++					uint8_t a1_sub = (dst->nas_cli[(uint32_t)slot].sub < HAKIOS_BB_NAS_POOL_SUBS) ?
++					    dst->nas_cli[(uint32_t)slot].sub : 0U;
++					bool was_sub = (dst->dualsim.voice_call_depth[a1_sub] != 0U);
++					(void)rw_dualsim_voice_depth_update(&dst->dualsim, a1_sub == 1U, cst, NULL, NULL);
++					bool now_sub = (dst->dualsim.voice_call_depth[a1_sub] != 0U);
++					if (was_sub != now_sub) {
++						qmux_dualsim_voice_emit(a1_sub == 1U, now_sub);
++					}
++				}
++			}
+ 		}
+ 		nas_a1_is_start = (v1 != NULL && v1l == 4U && bb_rd32(v1) == 0U &&
+ 		    v10 != NULL && v10l == 8U);
+@@ -4825,6 +5099,8 @@
+ 			qmux_wds_msgid_map_record(q, (uint32_t)slot, cid, txn, msg_id, override_msg);
+ 		}
+ 	}
++	qmux_dualsim_observe_host_req(q, (uint32_t)slot, service, cid, txn, msg_id, nas_sub,
++	    modem_sdu + HAKIOS_BB_QMI_SDU_HDR_LEN, bb_rd16(modem_sdu + 5U));
+ 	r.action = HAKIOS_BB_ACT_TO_MODEM;
+ 	r.node = srv->node;
+ 	r.port = srv->port;
+@@ -5267,6 +5543,11 @@
+ 		qmux_wds_handle_modem_sdu(q, slot, sdu, sdu_len);
+ 	} else if (c->service == HAKIOS_BB_SVC_WDA) {
+ 		qmux_wda_handle_modem_sdu(q, sdu, sdu_len);
++	} else if ((c->service == HAKIOS_BB_SVC_DSD || c->service == HAKIOS_BB_SVC_VOICE) &&
++	    qmi_tlv_stream_valid(sdu_tlvs, sdu_tlen)) {
++		qmux_dualsim_observe_modem_sdu(q, slot, c->service, c->cid, sdu_flags,
++		    bb_rd16(sdu + 1U), sdu_msg,
++		    host_buf0 + HAKIOS_BB_QMUX_HDR_LEN + HAKIOS_BB_QMI_SDU_HDR_LEN, sdu_tlen);
+ 	}
+ 	if (c->service == HAKIOS_BB_SVC_UIM &&
+ 	    uim_capture_read_resp(q, c->cid, sdu, sdu_len) &&
+--- a/bsd/dev/hakios_nx789j_modem.c
++++ b/bsd/dev/hakios_nx789j_modem.c
+@@ -77,6 +77,7 @@
+ extern lck_mtx_t redwood_smem_alloc_lock;
+ extern volatile int hakios_mpss_state;
+ extern bool hakios_dada_panel_is_off(void) __attribute__((weak));
++extern void hakios_dada_audio_update_sub_voice(bool is_sim2, bool active, uint32_t pref_mode) __attribute__((weak));
+ 
+ /* Shared thread-safe RPMh, AOP & ADSP QRTR helpers exported by bsd/dev/redwood_adsp.c */
+ extern bool hakios_rpmh_regulator(const char *name, uint32_t mv, bool enable, uint32_t mode);
+@@ -11776,6 +11777,21 @@
+ typedef void (*hakios_bb_qmap_cb_fn)(void *ctx, uint32_t ul_proto, uint32_t dl_proto);
+ extern void hakios_bb_qmux_set_default_qmap_cb(hakios_bb_qmap_cb_fn cb, void *ctx);
+ 
++typedef void (*hakios_bb_voice_gate_cb_fn)(void *ctx, bool is_sim2, bool active);
++extern void hakios_bb_qmux_set_default_dualsim_cfg(bool dsds_en, bool dual_5g_sa, bool voice_id_remap);
++extern void hakios_bb_qmux_set_default_voice_gate_cb(hakios_bb_voice_gate_cb_fn cb, void *ctx);
++
++static volatile uint32_t mpss_bb_voice_want[2];
++static volatile uint32_t mpss_bb_voice_dirty;
++
++static void
++m1_bb_voice_gate_cb(__unused void *opaque, bool is_sim2, bool active)
++{
++	__atomic_store_n(&mpss_bb_voice_want[is_sim2 ? 1U : 0U], active ? 1U : 0U, __ATOMIC_RELEASE);
++	__atomic_store_n(&mpss_bb_voice_dirty, 1U, __ATOMIC_RELEASE);
++	mpss_m1_wake();
++}
++
+ static volatile uint32_t mpss_ipa_pdp_want_v4 = 0U;
+ static volatile uint32_t mpss_ipa_pdp_want_v6 = 0U;
+ static volatile uint32_t mpss_ipa_pdp_want_mtu[HAKIOS_IPA_PDP_MAX];
+@@ -13927,6 +13943,8 @@
+ 	uint32_t bb_ipa_arg = 0U;
+ 	uint32_t bb_ipa_pm = 1U;
+ 	uint32_t bb_ims_quiesce = 1U;
++	uint32_t modem_dsds = 0U, modem_dual_5g_sa = 0U, modem_voice_id_remap = 0U;
++	bool dsds_last_voice[2] = { false, false };
+ 	uint32_t assign_en = 1U, rails_en = 1U, allow_again = 0U, dadawifi = 0U, dadampss = 0U;
+ 	bool m2_en = (mode == 6U);
+ 	bool bb_bridge = hakios_bb_bridge_enabled();
+@@ -13990,6 +14008,11 @@
+ 	ipa_en = (bb_ipa_arg != 0U);
+ 	(void)PE_parse_boot_argn("bb_ipa_pm", &bb_ipa_pm, sizeof(bb_ipa_pm));
+ 	(void)PE_parse_boot_argn("bb_ims_quiesce", &bb_ims_quiesce, sizeof(bb_ims_quiesce));
++	if (bb_bridge) {
++		(void)PE_parse_boot_argn("modem_dsds", &modem_dsds, sizeof(modem_dsds));
++		(void)PE_parse_boot_argn("modem_dual_5g_sa", &modem_dual_5g_sa, sizeof(modem_dual_5g_sa));
++		(void)PE_parse_boot_argn("modem_voice_id_remap", &modem_voice_id_remap, sizeof(modem_voice_id_remap));
++	}
+ 
+ 	say("mpss-m1: === START %s MPSS MODE (mode=%u, keep=%u, timeout=%us, ssr_max=%u, dms_poll=%us, bb_uim_prov=%u, bb_dms_online=%u, bb=%u, bb_ipa=%u, bb_ims_q=%u, ZERO LUN5 writes) ===\n",
+ 	    m2_en ? "M1+M2 RESIDENT+UIM/NAS" : "M1 RESIDENT",
+@@ -14180,6 +14203,15 @@
+ 		hakios_bb_bridge_bind_transport(m1_bb_qrtr_tx, m1_bb_qrtr_del_client, ctx);
+ 		hakios_bb_bridge_set_uim_prov_cb(m1_bb_uim_prov_cb, NULL);
+ 		hakios_bb_bridge_set_tx_wake_cb(m1_wake_cb, NULL);
++		if (modem_dsds != 0U) {
++			__atomic_store_n(&mpss_bb_voice_want[0], 0U, __ATOMIC_RELEASE);
++			__atomic_store_n(&mpss_bb_voice_want[1], 0U, __ATOMIC_RELEASE);
++			__atomic_store_n(&mpss_bb_voice_dirty, 0U, __ATOMIC_RELEASE);
++			hakios_bb_qmux_set_default_dualsim_cfg(true, modem_dual_5g_sa != 0U, modem_voice_id_remap != 0U);
++			hakios_bb_qmux_set_default_voice_gate_cb(m1_bb_voice_gate_cb, NULL);
++			say("mpss-m1:   dualsim-5g opt-in active (modem_dsds=1, dual_5g_sa=%u, voice_id_remap=%u)\n",
++			    modem_dual_5g_sa != 0U ? 1U : 0U, modem_voice_id_remap != 0U ? 1U : 0U);
++		}
+ 		if (ipa_en) {
+ 			hakios_bb_qmux_set_default_pdp_cb(m1_ipa_pdp_cb, NULL);
+ 			hakios_bb_qmux_set_default_qmap_cb(m1_ipa_qmap_cb, NULL);
+@@ -14730,6 +14762,22 @@
+ 					if (ctx->bb_tx_activity) {
+ 						did_work = true;
+ 					}
++					if (modem_dsds != 0U &&
++					    __atomic_exchange_n(&mpss_bb_voice_dirty, 0U, __ATOMIC_ACQ_REL) != 0U) {
++						bool v0 = (__atomic_load_n(&mpss_bb_voice_want[0], __ATOMIC_ACQUIRE) != 0U);
++						bool v1 = (__atomic_load_n(&mpss_bb_voice_want[1], __ATOMIC_ACQUIRE) != 0U);
++						if (hakios_dada_audio_update_sub_voice != NULL) {
++							if (v0 != dsds_last_voice[0]) {
++								hakios_dada_audio_update_sub_voice(false, v0, 0U);
++								dsds_last_voice[0] = v0;
++							}
++							if (v1 != dsds_last_voice[1]) {
++								hakios_dada_audio_update_sub_voice(true, v1, 0U);
++								dsds_last_voice[1] = v1;
++							}
++						}
++						did_work = true;
++					}
+ 					{
+ 						static uint64_t last_uim_prov_q_ms = 0ULL;
+ 						if (qmip->uim_found && ctx->m2.uim.prov_enabled &&
+@@ -15391,6 +15439,18 @@
+ 		hakios_bb_bridge_bind_transport(NULL, NULL, NULL);
+ 		hakios_bb_bridge_set_uim_prov_cb(NULL, NULL);
+ 		hakios_bb_bridge_set_tx_wake_cb(NULL, NULL);
++		if (modem_dsds != 0U) {
++			hakios_bb_qmux_set_default_voice_gate_cb(NULL, NULL);
++			hakios_bb_qmux_set_default_dualsim_cfg(false, false, false);
++			if (hakios_dada_audio_update_sub_voice != NULL) {
++				if (dsds_last_voice[0]) {
++					hakios_dada_audio_update_sub_voice(false, false, 0U);
++				}
++				if (dsds_last_voice[1]) {
++					hakios_dada_audio_update_sub_voice(true, false, 0U);
++				}
++			}
++		}
+ 		if (ctx->ipa_enabled) {
+ 			hakios_bb_qmux_set_default_pdp_cb(NULL, NULL);
+ 			hakios_bb_qmux_set_default_qmap_cb(NULL, NULL);
+--- a/bsd/dev/hakios_dada_audio.c
++++ b/bsd/dev/hakios_dada_audio.c
+@@ -35,6 +35,7 @@
+ #include <sys/conf.h>
+ #include <sys/errno.h>
+ #include <sys/redwood_audio.h>
++#include "redwood_dualsim_5g_cand.h"
+ #include <sys/uio.h>
+ #include <sys/param.h>
+ #include <sys/sysctl.h>
+@@ -3981,6 +3982,30 @@
+ 	return __atomic_load_n(&voice_mode, __ATOMIC_ACQUIRE);
+ }
+ 
++static volatile uint32_t dualsim_voice_mask;
++
++void hakios_dada_audio_update_sub_voice(bool is_sim2, bool active, uint32_t pref_mode);
++void
++hakios_dada_audio_update_sub_voice(bool is_sim2, bool active, uint32_t pref_mode)
++{
++	uint32_t bit = is_sim2 ? 2u : 1u;
++	uint32_t prev = active ?
++	    __atomic_fetch_or(&dualsim_voice_mask, bit, __ATOMIC_ACQ_REL) :
++	    __atomic_fetch_and(&dualsim_voice_mask, ~bit, __ATOMIC_ACQ_REL);
++	uint32_t next = active ? (prev | bit) : (prev & ~bit);
++	bool was_any = rw_adsp_voice_dual_active((prev & 1u) != 0u, (prev & 2u) != 0u);
++	bool now_any = rw_adsp_voice_dual_active((next & 1u) != 0u, (next & 2u) != 0u);
++
++	if (!was_any && now_any) {
++		uint32_t mode = (pref_mode == REDWOOD_AUDIO_VOICE_SPEAKER ||
++		    pref_mode == REDWOOD_AUDIO_VOICE_EARPIECE) ?
++		    pref_mode : REDWOOD_AUDIO_VOICE_EARPIECE;
++		(void)hakios_dada_audio_set_voice_mode(mode);
++	} else if (was_any && !now_any) {
++		(void)hakios_dada_audio_set_voice_mode(REDWOOD_AUDIO_VOICE_NORMAL);
++	}
++}
++
+ int
+ hakios_dada_audio_set_route(uint32_t route)
+ {

@@ -1,0 +1,1427 @@
+--- a/bsd/dev/hakios_dada_wlan.c
++++ b/bsd/dev/hakios_dada_wlan.c
+@@ -31,0 +32 @@
++#include <sys/redwood_ap.h>
+@@ -59,0 +61,28 @@
++#define NW_AP_MAX_CLIENTS 8
++struct nw_ap_config {
++	uint8_t ssid[32]; uint8_t ssid_len; uint8_t bssid[6]; uint8_t hidden;
++	uint32_t freq_mhz; uint32_t channel; uint32_t auth_lower; uint32_t auth_upper; uint32_t cipher;
++	uint16_t beacon_int; uint8_t dtim_period; uint8_t reserved0; uint16_t ie_len; uint8_t ie[512];
++};
++struct nw_ap_status {
++	uint32_t active; uint32_t freq_mhz; uint32_t channel; uint8_t bssid[6];
++	uint8_t ssid[32]; uint8_t ssid_len; uint32_t client_count; uint8_t clients[NW_AP_MAX_CLIENTS][6];
++};
++struct nw_ap_events {
++	void (*cmd_done)(int cmd, int result);
++	void (*link_state)(int up);
++	void (*sta_arrive)(const uint8_t mac[6], const uint8_t *rsn_ie, uint16_t rsn_ie_len);
++	void (*sta_leave)(const uint8_t mac[6], uint16_t reason);
++	void (*rx)(const uint8_t *eth, size_t len);
++	void (*ch_changed)(uint32_t freq_mhz, uint32_t channel);
++};
++extern void nw_wifi_ap_set_events(const struct nw_ap_events *ev) __attribute__((weak));
++extern int nw_wifi_ap_start(const struct nw_ap_config *cfg) __attribute__((weak));
++extern int nw_wifi_ap_stop(void) __attribute__((weak));
++extern int nw_wifi_ap_set_key(uint32_t cipher, uint16_t idx, uint16_t flags, const uint8_t ea[6], const uint8_t *key, uint32_t key_len) __attribute__((weak));
++extern int nw_wifi_ap_get_key_rsc(uint16_t idx, const uint8_t ea[6], uint8_t rsc_out[8]) __attribute__((weak));
++extern int nw_wifi_ap_get_sta_ie(const uint8_t mac[6], uint8_t *ie_out, uint32_t max_len, uint32_t *len_out) __attribute__((weak));
++extern int nw_wifi_ap_sta_authorize(const uint8_t mac[6], int auth) __attribute__((weak));
++extern int nw_wifi_ap_sta_kick(const uint8_t mac[6], uint32_t reason, int is_deauth) __attribute__((weak));
++extern int nw_wifi_ap_tx(const uint8_t *eth, size_t len) __attribute__((weak));
++extern void nw_wifi_ap_status_get(struct nw_ap_status *out) __attribute__((weak));
+@@ -1304,0 +1334 @@
++	redwood_net_ap_link_state(false);
+@@ -2198,0 +2229,319 @@
++/* ---- SoftAP (ap1) driver/network bridge --------------------------------------------------------- */
++static LCK_GRP_DECLARE(wlan_ap_lck_grp, "dada-wlan-ap");
++static LCK_MTX_DECLARE(wlan_ap_cmd_lock, &wlan_ap_lck_grp);
++static LCK_MTX_DECLARE(wlan_ap_tx_lock, &wlan_ap_lck_grp);
++static volatile int ap_ev_cmd_done, ap_ev_cmd_res;
++static volatile uint32_t ap_link_is_up;
++static uint8_t ap_lin_buf[REDWOOD_NET_FRAME_MAX];
++
++static void
++ap_on_cmd_done(int cmd, int result)
++{
++	(void)cmd;
++	__atomic_store_n(&ap_ev_cmd_res, result, __ATOMIC_RELEASE);
++	__atomic_store_n(&ap_ev_cmd_done, 1, __ATOMIC_RELEASE);
++}
++
++static void
++ap_on_link_state(int up)
++{
++	__atomic_store_n(&ap_link_is_up, up ? 1u : 0u, __ATOMIC_RELEASE);
++	redwood_net_ap_link_state(up != 0);
++	redwood_apple80211_ap_event(REDWOOD_AP_EV_LINK, NULL, 0);
++}
++
++static void
++ap_on_sta_arrive(const uint8_t mac[6], const uint8_t *rsn_ie, uint16_t rsn_ie_len)
++{
++	(void)rsn_ie;
++	(void)rsn_ie_len;
++	if (mac != NULL) {
++		redwood_apple80211_ap_event(REDWOOD_AP_EV_STA_ARRIVE, mac, 6u);
++	}
++}
++
++static void
++ap_on_sta_leave(const uint8_t mac[6], uint16_t reason)
++{
++	(void)reason;
++	if (mac != NULL) {
++		redwood_apple80211_ap_event(REDWOOD_AP_EV_STA_LEAVE, mac, 6u);
++	}
++}
++
++static void
++ap_on_rx(const uint8_t *eth, size_t len)
++{
++	if (eth != NULL && len >= 14u) {
++		__atomic_fetch_add(&rx_frames, 1ULL, __ATOMIC_RELAXED);
++		redwood_net_ap_input(eth, len);
++	}
++}
++
++static void
++ap_on_ch_changed(uint32_t freq_mhz, uint32_t channel)
++{
++	uint32_t words[2] = { freq_mhz, channel };
++	redwood_apple80211_ap_event(REDWOOD_AP_EV_CH_CHANGED, words, sizeof(words));
++}
++
++static const struct nw_ap_events wlan_ap_events = {
++	.cmd_done = ap_on_cmd_done,
++	.link_state = ap_on_link_state,
++	.sta_arrive = ap_on_sta_arrive,
++	.sta_leave = ap_on_sta_leave,
++	.rx = ap_on_rx,
++	.ch_changed = ap_on_ch_changed,
++};
++
++static bool
++ap_link_transmit(mbuf_t packet, size_t length)
++{
++	const uint8_t *ptr = NULL;
++	bool copied = false;
++	int rc;
++
++	if (packet == NULL || length < 14u || length > REDWOOD_NET_FRAME_MAX || nw_wifi_ap_tx == NULL ||
++	    __atomic_load_n(&wlan_fw_faulted, __ATOMIC_ACQUIRE) != 0u) {
++		return false;
++	}
++#if !defined(_STUB_KPI_MBUF_H_)
++	if (mbuf_next(packet) == NULL && mbuf_len(packet) >= length) {
++		ptr = (const uint8_t *)mbuf_data(packet);
++	}
++#endif
++	if (ptr == NULL) {
++		lck_mtx_lock(&wlan_ap_tx_lock);
++		if (mbuf_copydata(packet, 0, length, ap_lin_buf) != 0) {
++			lck_mtx_unlock(&wlan_ap_tx_lock);
++			return false;
++		}
++		ptr = ap_lin_buf;
++		copied = true;
++	}
++	rc = nw_wifi_ap_tx(ptr, length);
++	if (copied) {
++		lck_mtx_unlock(&wlan_ap_tx_lock);
++	}
++	if (rc == 0) {
++		wlan_wake_driver();
++		__atomic_fetch_add(&tx_frames, 1ULL, __ATOMIC_RELAXED);
++		return true;
++	}
++	return false;
++}
++
++static int
++ap_wait_cmd_done(uint32_t timeout_ms)
++{
++	wlan_wake_driver();
++	for (uint32_t elapsed = 0; elapsed < timeout_ms; elapsed += 2u) {
++		if (__atomic_load_n(&ap_ev_cmd_done, __ATOMIC_ACQUIRE) != 0) {
++			return __atomic_load_n(&ap_ev_cmd_res, __ATOMIC_ACQUIRE) == 0 ? 0 : EIO;
++		}
++		ms(2);
++	}
++	return ETIMEDOUT;
++}
++
++static int
++ap_op_create_vif(uint32_t role, char *ifname_out, uint32_t ifname_max)
++{
++	uint8_t base[6] = { 0 }, ap_mac[6];
++	(void)role;
++
++	if (ifname_out == NULL || ifname_max < 4u) {
++		return EINVAL;
++	}
++	(void)hakios_dada_wlan_address(base);
++	memcpy(ap_mac, base, 6);
++	ap_mac[0] = (uint8_t)((ap_mac[0] & 0xfeu) | 0x02u);
++	ap_mac[5] ^= 0x01u;
++	if (!redwood_net_ap_attach("ap1", ap_mac, ap_link_transmit)) {
++		return EIO;
++	}
++	strlcpy(ifname_out, "ap1", ifname_max);
++	return 0;
++}
++
++static int
++ap_op_delete_vif(const char *ifname)
++{
++	(void)ifname;
++	if (nw_wifi_ap_stop != NULL) {
++		lck_mtx_lock(&wlan_ap_cmd_lock);
++		__atomic_store_n(&ap_ev_cmd_done, 0, __ATOMIC_RELEASE);
++		if (nw_wifi_ap_stop() == 0) {
++			(void)ap_wait_cmd_done(3000u);
++		}
++		lck_mtx_unlock(&wlan_ap_cmd_lock);
++	}
++	redwood_net_ap_detach();
++	return 0;
++}
++
++static int
++ap_op_start_ap(const struct redwood_ap_config *cfg)
++{
++	struct nw_ap_config *ncfg;
++	int err;
++
++	if (cfg == NULL || nw_wifi_ap_start == NULL) {
++		return ENOTSUP;
++	}
++	if (__atomic_load_n(&wlan_fw_faulted, __ATOMIC_ACQUIRE) != 0u) {
++		return ENETDOWN;
++	}
++	ncfg = kalloc_data(sizeof(*ncfg), Z_WAITOK | Z_ZERO);
++	if (ncfg == NULL) {
++		return ENOMEM;
++	}
++	ncfg->ssid_len = cfg->ssid_length <= 32u ? cfg->ssid_length : 32u;
++	memcpy(ncfg->ssid, cfg->ssid, ncfg->ssid_len);
++	memcpy(ncfg->bssid, cfg->bssid, 6);
++	ncfg->hidden = cfg->hidden;
++	ncfg->freq_mhz = cfg->frequency;
++	ncfg->channel = cfg->channel;
++	ncfg->auth_lower = cfg->auth_lower;
++	ncfg->auth_upper = cfg->auth_upper;
++	ncfg->cipher = cfg->cipher;
++	ncfg->beacon_int = cfg->beacon_interval;
++	ncfg->dtim_period = cfg->dtim_period;
++	ncfg->ie_len = cfg->elements_length <= sizeof(ncfg->ie) ? cfg->elements_length : (uint16_t)sizeof(ncfg->ie);
++	if (ncfg->ie_len != 0u) {
++		memcpy(ncfg->ie, cfg->elements, ncfg->ie_len);
++	}
++
++	lck_mtx_lock(&wlan_ap_cmd_lock);
++	__atomic_store_n(&ap_ev_cmd_done, 0, __ATOMIC_RELEASE);
++	err = nw_wifi_ap_start(ncfg);
++	err = (err == 0) ? ap_wait_cmd_done(5000u) : EIO;
++	lck_mtx_unlock(&wlan_ap_cmd_lock);
++
++	memset_s(ncfg, sizeof(*ncfg), 0, sizeof(*ncfg));
++	kfree_data(ncfg, sizeof(*ncfg));
++	return err;
++}
++
++static int
++ap_op_stop_ap(void)
++{
++	int err;
++
++	if (nw_wifi_ap_stop == NULL) {
++		return ENOTSUP;
++	}
++	lck_mtx_lock(&wlan_ap_cmd_lock);
++	__atomic_store_n(&ap_ev_cmd_done, 0, __ATOMIC_RELEASE);
++	err = nw_wifi_ap_stop();
++	err = (err == 0) ? ap_wait_cmd_done(3000u) : EIO;
++	lck_mtx_unlock(&wlan_ap_cmd_lock);
++	return err;
++}
++
++static int
++ap_op_set_key(uint32_t cipher, uint16_t idx, uint16_t flags, const uint8_t ea[6], const uint8_t *key, uint32_t key_len)
++{
++	int err;
++
++	if (nw_wifi_ap_set_key == NULL) {
++		return ENOTSUP;
++	}
++	lck_mtx_lock(&wlan_ap_cmd_lock);
++	__atomic_store_n(&ap_ev_cmd_done, 0, __ATOMIC_RELEASE);
++	err = nw_wifi_ap_set_key(cipher, idx, flags, ea, key, key_len);
++	err = (err == 0) ? ap_wait_cmd_done(2000u) : EINVAL;
++	lck_mtx_unlock(&wlan_ap_cmd_lock);
++	return err;
++}
++
++static int
++ap_op_get_key_rsc(uint16_t idx, const uint8_t ea[6], uint8_t rsc_out[8])
++{
++	if (nw_wifi_ap_get_key_rsc == NULL) {
++		return ENOTSUP;
++	}
++	return nw_wifi_ap_get_key_rsc(idx, ea, rsc_out) == 0 ? 0 : ENOENT;
++}
++
++static int
++ap_op_get_sta_ie(const uint8_t mac[6], uint8_t *ie_out, uint32_t max_len, uint32_t *len_out)
++{
++	if (nw_wifi_ap_get_sta_ie == NULL) {
++		return ENOTSUP;
++	}
++	return nw_wifi_ap_get_sta_ie(mac, ie_out, max_len, len_out) == 0 ? 0 : ENOENT;
++}
++
++static int
++ap_op_sta_authorize(const uint8_t mac[6], bool authorize)
++{
++	int err;
++
++	if (nw_wifi_ap_sta_authorize == NULL) {
++		return ENOTSUP;
++	}
++	lck_mtx_lock(&wlan_ap_cmd_lock);
++	__atomic_store_n(&ap_ev_cmd_done, 0, __ATOMIC_RELEASE);
++	err = nw_wifi_ap_sta_authorize(mac, authorize ? 1 : 0);
++	err = (err == 0) ? ap_wait_cmd_done(2000u) : EINVAL;
++	lck_mtx_unlock(&wlan_ap_cmd_lock);
++	return err;
++}
++
++static int
++ap_op_sta_kick(const uint8_t mac[6], uint32_t reason, bool is_deauth)
++{
++	int err;
++
++	if (nw_wifi_ap_sta_kick == NULL) {
++		return ENOTSUP;
++	}
++	lck_mtx_lock(&wlan_ap_cmd_lock);
++	__atomic_store_n(&ap_ev_cmd_done, 0, __ATOMIC_RELEASE);
++	err = nw_wifi_ap_sta_kick(mac, reason, is_deauth ? 1 : 0);
++	err = (err == 0) ? ap_wait_cmd_done(2000u) : EINVAL;
++	lck_mtx_unlock(&wlan_ap_cmd_lock);
++	return err;
++}
++
++static void
++ap_op_get_status(struct redwood_ap_status *status)
++{
++	struct nw_ap_status nst;
++
++	if (status == NULL) {
++		return;
++	}
++	bzero(status, sizeof(*status));
++	if (nw_wifi_ap_status_get == NULL) {
++		return;
++	}
++	bzero(&nst, sizeof(nst));
++	nw_wifi_ap_status_get(&nst);
++	status->active = nst.active;
++	status->frequency = nst.freq_mhz;
++	status->channel = nst.channel;
++	memcpy(status->bssid, nst.bssid, 6);
++	status->ssid_length = nst.ssid_len <= 32u ? nst.ssid_len : 32u;
++	memcpy(status->ssid, nst.ssid, status->ssid_length);
++	status->client_count = nst.client_count <= REDWOOD_AP_MAX_CLIENTS ? nst.client_count : REDWOOD_AP_MAX_CLIENTS;
++	for (uint32_t i = 0; i < status->client_count; i++) {
++		memcpy(status->clients[i], nst.clients[i], 6);
++	}
++}
++
++static const struct redwood_ap_ops wlan_ap_ops = {
++	.create_vif = ap_op_create_vif,
++	.delete_vif = ap_op_delete_vif,
++	.start_ap = ap_op_start_ap,
++	.stop_ap = ap_op_stop_ap,
++	.set_key = ap_op_set_key,
++	.get_key_rsc = ap_op_get_key_rsc,
++	.get_sta_ie = ap_op_get_sta_ie,
++	.sta_authorize = ap_op_sta_authorize,
++	.sta_kick = ap_op_sta_kick,
++	.get_status = ap_op_get_status,
++};
++/* ---- End SoftAP (ap1) driver/network bridge ----------------------------------------------------- */
++
+@@ -2247,0 +2597,4 @@
++		if (nw_wifi_ap_set_events != NULL) {
++			nw_wifi_ap_set_events(&wlan_ap_events);
++		}
++		redwood_ap_register(&wlan_ap_ops);
+--- a/bsd/dev/redwood_apple80211.c
++++ b/bsd/dev/redwood_apple80211.c
+@@ -34,0 +35 @@
++#include <sys/redwood_ap.h>
+@@ -68 +69,3 @@
+-		{ 57, "MCS" }, { 66, "MCS_INDEX_SET" }, { 70, "WOW_ENABLED" }, { 79, "STA_STATS" }, { 80, "ROAM_THRESH" },
++		{ 57, "MCS" }, { 66, "MCS_INDEX_SET" }, { 70, "WOW_ENABLED" }, { 73, "STA_IE_LIST" }, { 74, "STA_AUTHORIZE" },
++		{ 75, "STA_DISASSOCIATE" }, { 76, "STA_DEAUTH" }, { 77, "RSN_CONF" }, { 78, "KEY_RSC" },
++		{ 79, "STA_STATS" }, { 80, "ROAM_THRESH" },
+@@ -73 +76,2 @@
+-		{ 353, "NSS" }, { 382, "ABORT_SCAN" }, { 397, "RX_RATE" }, { 423, "COUNTRY_BAND_SUPPORT" },
++		{ 347, "SOFTAP_PARAMS" }, { 353, "NSS" }, { 382, "ABORT_SCAN" },
++		{ 397, "RX_RATE" }, { 403, "SOFTAP_EXT_CAPS" }, { 423, "COUNTRY_BAND_SUPPORT" },
+@@ -318,0 +323,119 @@
++/* 23G90 SoftAP & Virtual Interface structures */
++struct apple80211_virtual_if_create {
++	uint32_t version;               /* +0x00 (1) */
++	uint32_t reserved_04;           /* +0x04 */
++	uint32_t reserved_08;           /* +0x08 */
++	uint32_t role;                  /* +0x0c */
++	char     if_name[16];           /* +0x10..0x1f */
++};
++
++struct apple80211_virtual_if_delete {
++	uint32_t version;               /* +0x00 (1) */
++	char     if_name[16];           /* +0x04..0x13 */
++};
++
++struct apple80211_ap_mode_req {
++	uint32_t version;               /* +0x00 */
++	uint8_t  unknown_04[2];         /* +0x04 */
++	uint8_t  migration;             /* +0x06 */
++	uint8_t  unknown_07;            /* +0x07 */
++	uint32_t auth_lower;            /* +0x08 */
++	uint32_t auth_upper;            /* +0x0c */
++	uint32_t flags_10;              /* +0x10 */
++	uint32_t channel;               /* +0x14 */
++	uint32_t channel_flags;         /* +0x18 */
++	uint32_t ssid_len;              /* +0x1c */
++	uint8_t  ssid[32];              /* +0x20 */
++	uint8_t  unknown_40[8];         /* +0x40 */
++	uint32_t cipher;                /* +0x48 */
++	uint32_t key_len;               /* +0x4c */
++	uint8_t  key[132];              /* +0x50 */
++	uint32_t phy_mode;              /* +0xd4 */
++	uint8_t  unknown_d8[0x204];     /* +0xd8..0x2db */
++	uint32_t ie_len;                /* +0x2dc */
++	uint8_t  ie_list[1024];         /* +0x2e0..0x6df */
++	uint16_t mfpc;                  /* +0x6e0 */
++	uint16_t h2e;                   /* +0x6e2 */
++	uint16_t trans_disabled_flags;  /* +0x6e4 */
++	uint16_t pad_6e6;               /* +0x6e6 */
++};
++
++struct apple80211_sta_ie_list {
++	uint32_t version;               /* +0x00 */
++	uint8_t  mac[6];                /* +0x04 */
++	uint8_t  pad_0a[2];             /* +0x0a */
++	uint32_t ie_len;                /* +0x0c */
++	uint8_t  ie[1024];              /* +0x10 */
++};
++
++struct apple80211_sta_authorize {
++	uint32_t version;               /* +0x00 */
++	uint32_t auth;                  /* +0x04 */
++	uint8_t  mac[6];                /* +0x08 */
++	uint8_t  pad_0e[6];             /* +0x0e */
++};
++
++struct apple80211_sta_kick {
++	uint32_t version;               /* +0x00 */
++	uint32_t reason;                /* +0x04 */
++	uint8_t  mac[6];                /* +0x08 */
++	uint8_t  pad_0e[2];             /* +0x0e */
++};
++
++_Static_assert(sizeof(struct apple80211_virtual_if_create) == 0x20 &&
++    offsetof(struct apple80211_virtual_if_create, role) == 0x0c &&
++    offsetof(struct apple80211_virtual_if_create, if_name) == 0x10,
++    "VIRTUAL_IF_CREATE (94) layout");
++_Static_assert(sizeof(struct apple80211_virtual_if_delete) == 0x14 &&
++    offsetof(struct apple80211_virtual_if_delete, if_name) == 0x04,
++    "VIRTUAL_IF_DELETE (95) layout");
++_Static_assert(sizeof(struct apple80211_ap_mode_req) == 0x6e8 &&
++    offsetof(struct apple80211_ap_mode_req, auth_lower) == 0x08 &&
++    offsetof(struct apple80211_ap_mode_req, auth_upper) == 0x0c &&
++    offsetof(struct apple80211_ap_mode_req, channel) == 0x14 &&
++    offsetof(struct apple80211_ap_mode_req, ssid_len) == 0x1c &&
++    offsetof(struct apple80211_ap_mode_req, ssid) == 0x20 &&
++    offsetof(struct apple80211_ap_mode_req, cipher) == 0x48 &&
++    offsetof(struct apple80211_ap_mode_req, phy_mode) == 0xd4 &&
++    offsetof(struct apple80211_ap_mode_req, ie_len) == 0x2dc &&
++    offsetof(struct apple80211_ap_mode_req, ie_list) == 0x2e0 &&
++    offsetof(struct apple80211_ap_mode_req, mfpc) == 0x6e0 &&
++    offsetof(struct apple80211_ap_mode_req, h2e) == 0x6e2,
++    "AP_MODE (26) 0x6e8 layout");
++_Static_assert(sizeof(struct apple80211_sta_ie_list) == 0x410 &&
++    offsetof(struct apple80211_sta_ie_list, mac) == 0x04 &&
++    offsetof(struct apple80211_sta_ie_list, ie_len) == 0x0c &&
++    offsetof(struct apple80211_sta_ie_list, ie) == 0x10,
++    "STA_IE_LIST (73) layout");
++_Static_assert(sizeof(struct apple80211_sta_authorize) == 0x14 &&
++    offsetof(struct apple80211_sta_authorize, auth) == 0x04 &&
++    offsetof(struct apple80211_sta_authorize, mac) == 0x08,
++    "STA_AUTHORIZE (74) layout");
++_Static_assert(sizeof(struct apple80211_sta_kick) == 0x10 &&
++    offsetof(struct apple80211_sta_kick, reason) == 0x04 &&
++    offsetof(struct apple80211_sta_kick, mac) == 0x08,
++    "STA_DISASSOCIATE/DEAUTH (75/76) layout");
++
++enum {
++	EVENT_MODE_CHANGED = 8,
++	EVENT_STA_ARRIVE = 12,
++	EVENT_STA_LEAVE = 13,
++	EVENT_RSN_HANDSHAKE_DONE = 20,
++	EVENT_SOFTAP_CH_CHANGED = 172,
++};
++
++static const struct redwood_ap_ops *ap_ops;
++static char ap_interface_name[16] = "ap1";
++static uint32_t ap_vif_role = 0;
++static bool ap_vif_created = false;
++static uint8_t ap_rsn_conf[164];
++static uint8_t ap_softap_params[28];
++static uint8_t ap_softap_ext_caps[18];
++
++static bool
++is_ap_if(const struct apple80211req *request)
++{
++	return request != NULL && strncmp(request->req_if_name, "ap", 2) == 0 &&
++	    request->req_if_name[2] != '\0';
++}
++
+@@ -650,0 +774,142 @@
++ap_get(struct apple80211req *request)
++{
++	struct redwood_ap_status *st;
++	int error = 0;
++
++	switch (request->req_type) {
++	case 15:                                /* OP_MODE: 8 = APPLE80211_M_HOSTAP */
++		return answer_value(request, 8);
++	case 96:                                /* VIRTUAL_IF_ROLE */
++		return answer_value(request, ap_vif_created ? (ap_vif_role != 0u ? ap_vif_role : 1u) : 1u);
++	case 97: {                              /* VIRTUAL_IF_PARENT */
++		static const char parent[16] = "en0";
++		return give(request, parent, sizeof(parent));
++	}
++	case 347: {                             /* SOFTAP_PARAMS (28 B) */
++		uint8_t buf[28];
++		lck_mtx_lock(&apple80211_lock);
++		memcpy(buf, ap_softap_params, sizeof(buf));
++		lck_mtx_unlock(&apple80211_lock);
++		return give(request, buf, sizeof(buf));
++	}
++	case 73: {                              /* STA_IE_LIST (1040 B) */
++		struct apple80211_sta_ie_list *ie_req;
++		uint32_t actual = 0;
++		if (request->req_data == USER_ADDR_NULL || request->req_len < 16u) {
++			return EINVAL;
++		}
++		if (ap_ops == NULL || ap_ops->get_sta_ie == NULL) {
++			return ENXIO;
++		}
++		ie_req = kalloc_data(sizeof(*ie_req), Z_WAITOK | Z_ZERO);
++		if (ie_req == NULL) {
++			return ENOMEM;
++		}
++		if ((error = copyin(request->req_data, ie_req,
++		    request->req_len < 16u ? request->req_len : 16u)) != 0) {
++			kfree_data(ie_req, sizeof(*ie_req));
++			return error;
++		}
++		error = ap_ops->get_sta_ie(ie_req->mac, ie_req->ie, sizeof(ie_req->ie), &actual);
++		if (error == 0) {
++			ie_req->version = 1;
++			ie_req->ie_len = actual;
++			error = give(request, ie_req, sizeof(*ie_req));
++		}
++		kfree_data(ie_req, sizeof(*ie_req));
++		return error;
++	}
++	case 78: {                              /* KEY_RSC (148 B) */
++		struct apple80211_key k;
++		if (request->req_data == USER_ADDR_NULL || request->req_len < sizeof(k)) {
++			return EINVAL;
++		}
++		if (ap_ops == NULL || ap_ops->get_key_rsc == NULL) {
++			return ENXIO;
++		}
++		bzero(&k, sizeof(k));
++		if ((error = copyin(request->req_data, &k, sizeof(k))) != 0) {
++			return error;
++		}
++		error = ap_ops->get_key_rsc(k.key_index, k.key_ea, k.key_rsc);
++		if (error == 0) {
++			k.key_rsc_len = 8;
++			error = give(request, &k, sizeof(k));
++		}
++		memset_s(&k, sizeof(k), 0, sizeof(k));
++		return error;
++	}
++	default:
++		break;
++	}
++
++	if (ap_ops == NULL || ap_ops->get_status == NULL) {
++		return ENXIO;
++	}
++	st = kalloc_data(sizeof(*st), Z_WAITOK | Z_ZERO);
++	if (st == NULL) {
++		return ENOMEM;
++	}
++	ap_ops->get_status(st);
++
++	switch (request->req_type) {
++	case 13:                                /* STATE */
++		error = answer_value(request, st->active ? 4u : 0u);
++		break;
++	case 14:                                /* PHY_MODE */
++		{
++			uint32_t active = st->active ? (st->frequency >= 4900u ? 0x80u : 0x10u) : 0u;
++			const uint32_t phy[3] = { 1u, 0x1fcu, active };
++			request->req_val = (int32_t)active;
++			error = give(request, phy, sizeof(phy));
++		}
++		break;
++	case 1:                                 /* SSID */
++		if (st->active == 0u) {
++			error = ENXIO;
++		} else if ((error = give(request, st->ssid, st->ssid_length)) == 0) {
++			request->req_len = st->ssid_length;
++		}
++		break;
++	case 9:                                 /* BSSID */
++		error = st->active == 0u ? ENXIO : give(request, st->bssid, 6);
++		break;
++	case 4: {                               /* CHANNEL */
++		struct {
++			uint32_t version;
++			struct apple80211_channel channel;
++		} answer = { .version = 1 };
++		if (st->active == 0u) {
++			error = ENXIO;
++		} else {
++			channel_fill(&answer.channel, st->frequency, 0);
++			error = give(request, &answer, sizeof(answer));
++		}
++		break;
++	}
++	case 25:                                /* HOST_AP_MODE GET */
++	case 26:                                /* AP_MODE GET */
++		error = answer_value(request, st->active ? 1u : 0u);
++		break;
++	case 42: {                              /* STATION_LIST */
++		struct {
++			uint32_t version;
++			uint32_t count;
++			uint8_t addr[REDWOOD_AP_MAX_CLIENTS][6];
++		} sl = { .version = 1 };
++		sl.count = st->client_count <= REDWOOD_AP_MAX_CLIENTS ? st->client_count : REDWOOD_AP_MAX_CLIENTS;
++		for (uint32_t i = 0; i < sl.count; i++) {
++			memcpy(sl.addr[i], st->clients[i], 6);
++		}
++		error = give(request, &sl, sizeof(sl));
++		break;
++	}
++	default:
++		error = EOPNOTSUPP;
++		break;
++	}
++	kfree_data(st, sizeof(*st));
++	return error;
++}
++
++static int
+@@ -655,0 +921,24 @@
++	if (is_ap_if(request)) {
++		switch (request->req_type) {
++		case 7:
++		case 12:
++		case 16:
++		case 17:
++		case 19:
++		case 27:
++		case 28:
++		case 43:
++		case 44:
++		case 51:
++		case 106:
++		case 115:
++		case 207:
++		case 254:
++		case 353:
++		case 423:
++			break;
++		default:
++			return ap_get(request);
++		}
++	}
++
+@@ -656,0 +946,10 @@
++	case 25:                                /* HOST_AP_MODE GET on en0 */
++	case 26:                                /* AP_MODE GET on en0 */
++		return ap_get(request);
++	case 347: {                             /* SOFTAP_PARAMS (28 B) */
++		uint8_t buf[28];
++		lck_mtx_lock(&apple80211_lock);
++		memcpy(buf, ap_softap_params, sizeof(buf));
++		lck_mtx_unlock(&apple80211_lock);
++		return give(request, buf, sizeof(buf));
++	}
+@@ -672 +971 @@
+-		static const uint8_t has[] = { 2, 3, 6, 9, 10, 14, 17, 19, 22, 46 };
++		static const uint8_t has[] = { 2, 3, 6, 7, 9, 10, 14, 17, 19, 22, 46 };
+@@ -1305,0 +1605,299 @@
++set_virtual_if_create(const struct apple80211req *request, char *said, size_t said_size)
++{
++	struct apple80211_virtual_if_create req;
++	int error;
++
++	if (request->req_data == USER_ADDR_NULL || request->req_len < sizeof(req)) {
++		return EINVAL;
++	}
++	if (ap_ops == NULL || ap_ops->create_vif == NULL) {
++		return ENOTSUP;
++	}
++	bzero(&req, sizeof(req));
++	if ((error = copyin(request->req_data, &req, sizeof(req))) != 0) {
++		return error;
++	}
++	if (req.role >= 6u) {
++		return ENOTSUP;
++	}
++	bzero(req.if_name, sizeof(req.if_name));
++	error = ap_ops->create_vif(req.role, req.if_name, sizeof(req.if_name));
++	if (error != 0) {
++		return error;
++	}
++	lck_mtx_lock(&apple80211_lock);
++	strlcpy(ap_interface_name, req.if_name, sizeof(ap_interface_name));
++	ap_vif_role = req.role;
++	ap_vif_created = true;
++	lck_mtx_unlock(&apple80211_lock);
++	snprintf(said, said_size, " (create %s role=%u)", req.if_name, req.role);
++	return copyout(&req, request->req_data, sizeof(req));
++}
++
++static int
++set_virtual_if_delete(const struct apple80211req *request, char *said, size_t said_size)
++{
++	struct apple80211_virtual_if_delete req;
++	int error;
++
++	if (request->req_data == USER_ADDR_NULL || request->req_len < sizeof(req)) {
++		return EINVAL;
++	}
++	if (ap_ops == NULL || ap_ops->delete_vif == NULL) {
++		return ENOTSUP;
++	}
++	bzero(&req, sizeof(req));
++	if ((error = copyin(request->req_data, &req, sizeof(req))) != 0) {
++		return error;
++	}
++	snprintf(said, said_size, " (delete %.*s)", 15, req.if_name);
++	error = ap_ops->delete_vif(req.if_name);
++	lck_mtx_lock(&apple80211_lock);
++	ap_vif_role = 0;
++	ap_vif_created = false;
++	lck_mtx_unlock(&apple80211_lock);
++	return error;
++}
++
++static int
++ap_ensure_vif_created(void)
++{
++	const struct redwood_ap_ops *ops;
++	char ifname[16];
++	int error;
++
++	lck_mtx_lock(&apple80211_lock);
++	if (ap_vif_created) {
++		lck_mtx_unlock(&apple80211_lock);
++		return 0;
++	}
++	ops = ap_ops;
++	lck_mtx_unlock(&apple80211_lock);
++	if (ops == NULL || ops->create_vif == NULL) {
++		return ENOTSUP;
++	}
++	bzero(ifname, sizeof(ifname));
++	error = ops->create_vif(2u, ifname, sizeof(ifname));
++	if (error != 0) {
++		return error;
++	}
++	lck_mtx_lock(&apple80211_lock);
++	strlcpy(ap_interface_name, ifname, sizeof(ap_interface_name));
++	ap_vif_role = 2u;
++	ap_vif_created = true;
++	lck_mtx_unlock(&apple80211_lock);
++	return 0;
++}
++
++static int
++ap_set_ap_mode(const struct apple80211req *request, char *said, size_t said_size)
++{
++	struct apple80211_ap_mode_req *ap;
++	struct redwood_ap_config *cfg;
++	int error;
++
++	if (ap_ops == NULL || ap_ops->start_ap == NULL || ap_ops->stop_ap == NULL) {
++		return ENXIO;
++	}
++	if (request->req_data == USER_ADDR_NULL || request->req_len == 0u) {
++		if (request->req_val == 2) {
++			snprintf(said, said_size, " (ap stop val=2)");
++			return ap_ops->stop_ap();
++		}
++		if (request->req_type == 25 && request->req_val == 1) {
++			snprintf(said, said_size, " (hostap enable val=1)");
++			return 0;
++		}
++		return EINVAL;
++	}
++	if (request->req_len == 4u) {
++		uint32_t mode = 0;
++		if ((error = copyin(request->req_data, &mode, sizeof(mode))) != 0) {
++			return error;
++		}
++		snprintf(said, said_size, " (ap mode=%u)", mode);
++		return mode == 0u ? ap_ops->stop_ap() : 0;
++	}
++	if (request->req_len < sizeof(*ap)) {
++		return EINVAL;
++	}
++	ap = kalloc_data(sizeof(*ap), Z_WAITOK | Z_ZERO);
++	cfg = kalloc_data(sizeof(*cfg), Z_WAITOK | Z_ZERO);
++	if (ap == NULL || cfg == NULL) {
++		if (ap != NULL) {
++			kfree_data(ap, sizeof(*ap));
++		}
++		if (cfg != NULL) {
++			kfree_data(cfg, sizeof(*cfg));
++		}
++		return ENOMEM;
++	}
++	if ((error = copyin(request->req_data, ap, sizeof(*ap))) != 0) {
++		goto out;
++	}
++	if (ap->ssid_len == 0u || ap->ssid_len > 32u) {
++		snprintf(said, said_size, " (ap stop empty ssid)");
++		error = ap_ops->stop_ap();
++		goto out;
++	}
++	cfg->ssid_length = (uint8_t)ap->ssid_len;
++	memcpy(cfg->ssid, ap->ssid, cfg->ssid_length);
++	cfg->channel = ap->channel;
++	if (cfg->channel != 0u) {
++		cfg->frequency = cfg->channel == 14u ? 2484u :
++		    (cfg->channel < 15u ? 2407u + 5u * cfg->channel : 5000u + 5u * cfg->channel);
++	} else if ((ap->channel_flags & CHANNEL_5GHZ) != 0u) {
++		cfg->channel = 149u;
++		cfg->frequency = 5745u;
++	} else {
++		cfg->channel = 6u;
++		cfg->frequency = 2437u;
++	}
++	cfg->auth_lower = ap->auth_lower;
++	cfg->auth_upper = ap->auth_upper;
++	cfg->cipher = ap->cipher;
++	cfg->beacon_interval = 100u;
++	cfg->dtim_period = 1u;
++	if (ap->ie_len > 0u) {
++		uint32_t ilen = ap->ie_len < sizeof(cfg->elements) ? ap->ie_len : (uint32_t)sizeof(cfg->elements);
++		cfg->elements_length = (uint16_t)ilen;
++		memcpy(cfg->elements, ap->ie_list, ilen);
++	}
++	error = ap_ensure_vif_created();
++	if (error != 0) {
++		goto out;
++	}
++	snprintf(said, said_size, " (ap start ssid_len=%u ch=%u upper=%#x)",
++	    cfg->ssid_length, cfg->channel, cfg->auth_upper);
++	error = ap_ops->start_ap(cfg);
++out:
++	memset_s(ap, sizeof(*ap), 0, sizeof(*ap));
++	memset_s(cfg, sizeof(*cfg), 0, sizeof(*cfg));
++	kfree_data(ap, sizeof(*ap));
++	kfree_data(cfg, sizeof(*cfg));
++	return error;
++}
++
++static int
++ap_set(const struct apple80211req *request, char *said, size_t said_size)
++{
++	int error = 0;
++
++	switch (request->req_type) {
++	case 94:
++		return set_virtual_if_create(request, said, said_size);
++	case 95:
++		return set_virtual_if_delete(request, said, said_size);
++	case 25:                                /* HOST_AP_MODE */
++	case 26:                                /* AP_MODE */
++		return ap_set_ap_mode(request, said, said_size);
++	case 3: {                               /* CIPHER_KEY (148 B) */
++		struct apple80211_key k;
++		if (ap_ops == NULL || ap_ops->set_key == NULL) {
++			return ENXIO;
++		}
++		if (request->req_data == USER_ADDR_NULL ||
++		    (size_t)request->req_len < offsetof(struct apple80211_key, key_ea) + sizeof(k.key_ea)) {
++			return EINVAL;
++		}
++		bzero(&k, sizeof(k));
++		if ((error = copyin(request->req_data, &k,
++		    request->req_len < sizeof(k) ? request->req_len : sizeof(k))) != 0) {
++			memset_s(&k, sizeof(k), 0, sizeof(k));
++			return error;
++		}
++		if (k.key_len > sizeof(k.key)) {
++			memset_s(&k, sizeof(k), 0, sizeof(k));
++			return EINVAL;
++		}
++		snprintf(said, said_size, " (ap key cipher=%u idx=%u len=%u)",
++		    k.key_cipher_type, k.key_index, k.key_len);
++		error = ap_ops->set_key(k.key_cipher_type, k.key_index, k.key_flags,
++		    k.key_ea, k.key, k.key_len);
++		memset_s(&k, sizeof(k), 0, sizeof(k));
++		return error;
++	}
++	case 74: {                              /* STA_AUTHORIZE (20 B) */
++		struct apple80211_sta_authorize s;
++		if (ap_ops == NULL || ap_ops->sta_authorize == NULL) {
++			return ENXIO;
++		}
++		if (request->req_data == USER_ADDR_NULL || request->req_len < sizeof(s)) {
++			return EINVAL;
++		}
++		if ((error = copyin(request->req_data, &s, sizeof(s))) != 0) {
++			return error;
++		}
++		snprintf(said, said_size, " (sta auth=%u)", s.auth);
++		return ap_ops->sta_authorize(s.mac, s.auth != 0u);
++	}
++	case 75:                                /* STA_DISASSOCIATE (16 B) */
++	case 76: {                              /* STA_DEAUTH (16 B) */
++		struct apple80211_sta_kick k;
++		if (ap_ops == NULL || ap_ops->sta_kick == NULL) {
++			return ENXIO;
++		}
++		if (request->req_data == USER_ADDR_NULL || request->req_len < sizeof(k)) {
++			return EINVAL;
++		}
++		if ((error = copyin(request->req_data, &k, sizeof(k))) != 0) {
++			return error;
++		}
++		snprintf(said, said_size, " (sta %s reason=%u)",
++		    request->req_type == 76 ? "deauth" : "disassoc", k.reason);
++		return ap_ops->sta_kick(k.mac, k.reason, request->req_type == 76);
++	}
++	case 77: {                              /* RSN_CONF (164 B) */
++		uint8_t tmp[164] = { 0 };
++		if (request->req_data != USER_ADDR_NULL && request->req_len > 0u) {
++			if ((error = copyin(request->req_data, tmp,
++			    request->req_len < sizeof(tmp) ? request->req_len : sizeof(tmp))) != 0) {
++				return error;
++			}
++			lck_mtx_lock(&apple80211_lock);
++			memcpy(ap_rsn_conf, tmp, sizeof(ap_rsn_conf));
++			lck_mtx_unlock(&apple80211_lock);
++		}
++		return 0;
++	}
++	case 347: {                             /* SOFTAP_PARAMS (28 B) */
++		uint8_t tmp[28] = { 0 };
++		if (request->req_data != USER_ADDR_NULL && request->req_len > 0u) {
++			if ((error = copyin(request->req_data, tmp,
++			    request->req_len < sizeof(tmp) ? request->req_len : sizeof(tmp))) != 0) {
++				return error;
++			}
++			lck_mtx_lock(&apple80211_lock);
++			memcpy(ap_softap_params, tmp, sizeof(ap_softap_params));
++			lck_mtx_unlock(&apple80211_lock);
++		}
++		return 0;
++	}
++	case 403: {                             /* SOFTAP_EXTENDED_CAPABILITIES_IE (18 B) */
++		uint8_t tmp[18] = { 0 };
++		if (request->req_data != USER_ADDR_NULL && request->req_len > 0u) {
++			if ((error = copyin(request->req_data, tmp,
++			    request->req_len < sizeof(tmp) ? request->req_len : sizeof(tmp))) != 0) {
++				return error;
++			}
++			lck_mtx_lock(&apple80211_lock);
++			memcpy(ap_softap_ext_caps, tmp, sizeof(ap_softap_ext_caps));
++			lck_mtx_unlock(&apple80211_lock);
++		}
++		return 0;
++	}
++	case 1:                                 /* SSID */
++	case 2:                                 /* AUTH_TYPE */
++	case 5:                                 /* POWERSAVE */
++	case 19:                                /* POWER */
++	case 28:                                /* LOCALE */
++	case 51:                                /* COUNTRY_CODE */
++	case 87:                                /* BTCOEX_MODE */
++	case 564:                               /* EVENT_FILTER */
++		return 0;
++	default:
++		return EOPNOTSUPP;
++	}
++}
++
++static int
+@@ -1307,0 +1906,3 @@
++	if (is_ap_if(request)) {
++		return ap_set(request, said, said_size);
++	}
+@@ -1308,0 +1910,10 @@
++	case 94:
++		return set_virtual_if_create(request, said, said_size);
++	case 95:
++		return set_virtual_if_delete(request, said, said_size);
++	case 25:
++	case 26:
++		return ap_set_ap_mode(request, said, said_size);
++	case 347:
++	case 403:
++		return ap_set(request, said, said_size);
+@@ -1452 +2062,0 @@
+-	case 25:                                /* HOST_AP_MODE */
+@@ -1500 +2110 @@
+-post(uint32_t code, const void *data, uint32_t length)
++post_if(const char *ifname, uint32_t code, const void *data, uint32_t length)
+@@ -1506 +2116 @@
+-	if (!event_allowed(code)) {
++	if (strcmp(ifname, interface_name) == 0 && !event_allowed(code)) {
+@@ -1509 +2119,2 @@
+-	memcpy(name, interface_name, sizeof(name));
++	bzero(name, sizeof(name));
++	strlcpy(name, ifname, sizeof(name));
+@@ -1518,2 +2129,60 @@
+-		if (kev_err != 0 || code == EVENT_ASSOC_DONE) {
+-			printf("apple80211: post event %u (%u bytes) -> %d\n", code, length, kev_err);
++		if (kev_err != 0 || code == EVENT_ASSOC_DONE || strcmp(ifname, interface_name) != 0) {
++			printf("apple80211: post(%s) event %u (%u bytes) -> %d\n", name, code, length, kev_err);
++		}
++	}
++}
++
++static void
++post(uint32_t code, const void *data, uint32_t length)
++{
++	post_if(interface_name, code, data, length);
++}
++
++void
++redwood_ap_register(const struct redwood_ap_ops *ops)
++{
++	lck_mtx_lock(&apple80211_lock);
++	ap_ops = ops;
++	lck_mtx_unlock(&apple80211_lock);
++}
++
++void
++redwood_apple80211_ap_event(enum redwood_ap_event event, const void *data, uint32_t len)
++{
++	char ifname[16];
++
++	lck_mtx_lock(&apple80211_lock);
++	memcpy(ifname, ap_interface_name, sizeof(ifname));
++	lck_mtx_unlock(&apple80211_lock);
++
++	switch (event) {
++	case REDWOOD_AP_EV_LINK: {
++		struct redwood_ap_status *st = kalloc_data(sizeof(*st), Z_WAITOK | Z_ZERO);
++		struct apple80211_ssid_changed ssid = { .version = 1 };
++		struct apple80211_link_changed link = { .down = 1, .noise = (uint16_t)-95 };
++		uint32_t mode = 1;
++		if (st != NULL && ap_ops != NULL && ap_ops->get_status != NULL) {
++			ap_ops->get_status(st);
++			if (st->active) {
++				link.down = 0;
++				ssid.ssid_length = st->ssid_length <= sizeof(ssid.ssid) ? st->ssid_length : sizeof(ssid.ssid);
++				memcpy(ssid.ssid, st->ssid, ssid.ssid_length);
++				mode = 8;
++			}
++		}
++		if (st != NULL) {
++			kfree_data(st, sizeof(*st));
++		}
++		post_if(ifname, EVENT_MODE_CHANGED, &mode, sizeof(mode));
++		post_if(ifname, EVENT_SSID_CHANGED, &ssid, sizeof(ssid));
++		post_if(ifname, EVENT_LINK_CHANGED, &link, sizeof(link));
++		break;
++	}
++	case REDWOOD_AP_EV_STA_ARRIVE:
++		if (data != NULL && len >= 6u) {
++			post_if(ifname, EVENT_STA_ARRIVE, data, 6u);
++		}
++		break;
++	case REDWOOD_AP_EV_STA_LEAVE:
++		if (data != NULL && len >= 6u) {
++			post_if(ifname, EVENT_STA_LEAVE, data, 6u);
+@@ -1520,0 +2190,9 @@
++		break;
++	case REDWOOD_AP_EV_CH_CHANGED:
++		if (data != NULL && len >= 8u) {
++			const uint32_t *words = (const uint32_t *)data;
++			struct apple80211_channel ch;
++			channel_fill(&ch, words[0], 0u);
++			post_if(ifname, EVENT_SOFTAP_CH_CHANGED, &ch, sizeof(ch));
++		}
++		break;
+--- a/bsd/dev/redwood_net.c
++++ b/bsd/dev/redwood_net.c
+@@ -36,0 +37,2 @@
++extern void RedwoodWLANAttachVirtual(const char *interface, const uint8_t *address, const char *role);
++extern void RedwoodWLANDetachVirtual(const char *interface);
+@@ -77,0 +80 @@
++static LCK_MTX_DECLARE(net_ap_lock, &net_lck_grp);
+@@ -81,0 +85,4 @@
++static ifnet_t net_ap_ifp;
++static bool (*net_ap_transmit)(mbuf_t packet, size_t length);
++static bool net_ap_link_up;
++static bool net_ap_if_up;
+@@ -196 +203 @@
+-/* Build an Ethernet RX mbuf ready for ifnet_input(). */
++/* Build an Ethernet RX mbuf ready for ifnet_input() on target interface ifp. */
+@@ -198 +205 @@
+-net_build_rx_mbuf(const uint8_t *frame, size_t length)
++net_build_rx_mbuf_for(ifnet_t ifp, const uint8_t *frame, size_t length)
+@@ -205 +212 @@
+-	if (net_ifp == NULL || length < ETHER_HDR_LEN || length > REDWOOD_NET_FRAME_MAX ||
++	if (ifp == NULL || length < ETHER_HDR_LEN || length > REDWOOD_NET_FRAME_MAX ||
+@@ -217 +224 @@
+-		mbuf_pkthdr_setrcvif(packet, net_ifp);
++		mbuf_pkthdr_setrcvif(packet, ifp);
+@@ -226 +233 @@
+-		bpf_tap_in(net_ifp, DLT_EN10MB, packet, header, ETHER_HDR_LEN);
++		bpf_tap_in(ifp, DLT_EN10MB, packet, header, ETHER_HDR_LEN);
+@@ -239 +246 @@
+-	mbuf_pkthdr_setrcvif(packet, net_ifp);
++	mbuf_pkthdr_setrcvif(packet, ifp);
+@@ -244 +251 @@
+-	bpf_tap_in(net_ifp, DLT_EN10MB, packet, header, ETHER_HDR_LEN);
++	bpf_tap_in(ifp, DLT_EN10MB, packet, header, ETHER_HDR_LEN);
+@@ -249,0 +257,6 @@
++static mbuf_t
++net_build_rx_mbuf(const uint8_t *frame, size_t length)
++{
++	return net_build_rx_mbuf_for(net_ifp, frame, length);
++}
++
+@@ -570,0 +584,222 @@
++}
++
++/* ---- SoftAP secondary interface (ap1) ------------------------------------------------------------- */
++
++static errno_t
++net_ap_output(ifnet_t ifp, mbuf_t packet)
++{
++	size_t length = mbuf_pkthdr_len(packet);
++	bool (*tx_fn)(mbuf_t, size_t) = __atomic_load_n(&net_ap_transmit, __ATOMIC_ACQUIRE);
++	bool is_eapol = false;
++	bool sent = false;
++
++	if (length >= ETHER_HDR_LEN) {
++		uint8_t et[2];
++		if (mbuf_copydata(packet, 12, 2, et) == 0) {
++			is_eapol = (et[0] == 0x88u && et[1] == 0x8eu);
++		}
++	}
++	if (length <= REDWOOD_NET_FRAME_MAX && tx_fn != NULL &&
++	    (is_eapol || __atomic_load_n(&net_ap_link_up, __ATOMIC_ACQUIRE))) {
++		bpf_tap_out(ifp, DLT_EN10MB, packet, NULL, 0);
++		trace_packet(packet, length);
++		sent = tx_fn(packet, length);
++	}
++	if (sent) {
++		__atomic_fetch_add(&net_count.sent, 1ULL, __ATOMIC_RELAXED);
++		__atomic_fetch_add(&net_count.sent_bytes, (uint64_t)length, __ATOMIC_RELAXED);
++		ifnet_stat_increment_out(ifp, 1, (uint32_t)length, 0);
++	} else {
++		__atomic_fetch_add(&net_count.dropped_out, 1ULL, __ATOMIC_RELAXED);
++		ifnet_stat_increment_out(ifp, 0, 0, 1);
++	}
++	mbuf_freem(packet);
++	return 0;
++}
++
++static errno_t
++net_ap_ioctl(ifnet_t ifp, u_long command, void *data)
++{
++	const int media[] = { IFM_IEEE80211 | IFM_AUTO };
++	struct ifreq *request = data;
++	struct ifmediareq *media_request = data;
++	user_addr_t list;
++	errno_t error = 0;
++
++	switch (command) {
++	case SIOCSIFADDR:
++		ifnet_set_flags(ifp, IFF_UP | IFF_RUNNING, IFF_UP | IFF_RUNNING);
++		net_ap_if_up = true;
++		break;
++	case SIOCSIFFLAGS: {
++		bool is_up = (ifnet_flags(ifp) & IFF_UP) != 0;
++		ifnet_set_flags(ifp, is_up ? IFF_RUNNING : 0, IFF_RUNNING);
++		if (net_ap_if_up != is_up) {
++			printf("net: ap1 IFF_UP %d -> %d\n", net_ap_if_up ? 1 : 0, is_up ? 1 : 0);
++			net_ap_if_up = is_up;
++		}
++		break;
++	}
++	case SIOCGIFMEDIA32:
++	case SIOCGIFMEDIA64:
++		list = command == SIOCGIFMEDIA64 ? ((struct ifmediareq64 *)media_request)->ifmu_ulist :
++		    CAST_USER_ADDR_T(((struct ifmediareq32 *)media_request)->ifmu_ulist);
++		media_request->ifm_active = media_request->ifm_current = media[0];
++		media_request->ifm_mask = 0;
++		media_request->ifm_status = IFM_AVALID | (__atomic_load_n(&net_ap_link_up, __ATOMIC_ACQUIRE) ? IFM_ACTIVE : 0);
++		if (list != USER_ADDR_NULL && media_request->ifm_count > 0) {
++			error = copyout(media, list, sizeof(media));
++		}
++		media_request->ifm_count = 1;
++		break;
++	case SIOCGIFDEVMTU:
++		request->ifr_devmtu.ifdm_current = ifnet_mtu(ifp);
++		request->ifr_devmtu.ifdm_max = ETHERMTU;
++		request->ifr_devmtu.ifdm_min = IF_MINMTU;
++		break;
++	case SIOCSIFMTU:
++		error = request->ifr_mtu > ETHERMTU || request->ifr_mtu < IF_MINMTU ? EINVAL : ifnet_set_mtu(ifp, request->ifr_mtu);
++		break;
++	case SIOCADDMULTI:
++	case SIOCDELMULTI:
++		break;
++	default:
++		error = redwood_apple80211_ioctl(command, data);
++		break;
++	}
++	return error;
++}
++
++static void
++net_ap_detach_cb(ifnet_t ifp)
++{
++	if (ifp != NULL) {
++		ifnet_release(ifp);
++	}
++}
++
++bool
++redwood_net_ap_present(void)
++{
++	return __atomic_load_n(&net_ap_ifp, __ATOMIC_ACQUIRE) != NULL;
++}
++
++bool
++redwood_net_ap_attach(const char *ifname, const uint8_t address[6], bool (*transmit)(mbuf_t packet, size_t length))
++{
++	struct ifnet_init_eparams init = {
++		.ver = IFNET_INIT_CURRENT_VERSION,
++		.len = sizeof(init),
++		.flags = IFNET_INIT_LEGACY | IFNET_INIT_NX_NOAUTO,
++		.uniqueid = "redwood-ap1",
++		.uniqueid_len = 11,
++		.name = "ap",
++		.unit = 1,
++		.family = IFNET_FAMILY_ETHERNET,
++		.subfamily = IFNET_SUBFAMILY_WIFI,
++		.type = IFT_ETHER,
++		.output = net_ap_output,
++		.demux = ether_demux,
++		.add_proto = ether_add_proto,
++		.del_proto = ether_del_proto,
++		.check_multi = ether_check_multi,
++		.framer_extended = ether_frameout_extended,
++		.ioctl = net_ap_ioctl,
++		.detach = net_ap_detach_cb,
++		.broadcast_addr = etherbroadcastaddr,
++		.broadcast_len = ETHER_ADDR_LEN,
++	};
++	ifnet_t ifp = NULL;
++	errno_t error;
++	(void)ifname;
++
++	lck_mtx_lock(&net_ap_lock);
++	if (net_ap_ifp != NULL) {
++		__atomic_store_n(&net_ap_transmit, transmit, __ATOMIC_RELEASE);
++		lck_mtx_unlock(&net_ap_lock);
++		return true;
++	}
++	net_ap_link_up = false;
++	net_ap_if_up = false;
++	__atomic_store_n(&net_ap_transmit, transmit, __ATOMIC_RELEASE);
++	error = ifnet_allocate_extended(&init, &ifp);
++	if (error != 0) {
++		printf("net: ap1 allocate failed: %d\n", error);
++		__atomic_store_n(&net_ap_transmit, NULL, __ATOMIC_RELEASE);
++		lck_mtx_unlock(&net_ap_lock);
++		return false;
++	}
++	ifnet_set_capabilities_enabled(ifp, 0, -1);
++	ifnet_set_addrlen(ifp, ETHER_ADDR_LEN);
++	ifnet_set_baudrate(ifp, 866ULL * 1000 * 1000);
++	ifnet_set_mtu(ifp, ETHERMTU);
++	ifnet_set_flags(ifp, IFF_BROADCAST | IFF_MULTICAST | IFF_SIMPLEX, 0xffff);
++	ifnet_set_hdrlen(ifp, ETHER_HDR_LEN);
++	ifnet_set_offload(ifp, 0);
++	error = ifnet_attach(ifp, NULL);
++	if (error != 0) {
++		printf("net: ap1 attach failed: %d\n", error);
++		ifnet_release(ifp);
++		__atomic_store_n(&net_ap_transmit, NULL, __ATOMIC_RELEASE);
++		lck_mtx_unlock(&net_ap_lock);
++		return false;
++	}
++	if (address != NULL) {
++		ifnet_set_lladdr(ifp, address, ETHER_ADDR_LEN);
++	}
++	bpfattach(ifp, DLT_EN10MB, ETHER_HDR_LEN);
++	__atomic_store_n(&net_ap_ifp, ifp, __ATOMIC_RELEASE);
++	lck_mtx_unlock(&net_ap_lock);
++	RedwoodWLANAttachVirtual("ap1", address, "SoftAP");
++	printf("net: ap1 virtual SoftAP interface attached\n");
++	return true;
++}
++
++void
++redwood_net_ap_detach(void)
++{
++	ifnet_t ifp;
++
++	lck_mtx_lock(&net_ap_lock);
++	ifp = net_ap_ifp;
++	__atomic_store_n(&net_ap_ifp, NULL, __ATOMIC_RELEASE);
++	__atomic_store_n(&net_ap_transmit, NULL, __ATOMIC_RELEASE);
++	__atomic_store_n(&net_ap_link_up, false, __ATOMIC_RELEASE);
++	net_ap_if_up = false;
++	lck_mtx_unlock(&net_ap_lock);
++	if (ifp == NULL) {
++		return;
++	}
++	net_link_event(ifp, KEV_DL_LINK_OFF);
++	RedwoodWLANDetachVirtual("ap1");
++	ifnet_detach(ifp);
++	printf("net: ap1 virtual SoftAP interface detached\n");
++}
++
++void
++redwood_net_ap_input(const uint8_t *frame, size_t length)
++{
++	ifnet_t ifp = __atomic_load_n(&net_ap_ifp, __ATOMIC_ACQUIRE);
++	mbuf_t packet;
++	struct ifnet_stat_increment_param stats = { .packets_in = 1, .bytes_in = (uint32_t)length };
++
++	if (ifp == NULL) {
++		return;
++	}
++	packet = net_build_rx_mbuf_for(ifp, frame, length);
++	if (packet != NULL) {
++		ifnet_input(ifp, packet, &stats);
++	}
++}
++
++void
++redwood_net_ap_link_state(bool up)
++{
++	ifnet_t ifp = __atomic_load_n(&net_ap_ifp, __ATOMIC_ACQUIRE);
++
++	if (ifp == NULL || up == __atomic_load_n(&net_ap_link_up, __ATOMIC_ACQUIRE)) {
++		return;
++	}
++	__atomic_store_n(&net_ap_link_up, up, __ATOMIC_RELEASE);
++	printf("net: ap1 link is %s\n", up ? "up" : "down");
++	net_link_event(ifp, up ? KEV_DL_LINK_ON : KEV_DL_LINK_OFF);
+--- a/bsd/sys/redwood_net.h
++++ b/bsd/sys/redwood_net.h
+@@ -59,0 +60,7 @@
++/* Secondary SoftAP virtual interface (ap1). */
++bool redwood_net_ap_attach(const char *ifname, const uint8_t address[6], bool (*transmit)(mbuf_t packet, size_t length));
++void redwood_net_ap_detach(void);
++void redwood_net_ap_input(const uint8_t *frame, size_t length);
++void redwood_net_ap_link_state(bool up);
++bool redwood_net_ap_present(void);
++
+--- a/iokit/Kernel/RedwoodWLAN.cpp
++++ b/iokit/Kernel/RedwoodWLAN.cpp
+@@ -33,0 +34,2 @@
++extern "C" void RedwoodWLANAttachVirtual(const char * interface, const uint8_t * address, const char * role);
++extern "C" void RedwoodWLANDetachVirtual(const char * interface);
+@@ -69,0 +72,3 @@
++static IO80211Controller * g_wlan_ctrl = nullptr;
++static RedwoodWLAN * g_wlan_ap = nullptr;
++
+@@ -151,0 +157,2 @@
++	g_wlan_ctrl = controller;
++	g_wlan_ctrl->retain();
+@@ -157,0 +165,66 @@
++}
++
++void
++RedwoodWLANAttachVirtual(const char * interface, const uint8_t * address, const char * role)
++{
++	RedwoodWLAN * wlan;
++	OSData * mac;
++	OSNumber * number;
++	char prefix[8] = { 0 };
++	unsigned long long unit = 1ULL;
++
++	if (g_wlan_ctrl == nullptr || interface == NULL || interface[0] == '\0') {
++		return;
++	}
++	if (g_wlan_ap != nullptr) {
++		RedwoodWLANDetachVirtual(interface);
++	}
++	wlan = OSTypeAlloc(RedwoodWLAN);
++	if (wlan == NULL || !wlan->init()) {
++		OSSafeReleaseNULL(wlan);
++		return;
++	}
++	prefix[0] = interface[0];
++	prefix[1] = interface[1];
++	if (interface[2] >= '0' && interface[2] <= '9') {
++		unit = (unsigned long long)(interface[2] - '0');
++	}
++	wlan->setProperty("IOInterfaceName", interface);
++	wlan->setProperty("BSD Name", interface);
++	wlan->setProperty("IOInterfaceNamePrefix", prefix);
++	if ((number = OSNumber::withNumber(6ULL, 32)) != NULL) {
++		wlan->setProperty("IOInterfaceType", number);
++		number->release();
++	}
++	if ((number = OSNumber::withNumber(unit, 32)) != NULL) {
++		wlan->setProperty("IOInterfaceUnit", number);
++		number->release();
++	}
++	if (address != NULL && (mac = OSData::withBytes(address, 6)) != NULL) {
++		wlan->setProperty("IOMACAddress", mac);
++		mac->release();
++	}
++	wlan->setProperty("IOBuiltin", true);
++	wlan->setProperty("IOPrimaryInterface", false);
++	wlan->setProperty("IO80211InterfaceRole", role != NULL ? role : "SoftAP");
++	wlan->setProperty("IO80211VirtualInterfaceRole", role != NULL ? role : "SoftAP");
++	if (publish(wlan, g_wlan_ctrl, "RedwoodWLAN_ap1") == NULL) {
++		IOLog("RedwoodWLAN: virtual interface did not start\n");
++	} else {
++		g_wlan_ap = wlan;
++	}
++}
++
++void
++RedwoodWLANDetachVirtual(const char * interface)
++{
++	(void)interface;
++	if (g_wlan_ap == nullptr) {
++		return;
++	}
++	g_wlan_ap->terminate(kIOServiceRequired);
++	if (g_wlan_ctrl != nullptr) {
++		g_wlan_ap->stop(g_wlan_ctrl);
++		g_wlan_ap->detach(g_wlan_ctrl);
++	}
++	OSSafeReleaseNULL(g_wlan_ap);

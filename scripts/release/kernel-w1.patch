@@ -1,0 +1,287 @@
+--- a/bsd/dev/hakios_dada_wlan.c
++++ b/bsd/dev/hakios_dada_wlan.c
+@@ -797,0 +798,20 @@
++static volatile uint32_t g_wlan_coex_freq_mhz, g_wlan_coex_state;
++
++static inline void
++wlan_note_status_coex(const struct nw_wifi_status *st)
++{
++	if (st == NULL) {
++		return;
++	}
++	__atomic_store_n(&g_wlan_coex_state, st->state, __ATOMIC_RELEASE);
++	__atomic_store_n(&g_wlan_coex_freq_mhz, st->freq_mhz, __ATOMIC_RELEASE);
++}
++
++bool hakios_dada_wifi_is_2g_active(void);
++bool
++hakios_dada_wifi_is_2g_active(void)
++{
++	uint32_t st = __atomic_load_n(&g_wlan_coex_state, __ATOMIC_ACQUIRE);
++	uint32_t freq = __atomic_load_n(&g_wlan_coex_freq_mhz, __ATOMIC_ACQUIRE);
++	return (st >= NW_STA_KEYS) && (freq >= 2400u && freq <= 2500u);
++}
+@@ -1200,0 +1221 @@
++		__atomic_store_n(&g_wlan_coex_state, NW_STA_IDLE, __ATOMIC_RELEASE);
+@@ -1376,0 +1398 @@
++	__atomic_store_n(&g_wlan_coex_state, NW_STA_IDLE, __ATOMIC_RELEASE);
+@@ -1504,0 +1527 @@
++		wlan_note_status_coex(&st);
+@@ -1717,0 +1741 @@
++		wlan_note_status_coex(&s);
+@@ -1863,0 +1888 @@
++		wlan_note_status_coex(&cur);
+@@ -1969,0 +1995 @@
++			wlan_note_status_coex(&cur);
+@@ -2060,0 +2087 @@
++	wlan_note_status_coex(&s);
+@@ -2140,0 +2168 @@
++				__atomic_store_n(&g_wlan_coex_state, NW_STA_OFF, __ATOMIC_RELEASE);
+@@ -2142,0 +2171 @@
++				wlan_note_status_coex(&st);
+--- a/bsd/dev/redwood_bt.c
++++ b/bsd/dev/redwood_bt.c
+@@ -71,0 +72,2 @@
++extern bool hakios_dada_wifi_is_2g_active(void) __attribute__((weak));
++static uint32_t g_bt_wifi_coex_en = 1u;
+@@ -3309,0 +3312 @@
++	uint32_t                       s3_coex_clamps;
+@@ -4937,0 +4941,88 @@
++/* QcaBluetooth PR #7 (7489751122): clamp LE scan window/duty during active 2.4 GHz Wi-Fi. */
++static bool
++bt_coex_clamp_le_entry(uint8_t scan_type, uint8_t *ivl_le, uint8_t *win_le, uint16_t max_ivl)
++{
++	uint16_t orig_int = (uint16_t)ivl_le[0] | ((uint16_t)ivl_le[1] << 8);
++	uint16_t orig_win = (uint16_t)win_le[0] | ((uint16_t)win_le[1] << 8);
++	uint16_t win = orig_win;
++	uint16_t ivl = orig_int;
++
++	if (win > 16u) {
++		win = 16u; /* <= 10 ms (16 * 0.625 ms) */
++	}
++	if (win > 0u && win < 4u) {
++		win = 4u;
++	}
++	uint32_t min_ivl = (scan_type == 0u) ? ((uint32_t)win * 10u) : ((uint32_t)win * 5u);
++	if (min_ivl > max_ivl) {
++		min_ivl = max_ivl;
++	}
++	if (ivl < min_ivl) {
++		ivl = (uint16_t)min_ivl;
++	}
++	if (win > ivl) {
++		win = ivl;
++	}
++	if (ivl == orig_int && win == orig_win) {
++		return false;
++	}
++	ivl_le[0] = (uint8_t)(ivl & 0xffu);
++	ivl_le[1] = (uint8_t)(ivl >> 8);
++	win_le[0] = (uint8_t)(win & 0xffu);
++	win_le[1] = (uint8_t)(win >> 8);
++	return true;
++}
++
++static bool
++bt_coex_maybe_clamp_h4_cmd(const uint8_t *cmd, uint32_t len, uint8_t *out, uint32_t out_cap)
++{
++	if (!g_bt_wifi_coex_en || cmd == NULL || len < 4u || len > out_cap ||
++	    cmd[0] != QCA_HCI_PKT_CMD) {
++		return false;
++	}
++	if (hakios_dada_wifi_is_2g_active == NULL || !hakios_dada_wifi_is_2g_active()) {
++		return false;
++	}
++	uint16_t op = (uint16_t)((uint16_t)cmd[1] | ((uint16_t)cmd[2] << 8));
++	uint32_t plen = cmd[3];
++	if (len != 4u + plen) {
++		return false;
++	}
++	if (op == QCA_HCI_OP_LE_SET_SCAN_PARAM) {
++		if (plen != 7u) {
++			return false;
++		}
++		memcpy(out, cmd, len);
++		if (bt_coex_clamp_le_entry(out[4], out + 5, out + 7, 0x4000u)) {
++			__atomic_add_fetch(&g_bt.s3_coex_clamps, 1u, __ATOMIC_RELAXED);
++			return true;
++		}
++		return false;
++	}
++	if (op == QCA_HCI_OP_LE_SET_EXT_SCAN_PRM) {
++		if (plen < 3u) {
++			return false;
++		}
++		uint8_t phys = cmd[6];
++		uint32_t nphys = ((phys & 0x01u) ? 1u : 0u) + ((phys & 0x04u) ? 1u : 0u);
++		if (nphys == 0u || len < 7u + nphys * 5u) {
++			return false;
++		}
++		memcpy(out, cmd, len);
++		bool changed = false;
++		uint32_t off = 7u;
++		if (phys & 0x01u) {
++			changed |= bt_coex_clamp_le_entry(out[off], out + off + 1u, out + off + 3u, 0xffffu);
++			off += 5u;
++		}
++		if (phys & 0x04u) {
++			changed |= bt_coex_clamp_le_entry(out[off], out + off + 1u, out + off + 3u, 0xffffu);
++		}
++		if (changed) {
++			__atomic_add_fetch(&g_bt.s3_coex_clamps, 1u, __ATOMIC_RELAXED);
++			return true;
++		}
++	}
++	return false;
++}
++
+@@ -5134,0 +5226,4 @@
++			uint8_t coex_buf[64];
++			if (bt_coex_maybe_clamp_h4_cmd(cmd_ptr, cmd_n, coex_buf, sizeof(coex_buf))) {
++				cmd_ptr = coex_buf;
++			}
+@@ -6681 +6776 @@
+-	    "s3(en=%u,srv=%u,kctl=%u/%u,tx=%u/%uB,rx=%uB,vsc=%u,lp=%u,sc=%u/%u,iq=%u/%u,se=%u,",
++	    "s3(en=%u,srv=%u,kctl=%u/%u,tx=%u/%uB,rx=%uB,vsc=%u,lp=%u,sc=%u/%u,cx=%u,iq=%u/%u,se=%u,",
+@@ -6691,0 +6787 @@
++	    __atomic_load_n(&g_bt.s3_coex_clamps, __ATOMIC_RELAXED),
+@@ -6797,0 +6894 @@
++	(void)PE_parse_boot_argn("bt_wifi_coex", &g_bt_wifi_coex_en, sizeof(g_bt_wifi_coex_en));
+--- a/bsd/dev/redwood_usb_drd.c
++++ b/bsd/dev/redwood_usb_drd.c
+@@ -21,0 +22 @@
++#include <kern/thread_call.h>
+@@ -1621,0 +1623,70 @@
++static thread_call_t drd_reattach_call;
++static volatile uint32_t drd_reattach_busy;
++static volatile uint32_t drd_reattach_cnt;
++static volatile uint32_t drd_reattach_skip_cnt;
++static bool drd_unplug_seen;
++static uint32_t drd_unplug_rx_gen;
++static uint32_t drd_auto_reattach_en = 1u;
++
++/* Soft-reattach DWC3 gadget (VBUS/TRB/IRQ re-arm) without touching USB2 LPM/SUSPHY or PMIC. */
++static int
++drd_do_usb_device_reattach(void)
++{
++	if (__atomic_exchange_n(&drd_reattach_busy, 1u, __ATOMIC_ACQ_REL) != 0u) {
++		return EBUSY;
++	}
++	bool in_dev_mode = false;
++	lck_mtx_lock(&rwdrd_lock);
++	in_dev_mode = rwdrd_ready && (rwdrd_kern.current_role == RWDRD_ROLE_DEVICE);
++	lck_mtx_unlock(&rwdrd_lock);
++
++	if (!in_dev_mode || qcom_usb_debug_is_suspended()) {
++		__atomic_store_n(&drd_reattach_busy, 0u, __ATOMIC_RELEASE);
++		return EBUSY;
++	}
++	if (qcom_usb_debug_suspend_for_host() == 0) {
++		__atomic_store_n(&drd_reattach_busy, 0u, __ATOMIC_RELEASE);
++		return EIO;
++	}
++	delay_for_interval(25000u, NSEC_PER_USEC);
++	int ok = qcom_usb_debug_resume_device();
++	if (ok == 0) {
++		delay_for_interval(25000u, NSEC_PER_USEC);
++		ok = qcom_usb_debug_resume_device();
++	}
++	if (ok != 0) {
++		__atomic_fetch_add(&drd_reattach_cnt, 1u, __ATOMIC_RELAXED);
++	}
++	uint32_t cnt = __atomic_load_n(&drd_reattach_cnt, __ATOMIC_RELAXED);
++	printf("redwood-usb-drd: device soft-reattach ok=%d cnt=%u\n", ok, cnt);
++	__atomic_store_n(&drd_reattach_busy, 0u, __ATOMIC_RELEASE);
++	return ok != 0 ? 0 : EIO;
++}
++
++static void
++drd_reattach_timer_cb(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
++{
++	bool should_check = false;
++	uint32_t saved_gen = 0u;
++
++	lck_mtx_lock(&rwdrd_lock);
++	if (rwdrd_ready && rwdrd_kern.current_role == RWDRD_ROLE_DEVICE &&
++	    rwdrd_kern.battmgr_online != 0 && drd_unplug_seen) {
++		should_check = true;
++		saved_gen = drd_unplug_rx_gen;
++	}
++	drd_unplug_seen = false;
++	lck_mtx_unlock(&rwdrd_lock);
++
++	if (!should_check || qcom_usb_debug_is_suspended()) {
++		return;
++	}
++	struct qcom_usb_debug_status st;
++	bzero(&st, sizeof(st));
++	qcom_usb_debug_get_status(&st);
++	if (st.rx_generation != saved_gen) {
++		__atomic_fetch_add(&drd_reattach_skip_cnt, 1u, __ATOMIC_RELAXED);
++		return;
++	}
++	(void)drd_do_usb_device_reattach();
++}
+@@ -1626,0 +1698,4 @@
++	bool do_cancel_reattach = false;
++	bool do_arm_reattach = false;
++	struct qcom_usb_debug_status ust;
++
+@@ -1629,0 +1705,3 @@
++	bzero(&ust, sizeof(ust));
++	qcom_usb_debug_get_status(&ust);
++
+@@ -1644,0 +1723,9 @@
++	if (prev_online != 0 && usb_online == 0 && rwdrd_kern.current_role == RWDRD_ROLE_DEVICE) {
++		drd_unplug_seen = true;
++		drd_unplug_rx_gen = ust.rx_generation;
++		do_cancel_reattach = true;
++	} else if (prev_online == 0 && usb_online != 0 &&
++	    rwdrd_kern.current_role == RWDRD_ROLE_DEVICE &&
++	    usb_scope == 1 && drd_unplug_seen && drd_auto_reattach_en != 0u) {
++		do_arm_reattach = true;
++	}
+@@ -1646,0 +1734,8 @@
++	if (do_cancel_reattach && drd_reattach_call != NULL) {
++		(void)thread_call_cancel(drd_reattach_call);
++	} else if (do_arm_reattach && drd_reattach_call != NULL) {
++		uint64_t dl = 0ULL;
++		clock_interval_to_deadline(1500u, NSEC_PER_MSEC, &dl);
++		(void)thread_call_enter_delayed(drd_reattach_call, dl);
++	}
++
+@@ -1846,0 +1942,8 @@
++	int rem_len = (len < (int)sizeof(buf)) ? len : (int)sizeof(buf) - 1;
++	int extra = snprintf(buf + rem_len, sizeof(buf) - (size_t)rem_len,
++	    " reattach=%u skip=%u",
++	    __atomic_load_n(&drd_reattach_cnt, __ATOMIC_RELAXED),
++	    __atomic_load_n(&drd_reattach_skip_cnt, __ATOMIC_RELAXED));
++	if (extra > 0) {
++		len = rem_len + extra;
++	}
+@@ -1925,0 +2029,18 @@
++sysctl_nx789j_usb_reattach(__unused struct sysctl_oid *oidp, __unused void *arg1, __unused int arg2,
++                           struct sysctl_req *req)
++{
++	int val = (int)__atomic_load_n(&drd_reattach_cnt, __ATOMIC_RELAXED);
++	int err = sysctl_handle_int(oidp, &val, 0, req);
++	if (err != 0 || req->newptr == USER_ADDR_NULL) {
++		return err;
++	}
++	if (val != 1) {
++		return EINVAL;
++	}
++	return drd_do_usb_device_reattach();
++}
++
++SYSCTL_PROC(_hw, OID_AUTO, nx789j_usb_reattach, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
++    0, 0, sysctl_nx789j_usb_reattach, "I", "NX789J USB gadget soft-reattach count / trigger (=1)");
++
++static int
+@@ -2048,0 +2170,2 @@
++	(void)PE_parse_boot_argn("usb_auto_reattach", &drd_auto_reattach_en, sizeof(drd_auto_reattach_en));
++	drd_reattach_call = thread_call_allocate(drd_reattach_timer_cb, NULL);
+@@ -2065,0 +2189,3 @@
++	if (drd_reattach_call != NULL) {
++		(void)thread_call_cancel(drd_reattach_call);
++	}

@@ -1,0 +1,525 @@
+--- a/iokit/Kernel/MiniAppleCredentialManagerCore.h
++++ b/iokit/Kernel/MiniAppleCredentialManagerCore.h
+@@ -177,0 +178,7 @@
++rw_acm_store16_le(uint8_t *p, uint16_t v)
++{
++	p[0] = (uint8_t)v;
++	p[1] = (uint8_t)(v >> 8);
++}
++
++static inline void
+@@ -576,0 +584,4 @@
++#define RW_ACM_DATA_TYPE_CRED_ENC_SEED_13         13u
++#define RW_ACM_DATA_TYPE_CRED_ENC_SEED_14         14u
++#define RW_ACM_ENV_VAR_POOL_INFO                  69u
++#define RW_ACM_POOL_INFO_OUTSIZE                  26u
+@@ -676,0 +688,367 @@
++/* Pure-integer HKDF-SHA256 + AES-256-GCM transport unwrap (dataType=7 v2) */
++static inline uint32_t
++rw_acm_rotr32(uint32_t x, unsigned n)
++{
++	return (x >> n) | (x << (32u - n));
++}
++
++struct RwAcmSha256Ctx {
++	uint32_t state[8];
++	uint64_t bitlen;
++	uint8_t  data[64];
++	size_t   datalen;
++};
++
++static inline void
++rw_acm_sha256_transform(struct RwAcmSha256Ctx *ctx, const uint8_t block[64])
++{
++	static const uint32_t kK[64] = {
++		0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
++		0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u, 0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u,
++		0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu, 0x2de92c6fu, 0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau,
++		0x983e5152u, 0xa831c66du, 0xb00327c8u, 0xbf597fc7u, 0xc6e00bf3u, 0xd5a79147u, 0x06ca6351u, 0x14292967u,
++		0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu, 0x53380d13u, 0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u,
++		0xa2bfe8a1u, 0xa81a664bu, 0xc24b8b70u, 0xc76c51a3u, 0xd192e819u, 0xd6990624u, 0xf40e3585u, 0x106aa070u,
++		0x19a4c116u, 0x1e376c08u, 0x2748774cu, 0x34b0bcb5u, 0x391c0cb3u, 0x4ed8aa4au, 0x5b9cca4fu, 0x682e6ff3u,
++		0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u, 0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u
++	};
++	uint32_t m[64];
++	for (int i = 0; i < 16; ++i) {
++		m[i] = ((uint32_t)block[i * 4 + 0] << 24) | ((uint32_t)block[i * 4 + 1] << 16) |
++		       ((uint32_t)block[i * 4 + 2] << 8)  | ((uint32_t)block[i * 4 + 3]);
++	}
++	for (int i = 16; i < 64; ++i) {
++		uint32_t s0 = rw_acm_rotr32(m[i - 15], 7) ^ rw_acm_rotr32(m[i - 15], 18) ^ (m[i - 15] >> 3);
++		uint32_t s1 = rw_acm_rotr32(m[i - 2], 17) ^ rw_acm_rotr32(m[i - 2], 19) ^ (m[i - 2] >> 10);
++		m[i] = m[i - 16] + s0 + m[i - 7] + s1;
++	}
++	uint32_t a = ctx->state[0], b = ctx->state[1], c = ctx->state[2], d = ctx->state[3];
++	uint32_t e = ctx->state[4], f = ctx->state[5], g = ctx->state[6], h = ctx->state[7];
++	for (int i = 0; i < 64; ++i) {
++		uint32_t S1 = rw_acm_rotr32(e, 6) ^ rw_acm_rotr32(e, 11) ^ rw_acm_rotr32(e, 25);
++		uint32_t ch = (e & f) ^ ((~e) & g);
++		uint32_t t1 = h + S1 + ch + kK[i] + m[i];
++		uint32_t S0 = rw_acm_rotr32(a, 2) ^ rw_acm_rotr32(a, 13) ^ rw_acm_rotr32(a, 22);
++		uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
++		uint32_t t2 = S0 + maj;
++		h = g; g = f; f = e; e = d + t1;
++		d = c; c = b; b = a; a = t1 + t2;
++	}
++	ctx->state[0] += a; ctx->state[1] += b; ctx->state[2] += c; ctx->state[3] += d;
++	ctx->state[4] += e; ctx->state[5] += f; ctx->state[6] += g; ctx->state[7] += h;
++	rw_acm_wipe(m, sizeof(m));
++}
++
++static inline void
++rw_acm_sha256_init(struct RwAcmSha256Ctx *ctx)
++{
++	ctx->datalen = 0u;
++	ctx->bitlen = 0u;
++	ctx->state[0] = 0x6a09e667u; ctx->state[1] = 0xbb67ae85u;
++	ctx->state[2] = 0x3c6ef372u; ctx->state[3] = 0xa54ff53au;
++	ctx->state[4] = 0x510e527fu; ctx->state[5] = 0x9b05688cu;
++	ctx->state[6] = 0x1f83d9abu; ctx->state[7] = 0x5be0cd19u;
++}
++
++static inline void
++rw_acm_sha256_update(struct RwAcmSha256Ctx *ctx, const uint8_t *data, size_t len)
++{
++	for (size_t i = 0u; i < len; ++i) {
++		ctx->data[ctx->datalen++] = data[i];
++		if (ctx->datalen == 64u) {
++			rw_acm_sha256_transform(ctx, ctx->data);
++			ctx->bitlen += 512u;
++			ctx->datalen = 0u;
++		}
++	}
++}
++
++static inline void
++rw_acm_sha256_final(struct RwAcmSha256Ctx *ctx, uint8_t out[32])
++{
++	size_t i = ctx->datalen;
++	ctx->bitlen += (uint64_t)ctx->datalen * 8u;
++	ctx->data[i++] = 0x80u;
++	if (i > 56u) {
++		while (i < 64u) ctx->data[i++] = 0u;
++		rw_acm_sha256_transform(ctx, ctx->data);
++		i = 0u;
++	}
++	while (i < 56u) ctx->data[i++] = 0u;
++	for (int j = 7; j >= 0; --j) {
++		ctx->data[56 + (7 - j)] = (uint8_t)((ctx->bitlen >> (j * 8)) & 0xffu);
++	}
++	rw_acm_sha256_transform(ctx, ctx->data);
++	for (int j = 0; j < 8; ++j) {
++		out[j * 4 + 0] = (uint8_t)((ctx->state[j] >> 24) & 0xffu);
++		out[j * 4 + 1] = (uint8_t)((ctx->state[j] >> 16) & 0xffu);
++		out[j * 4 + 2] = (uint8_t)((ctx->state[j] >> 8) & 0xffu);
++		out[j * 4 + 3] = (uint8_t)(ctx->state[j] & 0xffu);
++	}
++}
++
++static inline void
++rw_acm_hmac_sha256(const uint8_t *key, size_t keyLen,
++    const uint8_t *m1, size_t l1,
++    const uint8_t *m2, size_t l2,
++    uint8_t out[32])
++{
++	uint8_t kpad[64], ipad[64], opad[64], inner[32];
++	memset(kpad, 0, sizeof(kpad));
++	if (keyLen > 64u) {
++		struct RwAcmSha256Ctx kc;
++		rw_acm_sha256_init(&kc);
++		rw_acm_sha256_update(&kc, key, keyLen);
++		rw_acm_sha256_final(&kc, kpad);
++		rw_acm_wipe(&kc, sizeof(kc));
++	} else if (keyLen > 0u) {
++		memcpy(kpad, key, keyLen);
++	}
++	for (size_t i = 0u; i < 64u; ++i) {
++		ipad[i] = (uint8_t)(kpad[i] ^ 0x36u);
++		opad[i] = (uint8_t)(kpad[i] ^ 0x5cu);
++	}
++	struct RwAcmSha256Ctx ic;
++	rw_acm_sha256_init(&ic);
++	rw_acm_sha256_update(&ic, ipad, 64u);
++	if (m1 && l1) rw_acm_sha256_update(&ic, m1, l1);
++	if (m2 && l2) rw_acm_sha256_update(&ic, m2, l2);
++	rw_acm_sha256_final(&ic, inner);
++	struct RwAcmSha256Ctx oc;
++	rw_acm_sha256_init(&oc);
++	rw_acm_sha256_update(&oc, opad, 64u);
++	rw_acm_sha256_update(&oc, inner, 32u);
++	rw_acm_sha256_final(&oc, out);
++	rw_acm_wipe(&ic, sizeof(ic));
++	rw_acm_wipe(&oc, sizeof(oc));
++	rw_acm_wipe(kpad, sizeof(kpad));
++	rw_acm_wipe(ipad, sizeof(ipad));
++	rw_acm_wipe(opad, sizeof(opad));
++	rw_acm_wipe(inner, sizeof(inner));
++}
++
++static inline uint8_t
++rw_acm_aes_sbox(uint8_t idx)
++{
++	static const uint8_t kSbox[256] = {
++		0x63,0x7c,0x77,0x7b,0xf2,0x6b,0x6f,0xc5,0x30,0x01,0x67,0x2b,0xfe,0xd7,0xab,0x76,
++		0xca,0x82,0xc9,0x7d,0xfa,0x59,0x47,0xf0,0xad,0xd4,0xa2,0xaf,0x9c,0xa4,0x72,0xc0,
++		0xb7,0xfd,0x93,0x26,0x36,0x3f,0xf7,0xcc,0x34,0xa5,0xe5,0xf1,0x71,0xd8,0x31,0x15,
++		0x04,0xc7,0x23,0xc3,0x18,0x96,0x05,0x9a,0x07,0x12,0x80,0xe2,0xeb,0x27,0xb2,0x75,
++		0x09,0x83,0x2c,0x1a,0x1b,0x6e,0x5a,0xa0,0x52,0x3b,0xd6,0xb3,0x29,0xe3,0x2f,0x84,
++		0x53,0xd1,0x00,0xed,0x20,0xfc,0xb1,0x5b,0x6a,0xcb,0xbe,0x39,0x4a,0x4c,0x58,0xcf,
++		0xd0,0xef,0xaa,0xfb,0x43,0x4d,0x33,0x85,0x45,0xf9,0x02,0x7f,0x50,0x3c,0x9f,0xa8,
++		0x51,0xa3,0x40,0x8f,0x92,0x9d,0x38,0xf5,0xbc,0xb6,0xda,0x21,0x10,0xff,0xf3,0xd2,
++		0xcd,0x0c,0x13,0xec,0x5f,0x97,0x44,0x17,0xc4,0xa7,0x7e,0x3d,0x64,0x5d,0x19,0x73,
++		0x60,0x81,0x4f,0xdc,0x22,0x2a,0x90,0x88,0x46,0xee,0xb8,0x14,0xde,0x5e,0x0b,0xdb,
++		0xe0,0x32,0x3a,0x0a,0x49,0x06,0x24,0x5c,0xc2,0xd3,0xac,0x62,0x91,0x95,0xe4,0x79,
++		0xe7,0xc8,0x37,0x6d,0x8d,0xd5,0x4e,0xa9,0x6c,0x56,0xf4,0xea,0x65,0x7a,0xae,0x08,
++		0xba,0x78,0x25,0x2e,0x1c,0xa6,0xb4,0xc6,0xe8,0xdd,0x74,0x1f,0x4b,0xbd,0x8b,0x8a,
++		0x70,0x3e,0xb5,0x66,0x48,0x03,0xf6,0x0e,0x61,0x35,0x57,0xb9,0x86,0xc1,0x1d,0x9e,
++		0xe1,0xf8,0x98,0x11,0x69,0xd9,0x8e,0x94,0x9b,0x1e,0x87,0xe9,0xce,0x55,0x28,0xdf,
++		0x8c,0xa1,0x89,0x0d,0xbf,0xe6,0x42,0x68,0x41,0x99,0x2d,0x0f,0xb0,0x54,0xbb,0x16
++	};
++	return kSbox[idx];
++}
++
++static inline uint8_t
++rw_acm_xtime(uint8_t x)
++{
++	return (uint8_t)((x << 1) ^ ((x & 0x80u) ? 0x1bu : 0x00u));
++}
++
++static inline void
++rw_acm_aes256_expand_key(const uint8_t key[32], uint8_t rk[240])
++{
++	static const uint8_t kRcon[8] = { 0x01,0x02,0x04,0x08,0x10,0x20,0x40,0x80 };
++	memcpy(rk, key, 32u);
++	size_t i = 32u;
++	unsigned rconIdx = 0u;
++	while (i < 240u) {
++		uint8_t t[4] = { rk[i - 4], rk[i - 3], rk[i - 2], rk[i - 1] };
++		if ((i & 31u) == 0u) {
++			uint8_t tmp = t[0];
++			t[0] = (uint8_t)(rw_acm_aes_sbox(t[1]) ^ kRcon[rconIdx++]);
++			t[1] = rw_acm_aes_sbox(t[2]);
++			t[2] = rw_acm_aes_sbox(t[3]);
++			t[3] = rw_acm_aes_sbox(tmp);
++		} else if ((i & 31u) == 16u) {
++			t[0] = rw_acm_aes_sbox(t[0]);
++			t[1] = rw_acm_aes_sbox(t[1]);
++			t[2] = rw_acm_aes_sbox(t[2]);
++			t[3] = rw_acm_aes_sbox(t[3]);
++		}
++		for (size_t j = 0u; j < 4u; ++j) {
++			rk[i] = (uint8_t)(rk[i - 32u] ^ t[j]);
++			i++;
++		}
++	}
++}
++
++static inline void
++rw_acm_aes256_encrypt_block(const uint8_t rk[240], const uint8_t in[16], uint8_t out[16])
++{
++	uint8_t s[16];
++	for (int i = 0; i < 16; ++i) s[i] = (uint8_t)(in[i] ^ rk[i]);
++	for (int round = 1; round <= 14; ++round) {
++		for (int i = 0; i < 16; ++i) s[i] = rw_acm_aes_sbox(s[i]);
++		uint8_t t;
++		t = s[1];  s[1] = s[5];   s[5] = s[9];   s[9] = s[13];  s[13] = t;
++		t = s[2];  s[2] = s[10];  s[10] = t;     t = s[6]; s[6] = s[14]; s[14] = t;
++		t = s[15]; s[15] = s[11]; s[11] = s[7];  s[7] = s[3];   s[3] = t;
++		if (round < 14) {
++			for (int c = 0; c < 4; ++c) {
++				int idx = c * 4;
++				uint8_t a0 = s[idx], a1 = s[idx + 1], a2 = s[idx + 2], a3 = s[idx + 3];
++				uint8_t xr = (uint8_t)(a0 ^ a1 ^ a2 ^ a3);
++				s[idx + 0] ^= (uint8_t)(xr ^ rw_acm_xtime((uint8_t)(a0 ^ a1)));
++				s[idx + 1] ^= (uint8_t)(xr ^ rw_acm_xtime((uint8_t)(a1 ^ a2)));
++				s[idx + 2] ^= (uint8_t)(xr ^ rw_acm_xtime((uint8_t)(a2 ^ a3)));
++				s[idx + 3] ^= (uint8_t)(xr ^ rw_acm_xtime((uint8_t)(a3 ^ a0)));
++			}
++		}
++		const uint8_t *k = rk + round * 16;
++		for (int i = 0; i < 16; ++i) s[i] ^= k[i];
++	}
++	memcpy(out, s, 16u);
++	rw_acm_wipe(s, sizeof(s));
++}
++
++static inline void
++rw_acm_gcm_mult(uint8_t x[16], const uint8_t h[16])
++{
++	uint8_t z[16], v[16];
++	memset(z, 0, sizeof(z));
++	memcpy(v, h, sizeof(v));
++#if defined(__clang__)
++#pragma clang loop vectorize(disable) unroll(disable)
++#endif
++	for (int i = 0; i < 16; ++i) {
++		for (int bit = 7; bit >= 0; --bit) {
++			if ((x[i] >> bit) & 1u) {
++				for (int j = 0; j < 16; ++j) z[j] ^= v[j];
++			}
++			uint8_t lsb = (uint8_t)(v[15] & 1u);
++			for (int j = 15; j > 0; --j) {
++				v[j] = (uint8_t)((v[j] >> 1) | ((v[j - 1] & 1u) << 7));
++			}
++			v[0] >>= 1;
++			if (lsb) v[0] ^= 0xe1u;
++		}
++	}
++	memcpy(x, z, 16u);
++	rw_acm_wipe(z, sizeof(z));
++	rw_acm_wipe(v, sizeof(v));
++}
++
++static inline void
++rw_acm_gcm_ghash_update(uint8_t y[16], const uint8_t h[16], const uint8_t *data, size_t len)
++{
++	size_t off = 0u;
++	while (off < len) {
++		uint8_t blk[16];
++		memset(blk, 0, sizeof(blk));
++		size_t chunk = (len - off < 16u) ? (len - off) : 16u;
++		memcpy(blk, data + off, chunk);
++		for (int i = 0; i < 16; ++i) y[i] ^= blk[i];
++		rw_acm_gcm_mult(y, h);
++		off += chunk;
++	}
++}
++
++static inline void
++rw_acm_put_be64(uint8_t out[8], uint64_t v)
++{
++	for (int i = 0; i < 8; ++i) {
++		out[i] = (uint8_t)((v >> (56 - i * 8)) & 0xffu);
++	}
++}
++
++static inline void
++rw_acm_gcm_inc32(uint8_t ctr[16])
++{
++	uint32_t v = ((uint32_t)ctr[12] << 24) | ((uint32_t)ctr[13] << 16) |
++	             ((uint32_t)ctr[14] << 8)  | ((uint32_t)ctr[15]);
++	v++;
++	ctr[12] = (uint8_t)((v >> 24) & 0xffu);
++	ctr[13] = (uint8_t)((v >> 16) & 0xffu);
++	ctr[14] = (uint8_t)((v >> 8) & 0xffu);
++	ctr[15] = (uint8_t)(v & 0xffu);
++}
++
++static inline bool
++rw_acm_decrypt_transport_v2(const uint8_t handle[16],
++    const uint8_t seed[32],
++    const uint8_t *blob,
++    size_t blobLen,
++    uint8_t *outPlain,
++    size_t outCap,
++    size_t *outLen)
++{
++	if (!handle || !seed || !blob || !outPlain || !outLen || blobLen < 34u || blob[0] != 0x02u) {
++		return false;
++	}
++	size_t plainLen = blobLen - 33u;
++	if (plainLen == 0u || plainLen > outCap) {
++		return false;
++	}
++	const uint8_t *iv = blob + 1u;
++	const uint8_t *ct = blob + 17u;
++	const uint8_t *tag = blob + 17u + plainLen;
++	static const uint8_t kInfo[14] = {
++		'a','c','m','_','t','r','a','n','s','p','o','r','t', 0x01u
++	};
++	uint8_t prk[32], aesKey[32], rk[240];
++	rw_acm_hmac_sha256(handle, 16u, seed, 32u, NULL, 0u, prk);
++	rw_acm_hmac_sha256(prk, 32u, kInfo, sizeof(kInfo), NULL, 0u, aesKey);
++	rw_acm_aes256_expand_key(aesKey, rk);
++
++	uint8_t zero[16], h[16], j0[16], lenBlk[16], sTag[16], eJ0[16];
++	memset(zero, 0, sizeof(zero));
++	rw_acm_aes256_encrypt_block(rk, zero, h);
++
++	/* J0 = GHASH(H, iv16 || 0^64 || 128) */
++	memset(j0, 0, sizeof(j0));
++	rw_acm_gcm_ghash_update(j0, h, iv, 16u);
++	memset(lenBlk, 0, sizeof(lenBlk));
++	rw_acm_put_be64(lenBlk + 8, 128ULL);
++	rw_acm_gcm_ghash_update(j0, h, lenBlk, 16u);
++
++	/* Authenticate ciphertext (empty AAD): tag = AES(J0) ^ GHASH(H, ct || 0^64 || bitlen(ct)) */
++	memset(sTag, 0, sizeof(sTag));
++	rw_acm_gcm_ghash_update(sTag, h, ct, plainLen);
++	memset(lenBlk, 0, sizeof(lenBlk));
++	rw_acm_put_be64(lenBlk + 8, (uint64_t)plainLen * 8ULL);
++	rw_acm_gcm_ghash_update(sTag, h, lenBlk, 16u);
++	rw_acm_aes256_encrypt_block(rk, j0, eJ0);
++	for (int i = 0; i < 16; ++i) sTag[i] ^= eJ0[i];
++
++	bool ok = rw_acm_ct_eq(sTag, tag, 16u);
++	if (ok) {
++		uint8_t ctr[16], ks[16];
++		memcpy(ctr, j0, 16u);
++		size_t off = 0u;
++		while (off < plainLen) {
++			rw_acm_gcm_inc32(ctr);
++			rw_acm_aes256_encrypt_block(rk, ctr, ks);
++			size_t chunk = (plainLen - off < 16u) ? (plainLen - off) : 16u;
++			for (size_t i = 0u; i < chunk; ++i) {
++				outPlain[off + i] = (uint8_t)(ct[off + i] ^ ks[i]);
++			}
++			off += chunk;
++		}
++		*outLen = plainLen;
++		rw_acm_wipe(ctr, sizeof(ctr));
++		rw_acm_wipe(ks, sizeof(ks));
++	}
++
++	rw_acm_wipe(prk, sizeof(prk));
++	rw_acm_wipe(aesKey, sizeof(aesKey));
++	rw_acm_wipe(rk, sizeof(rk));
++	rw_acm_wipe(h, sizeof(h));
++	rw_acm_wipe(j0, sizeof(j0));
++	rw_acm_wipe(sTag, sizeof(sTag));
++	rw_acm_wipe(eJ0, sizeof(eJ0));
++	return ok;
++}
++
+@@ -723,3 +1101,28 @@
+-	if (mcSlot != NULL && mcSlot->length <= maxLen) {
+-		if (mcSlot->length > 0u) {
+-			memcpy(outBuf, mcSlot->bytes, mcSlot->length);
++	if (mcSlot != NULL) {
++		if (mcSlot->dataType == RW_ACM_DATA_TYPE_MC_EXTRACTABLE_PASSCODE &&
++		    mcSlot->length >= 34u && mcSlot->bytes[0] == 0x02u) {
++			const struct RwAcmDataSlot *dt13 = NULL;
++			for (uint32_t i = 0u; i < RW_ACM_MAX_DATA_SLOTS; i++) {
++				if (c->data[i].inUse &&
++				    c->data[i].dataType == RW_ACM_DATA_TYPE_CRED_ENC_SEED_13) {
++					dt13 = &c->data[i];
++					break;
++				}
++			}
++			if (dt13 != NULL && dt13->length == 32u &&
++			    rw_acm_decrypt_transport_v2(c->handle, dt13->bytes,
++			        mcSlot->bytes, mcSlot->length, outBuf, maxLen, outLen)) {
++				eng->stats.aksLookupsOk++;
++				return true;
++			}
++			/* Fail closed on malformed/unverified v2 transport blob */
++			eng->stats.aksLookupsMiss++;
++			return false;
++		}
++		if (mcSlot->length <= maxLen) {
++			if (mcSlot->length > 0u) {
++				memcpy(outBuf, mcSlot->bytes, mcSlot->length);
++			}
++			*outLen = mcSlot->length;
++			eng->stats.aksLookupsOk++;
++			return true;
+@@ -727,3 +1129,0 @@
+-		*outLen = mcSlot->length;
+-		eng->stats.aksLookupsOk++;
+-		return true;
+@@ -1163,2 +1563,2 @@
+-		 *   [16..19] dataType (u32)
+-		 *   [20]     flags (u8)
++		 *   [16..19] rawType (low16 = dataType, high16 = propertyId)
++		 *   [20]     flags (u8, non-zero = getSizeOnly)
+@@ -1169 +1569,4 @@
+-		uint32_t dataType = rw_acm_load32_le(payload + 16u);
++		uint32_t rawType = rw_acm_load32_le(payload + 16u);
++		uint32_t dataType = rawType & 0xffffu;
++		uint32_t propertyId = (rawType >> 16) & 0xffffu;
++		bool getSizeOnly = (payload[20] != 0u);
+@@ -1173,0 +1577,4 @@
++		if (propertyId != 0u) {
++			return RW_ACM_ERR_CRED_NOT_FOUND;
++		}
++		struct RwAcmDataSlot *slot = NULL;
+@@ -1176,2 +1583,29 @@
+-				if (c->data[i].length > outCap) {
+-					return RW_ACM_ERR_INVALID_PARAM;
++				slot = &c->data[i];
++				break;
++			}
++		}
++		if (slot == NULL) {
++			if (dataType != RW_ACM_DATA_TYPE_CRED_ENC_SEED_13 &&
++			    dataType != RW_ACM_DATA_TYPE_CRED_ENC_SEED_14) {
++				return RW_ACM_ERR_CRED_NOT_FOUND;
++			}
++			for (uint32_t i = 0u; i < RW_ACM_MAX_DATA_SLOTS; i++) {
++				if (!c->data[i].inUse) {
++					slot = &c->data[i];
++					break;
++				}
++			}
++			if (slot == NULL) {
++				return RW_ACM_ERR_MEMORY;
++			}
++			uint8_t seed[32];
++			if (eng->ops.randomBytes != NULL) {
++				eng->ops.randomBytes(eng->ops.ctx, seed, sizeof(seed));
++			} else {
++				uint64_t mix = ((uint64_t)c->numericId * 0x9e3779b97f4a7c15ULL) ^
++				               ((uint64_t)dataType << 16) ^ 0x554b4501ULL;
++				for (size_t i = 0u; i < sizeof(seed); ++i) {
++					mix ^= mix >> 12;
++					mix ^= mix << 25;
++					mix ^= mix >> 27;
++					seed[i] = (uint8_t)((mix * 0x2545f4914f6cdd1dULL) >> 56);
+@@ -1179,2 +1613,4 @@
+-				if (c->data[i].length > 0u) {
+-					memcpy(outBuf, c->data[i].bytes, c->data[i].length);
++			}
++			for (size_t i = 0u; i < sizeof(seed); ++i) {
++				if (seed[i] == 0u) {
++					seed[i] = (uint8_t)(i + 1u);
+@@ -1182,2 +1617,0 @@
+-				*outLen = c->data[i].length;
+-				return RW_ACM_ERR_SUCCESS;
+@@ -1184,0 +1619,14 @@
++			rw_acm_wipe(slot->bytes, sizeof(slot->bytes));
++			slot->inUse = true;
++			slot->dataType = dataType;
++			slot->length = (uint32_t)sizeof(seed);
++			memcpy(slot->bytes, seed, sizeof(seed));
++			rw_acm_wipe(seed, sizeof(seed));
++		}
++		if (getSizeOnly) {
++			if (outCap < 4u) {
++				return RW_ACM_ERR_INVALID_PARAM;
++			}
++			rw_acm_store32_le(outBuf, slot->length);
++			*outLen = 4u;
++			return RW_ACM_ERR_SUCCESS;
+@@ -1186 +1634,8 @@
+-		return RW_ACM_ERR_CRED_NOT_FOUND;
++		if (slot->length > outCap) {
++			return RW_ACM_ERR_INVALID_PARAM;
++		}
++		if (slot->length > 0u) {
++			memcpy(outBuf, slot->bytes, slot->length);
++		}
++		*outLen = slot->length;
++		return RW_ACM_ERR_SUCCESS;
+@@ -1309,0 +1765,15 @@
++		if (varType == RW_ACM_ENV_VAR_POOL_INFO) {
++			if (outCap < RW_ACM_POOL_INFO_OUTSIZE) {
++				return RW_ACM_ERR_INVALID_PARAM;
++			}
++			uint8_t resp[RW_ACM_POOL_INFO_OUTSIZE];
++			memset(resp, 0, sizeof(resp));
++			uint16_t active = (uint16_t)rw_acm_active_count(eng);
++			rw_acm_store16_le(resp + 0u, (uint16_t)RW_ACM_MAX_CONTEXTS);
++			rw_acm_store16_le(resp + 2u, (uint16_t)((RW_ACM_MAX_CONTEXTS * 3u) >> 2));
++			rw_acm_store16_le(resp + 4u, active);
++			rw_acm_store16_le(resp + 6u, active);
++			memcpy(outBuf, resp, sizeof(resp));
++			*outLen = sizeof(resp);
++			return RW_ACM_ERR_SUCCESS;
++		}
+@@ -1343 +1813 @@
+-		/* STRICT BOUNDARY: never allow writing fake biometry/SEP/DTO state */
++		/* STRICT BOUNDARY: never allow writing fake biometry/SEP/DTO state or read-only pool info */
+@@ -1345,0 +1816,3 @@
++			return RW_ACM_ERR_NOT_SUPPORTED;
++		}
++		if (varType == RW_ACM_ENV_VAR_POOL_INFO) {
