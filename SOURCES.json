@@ -5,6 +5,11 @@
       "sha256": "d7c5a35c93ab45c9268e5852f4ec53c5b491508648ffab05a5d968b6736db469",
       "source": "split/AI_GUIDE.md"
     },
+    "CHANGELOG.md": {
+      "before_edit_sha256": "9531701f05cd83423122f709815582bfa106a9d6fff8358769e0febcb7b1bf2c",
+      "sha256": "19e965bde24280102e35a99a9df18577ab903e119e5e6a2111cafa983feda58b",
+      "source": "development/CHANGELOG.md"
+    },
     "DISCLAIMER.md": {
       "sha256": "41e078e0779b8b717dce2ee0c59f91267542a34988ee5359c9be4a4de2f84135",
       "source": "split/DISCLAIMER.md"
@@ -24,16 +29,112 @@
       ]
     },
     "NativeMetal.lock": {
-      "sha256": "6de07f3f4d8a428a46bc77bf30100898544f5bd17fd917d9623f76a0e4dd44a2",
+      "sha256": "4c34f1de77920fc500b2cc7ebc4c523339b1be5b060a4b33ca2abcc6fc7f2e26",
       "source": "NativeMetal main"
     },
     "README.md": {
-      "sha256": "423d9b2e1cae1e4092b47e3f83e7384a3df4ff2c0de045837f92eb82bf734c82",
-      "source": "split/README.md"
+      "before_edit_sha256": "532cc5080f0e1c8ed72d59662d2ce82bf07305be513c4804fca155329cf5a297",
+      "sha256": "ff6c638e0f6d3dfeca671a4e204080ba59942d03118a678e55d697cd8b3b426e",
+      "source": "development/README.md"
     },
     "README_EN.md": {
-      "sha256": "4fec6ba46bcf9054566855bcdb43e34790a7e22722d4ab1c664812b9587534ee",
-      "source": "split/README_EN.md"
+      "before_edit_sha256": "b14e8907fe1a99ccda43b879184fbc594e5806c5b6bf96e21199c8736a013a77",
+      "sha256": "7b618a87b7d5facbadbc86e3db9552d19f5055e6aadc4903f557738d6cb9a6d4",
+      "source": "development/README_EN.md"
+    },
+    "docs/BUILD_AND_DEPENDENCIES.md": {
+      "license_review": "documentation",
+      "sha256": "639d2f53b189a3712dfab4b81e31f3b4ca94b77d07a9438aa2862e13fafcef83",
+      "source": "external developer build & dependency guide (updated SDK/WORK/GPU caveats)",
+      "supplement_manifest_sha256": "712497fc8667863a0fc5a38bf58ad274ea1c5c7564f0486669331f7999d35a51"
+    },
+    "docs/assets/showcase/01_lockscreen.jpg": {
+      "sha256": "09de9b465dff949b395ef723cbb219e7fc7ea04aef2569b46a5457e4c3743df3",
+      "source": "development/docs/assets/showcase/01_lockscreen.jpg"
+    },
+    "docs/assets/showcase/02_homescreen_widgets.jpg": {
+      "sha256": "1862d66efa09e3b8b4a78e262d340532503429a0b3f46cf2b784e973498f4630",
+      "source": "development/docs/assets/showcase/02_homescreen_widgets.jpg"
+    },
+    "docs/assets/showcase/03_control_center.jpg": {
+      "sha256": "36266fae98959f43d441f1a05701fbda5fdcf5f1dcfbd861ef9ba515a5a77656",
+      "source": "development/docs/assets/showcase/03_control_center.jpg"
+    },
+    "docs/assets/showcase/04_spotlight_siri.jpg": {
+      "sha256": "66c14bef396ae44ea732dc416a6a4f73a2d298ddd14c2634f607a009d017d4d1",
+      "source": "development/docs/assets/showcase/04_spotlight_siri.jpg"
+    },
+    "docs/assets/showcase/05_redmagic_control.jpg": {
+      "sha256": "7f2dc445393deba0f81c68b1126bc36ad046e3899a347feeb7c1e65cf1660bdb",
+      "source": "development/docs/assets/showcase/05_redmagic_control.jpg"
+    },
+    "docs/assets/showcase/06_gamespace_apps.jpg": {
+      "sha256": "4fbdd9fd441d19436f1be56d3914b66d89bd66edbb4e45e221a0fec2fc8ecf45",
+      "source": "development/docs/assets/showcase/06_gamespace_apps.jpg"
+    },
+    "docs/assets/showcase/07_gamespace_policy.jpg": {
+      "sha256": "9f341c40435d25b953f3292e48ecd514964cde27b952fa5497b33d2e2bdd56af",
+      "source": "development/docs/assets/showcase/07_gamespace_policy.jpg"
+    },
+    "docs/assets/showcase/08_gamespace_hud.jpg": {
+      "sha256": "eb69bb363642cbf124f4e2d5a3c6b94f1948009a1058ca42ad113729bfcd84ef",
+      "source": "development/docs/assets/showcase/08_gamespace_hud.jpg"
+    },
+    "docs/assets/showcase/09_gaming_120fps.jpg": {
+      "sha256": "630ea2e3b3c8430c8a7dc404f92522088124a1f842019401e910805eb6ff349f",
+      "source": "development/docs/assets/showcase/09_gaming_120fps.jpg"
+    },
+    "docs/assets/showcase/10_battery_health.jpg": {
+      "sha256": "8e9aae7050d23dfd46b66959f49af1bc6bb078ca0c7848e7d75a6a441df34a42",
+      "source": "development/docs/assets/showcase/10_battery_health.jpg"
+    },
+    "docs/assets/showcase/11_cc_rgb_menu.jpg": {
+      "sha256": "e55f6b73bccef359e6ef47e6e2e4170ad0f08bbf9a62e84f0232e1fc3e80216b",
+      "source": "development/docs/assets/showcase/11_cc_rgb_menu.jpg"
+    },
+    "docs/assets/showcase/12_developer_mode.jpg": {
+      "sha256": "a89faec3434805bf166ac74645222fb20107b28fefeedd18330396f1813e3207",
+      "source": "development/docs/assets/showcase/12_developer_mode.jpg"
+    },
+    "docs/assets/showcase/13_display_truetone.jpg": {
+      "sha256": "a34a196d7636c0b14e4f0d770209318acaf7b19d16b6c3002ff8e4f90da922e6",
+      "source": "development/docs/assets/showcase/13_display_truetone.jpg"
+    },
+    "docs/assets/showcase/14_night_shift.jpg": {
+      "sha256": "8dc341d4940f1da1b28adab38462d93063a3bdc746579c2d42497ac62e096071",
+      "source": "development/docs/assets/showcase/14_night_shift.jpg"
+    },
+    "docs/assets/showcase/15_rmc_turbine_fan.jpg": {
+      "sha256": "07ecab978a610dedf896a8d4b6a59d213db3c9efbe83a2b3b9ebfd20d5a9032a",
+      "source": "development/docs/assets/showcase/15_rmc_turbine_fan.jpg"
+    },
+    "docs/assets/showcase/16_rmc_rgb_matrix.jpg": {
+      "sha256": "f6cc280c7b10c48cc03bf393131b0789c05e545a004cfd416dd2495afee51057",
+      "source": "development/docs/assets/showcase/16_rmc_rgb_matrix.jpg"
+    },
+    "docs/assets/showcase/17_gamespace_hud_fan.jpg": {
+      "sha256": "1d90b24fc0b8e79e0bfffbd984d74cf09ff18dad16e3b2a3393ce8e3bfda8708",
+      "source": "development/docs/assets/showcase/17_gamespace_hud_fan.jpg"
+    },
+    "docs/assets/showcase/18_cc_landscape.jpg": {
+      "sha256": "b3da2482f5a330663fa925f3d5d75d35e86e48f993b5064318413c53837e1b07",
+      "source": "development/docs/assets/showcase/18_cc_landscape.jpg"
+    },
+    "docs/assets/showcase/19_reminders.jpg": {
+      "sha256": "f42e785f1d269a6a39f5c25db668770f63f7d8210069c359e370edaafbea301a",
+      "source": "development/docs/assets/showcase/19_reminders.jpg"
+    },
+    "docs/assets/showcase/20_screentime.jpg": {
+      "sha256": "e78b7b6cf082edb2f538c81b177a3c0a0396066b86a2d79af71a033e588432ef",
+      "source": "development/docs/assets/showcase/20_screentime.jpg"
+    },
+    "docs/assets/showcase/21_appstore_today.jpg": {
+      "sha256": "f6fd1dcd33916f6dad29f3b638c2d7fe3c682edb81e94f965da17f6e24c27783",
+      "source": "development/docs/assets/showcase/21_appstore_today.jpg"
+    },
+    "docs/assets/showcase/22_settings_general.jpg": {
+      "sha256": "26c1adc8d15e870c30203de5e5c5b7bbc9dbadbc3d155da79a594cb55bde2594",
+      "source": "development/docs/assets/showcase/22_settings_general.jpg"
     },
     "docs/community/KERNEL.md": {
       "sha256": "9bb9c32d185b32a8c3ef8f37d147fd7b36fc4d2fb80c7d77314aae1325d6e3c7",
@@ -61,6 +162,48 @@
       "before_edit_sha256": "459703a5cbb5ad35c3a8c02d765e69318f55d82d70db3fb1e4f117feb8ec15ba",
       "sha256": "8910670a1aacc4d774d72895529e93cd74a6322cdcd0b31e0a7f42aaf4996c2f",
       "source": "nx789j-hakios-ios26@92b5132c22240d8662f24ece4df5a3ba10f95bf9/scripts/release/test_114g_guard.py"
+    },
+    "kernel/ath12k-w2-mcs-clamp.patch": {
+      "license_review": "BSD-3-Clause-Clear OR GPL-2.0 (elect BSD-3-Clause-Clear)",
+      "sha256": "6fafd8e356b8e91bcec96a9bb74291eba5eaa847ec39f415c59337affcfd8486",
+      "source": "diff from hakios-arm64e-dada ath12k-src vs live W2 MCS clamp",
+      "supplement_manifest_sha256": "712497fc8667863a0fc5a38bf58ad274ea1c5c7564f0486669331f7999d35a51"
+    },
+    "kernel/ath12k-w2-w4-summary.md": {
+      "license_review": "documentation",
+      "sha256": "74df1f69343e771d5c06cd8d818ba2f1fe56de60edf997f16f7c9ae4f651cd7a",
+      "source": "documented lineage & hashes (Stages 1-5)",
+      "supplement_manifest_sha256": "712497fc8667863a0fc5a38bf58ad274ea1c5c7564f0486669331f7999d35a51"
+    },
+    "kernel/build_usbcdc_12377.py": {
+      "license_review": "self-developed / pending-spdx",
+      "sha256": "728551b17183f88b196de73ce49c74bcfb523a50d27f83c5d159515f953346e3",
+      "source": "CLI/env-parameterized builder derived from build_usbcdc_w5.py",
+      "supplement_manifest_sha256": "712497fc8667863a0fc5a38bf58ad274ea1c5c7564f0486669331f7999d35a51"
+    },
+    "kernel/configure_unixnu_geometry.py": {
+      "license_review": "self-developed / pending-spdx",
+      "sha256": "d6c5dd39dd572d46c1a5bdd0f940de1b5b14fa5142085ad212e17c65bc5d999c",
+      "source": "oss-publish/nx789j-hakios-ios26@9722e0d:scripts/kernel/configure_unixnu_geometry.py",
+      "supplement_manifest_sha256": "712497fc8667863a0fc5a38bf58ad274ea1c5c7564f0486669331f7999d35a51"
+    },
+    "kernel/fix_iig_pac.sh": {
+      "license_review": "self-developed / pending-spdx",
+      "sha256": "28089dc89edcbfd4f68fbecaedf6e55e1993dcdbe642e610bcc51bd66fe4447a",
+      "source": "oss-publish/nx789j-hakios-ios26@9722e0d:scripts/kernel/fix_iig_pac.sh",
+      "supplement_manifest_sha256": "712497fc8667863a0fc5a38bf58ad274ea1c5c7564f0486669331f7999d35a51"
+    },
+    "kernel/usbcdc-w5-w10-sync.patch": {
+      "license_review": "BSD-2-Clause-Patent / pending review",
+      "sha256": "25232357f3649220148bae42e433cbdc01244f3e92905e4c229acd53f6e07c30",
+      "source": "diff syncing dev usbcdc/ to live W5-W10 usbcdc_src/",
+      "supplement_manifest_sha256": "712497fc8667863a0fc5a38bf58ad274ea1c5c7564f0486669331f7999d35a51"
+    },
+    "kernel/xnu-core-non-added-post-v76.patch": {
+      "license_review": "APSL-2.0 derivative (review required)",
+      "sha256": "e3ce09b54434d0737fc2781d26bdb5744da6418fb6fba6b041ee13724f7bb3cb",
+      "source": "diff of 4 non-security post-v76 core XNU edits vs local backups",
+      "supplement_manifest_sha256": "712497fc8667863a0fc5a38bf58ad274ea1c5c7564f0486669331f7999d35a51"
     },
     "loader/efi.h": {
       "sha256": "2e21f81ced392d908f25fa6ddb06a4c61b8d8cf518bca2c33c291c2b1b919170",
@@ -928,6 +1071,12 @@
       "source": "nx789j-hakios-ios26@92b5132c22240d8662f24ece4df5a3ba10f95bf9/userland/bluetool_nx789j.c",
       "source_vs_v76": "same"
     },
+    "userland/build_redwood_audio.sh": {
+      "license_review": "self-developed / pending-spdx",
+      "sha256": "fd0f35e939d889aa353c4d121e7e5b94e378202b9797826269d2d69d1de5b09f",
+      "source": "env-parameterized builder (safe owned mktemp WORK subdir)",
+      "supplement_manifest_sha256": "712497fc8667863a0fc5a38bf58ad274ea1c5c7564f0486669331f7999d35a51"
+    },
     "userland/cam3ad/bionic_cxa_guard.h": {
       "sha256": "574a1d64bd32373fa23ba71bce5bbcac0ee4da6f563af41490588807334d6f20",
       "source": "nx789j-hakios-ios26@92b5132c22240d8662f24ece4df5a3ba10f95bf9/userland/cam3ad/bionic_cxa_guard.h",
@@ -1178,10 +1327,52 @@
       "source": "nx789j-hakios-ios26@92b5132c22240d8662f24ece4df5a3ba10f95bf9/userland/lockdown_fix/rw_lockdown_fix_core.h",
       "source_vs_v76": "different-or-new"
     },
+    "userland/mtlb-compat/RedwoodMtlbCompat.c": {
+      "license_review": "MIT",
+      "sha256": "b2e45cbb49e829565e1e7b7ca4d0374f3ca2d8f2d324256139fc013a73264916",
+      "source": "nx789j-hakios-plus/modules/mtlb-compat/RedwoodMtlbCompat.c",
+      "supplement_manifest_sha256": "712497fc8667863a0fc5a38bf58ad274ea1c5c7564f0486669331f7999d35a51"
+    },
+    "userland/mtlb-compat/build.sh": {
+      "license_review": "MIT",
+      "sha256": "a8f83524db9e6534901307232ade966227fff73d1ddab49bcf66999db58e3631",
+      "source": "nx789j-hakios-plus/modules/mtlb-compat/build.sh (SDK env parameterized, safe owned mktemp WORK subdir)",
+      "supplement_manifest_sha256": "712497fc8667863a0fc5a38bf58ad274ea1c5c7564f0486669331f7999d35a51"
+    },
+    "userland/mtlb-compat/mtlb_llvm35_upgrade.c": {
+      "license_review": "MIT",
+      "sha256": "564479ec33e0e44b007ee41ee435a1e5d7455dbede50aa0be3635b01dd551ce7",
+      "source": "nx789j-hakios-plus/modules/mtlb-compat/mtlb_llvm35_upgrade.c",
+      "supplement_manifest_sha256": "712497fc8667863a0fc5a38bf58ad274ea1c5c7564f0486669331f7999d35a51"
+    },
+    "userland/mtlb-compat/mtlb_llvm35_upgrade.h": {
+      "license_review": "MIT",
+      "sha256": "385fd0b25dd2c1f508798435b3407d58104e43ef9e43d70fb626c9c1727b45f2",
+      "source": "nx789j-hakios-plus/modules/mtlb-compat/mtlb_llvm35_upgrade.h",
+      "supplement_manifest_sha256": "712497fc8667863a0fc5a38bf58ad274ea1c5c7564f0486669331f7999d35a51"
+    },
+    "userland/mtlb-compat/patch_redwood_metal.py": {
+      "license_review": "MIT",
+      "sha256": "7cad96c127f865ea03cd567f2d7ec221577394da51c38092a0dadb8371a5b2fe",
+      "source": "nx789j-hakios-plus/modules/mtlb-compat/patch_redwood_metal.py",
+      "supplement_manifest_sha256": "712497fc8667863a0fc5a38bf58ad274ea1c5c7564f0486669331f7999d35a51"
+    },
     "userland/nx789j_wifi_probe.c": {
       "sha256": "f705522bcad9dc5dd8bfd05cbc5166395155a7a79a634321c0abe0de2dc2be99",
       "source": "nx789j-hakios-ios26@92b5132c22240d8662f24ece4df5a3ba10f95bf9/userland/nx789j_wifi_probe.c",
       "source_vs_v76": "same"
+    },
+    "userland/poster-gallery-unlock/RedwoodPosterGallery.c": {
+      "license_review": "self-developed / pending-spdx",
+      "sha256": "9698df557eb6e27499a87a2456f60fc8e5958b62e8b0e40b3e870b4541ae63af",
+      "source": "poster-gallery-unlock/RedwoodPosterGallery.c",
+      "supplement_manifest_sha256": "712497fc8667863a0fc5a38bf58ad274ea1c5c7564f0486669331f7999d35a51"
+    },
+    "userland/poster-gallery-unlock/build_poster_gallery.sh": {
+      "license_review": "self-developed / pending-spdx",
+      "sha256": "d78e20af5bf0592de5040a94cd53e00df6547813dda7258164441e0b3b846003",
+      "source": "env-parameterized builder (safe owned mktemp WORK subdir)",
+      "supplement_manifest_sha256": "712497fc8667863a0fc5a38bf58ad274ea1c5c7564f0486669331f7999d35a51"
     },
     "userland/redmagic_control/RedMagicControl.m": {
       "sha256": "44d8cfe60f52ddf7d79bd16f271a3c1e6de06dd734f7e51c4b63b607cd6c0b52",
@@ -1202,6 +1393,96 @@
       "sha256": "c850e86661b8de5027931aea615c6bd714080f8dabfbc79e7dfc4c70eda46d67",
       "source": "nx789j-hakios-ios26@92b5132c22240d8662f24ece4df5a3ba10f95bf9/userland/redmagic_control/rw_gamespace_core.h",
       "source_vs_v76": "different-or-new"
+    },
+    "userland/switch-os/android/app/AndroidManifest.xml": {
+      "license_review": "MIT",
+      "sha256": "a65e00a0c4507f2888f1b7939b63075284ce1d2fcd3b1842f343d9ca4b71d2c6",
+      "source": "nx789j-hakios-plus/modules/switch-os/android/app/AndroidManifest.xml",
+      "supplement_manifest_sha256": "712497fc8667863a0fc5a38bf58ad274ea1c5c7564f0486669331f7999d35a51"
+    },
+    "userland/switch-os/android/app/res/drawable-xxhdpi/ic_tile.png": {
+      "license_review": "MIT",
+      "sha256": "367718783824e38bd6c5343a0e9da12dfb2f6211f8c5e1e6b4f655f2821df4e2",
+      "source": "nx789j-hakios-plus/modules/switch-os/android/app/res/drawable-xxhdpi/ic_tile.png",
+      "supplement_manifest_sha256": "712497fc8667863a0fc5a38bf58ad274ea1c5c7564f0486669331f7999d35a51"
+    },
+    "userland/switch-os/android/app/res/mipmap-xxhdpi/ic_launcher.png": {
+      "license_review": "MIT",
+      "sha256": "c0c606519fd73f9fcaed0bc43eca5d671ef0b9cf753d135473b13a52155afca1",
+      "source": "nx789j-hakios-plus/modules/switch-os/android/app/res/mipmap-xxhdpi/ic_launcher.png",
+      "supplement_manifest_sha256": "712497fc8667863a0fc5a38bf58ad274ea1c5c7564f0486669331f7999d35a51"
+    },
+    "userland/switch-os/android/app/src/com/nx789j/switchios/MainActivity.java": {
+      "license_review": "MIT",
+      "sha256": "e4f69e2ffb52b9ade65cda9b6e1c0bd4614a9303fb64311913ace74383d8b38a",
+      "source": "nx789j-hakios-plus/modules/switch-os/android/app/src/com/nx789j/switchios/MainActivity.java",
+      "supplement_manifest_sha256": "712497fc8667863a0fc5a38bf58ad274ea1c5c7564f0486669331f7999d35a51"
+    },
+    "userland/switch-os/android/app/src/com/nx789j/switchios/SwitchIosTileService.java": {
+      "license_review": "MIT",
+      "sha256": "6c9fcba62b6e3b99fb84de6c25ccf0f2a816874cf229b795f36c687019228aa4",
+      "source": "nx789j-hakios-plus/modules/switch-os/android/app/src/com/nx789j/switchios/SwitchIosTileService.java",
+      "supplement_manifest_sha256": "712497fc8667863a0fc5a38bf58ad274ea1c5c7564f0486669331f7999d35a51"
+    },
+    "userland/switch-os/android/build.sh": {
+      "license_review": "MIT",
+      "sha256": "462bbdc18747e4c32d90c37bdd158ca5d5c5376f0e6101443e23c80b698c9168",
+      "source": "nx789j-hakios-plus/modules/switch-os/android/build.sh",
+      "supplement_manifest_sha256": "712497fc8667863a0fc5a38bf58ad274ea1c5c7564f0486669331f7999d35a51"
+    },
+    "userland/switch-os/android/nx_clamp_slot_a.c": {
+      "license_review": "MIT",
+      "sha256": "b492bae494a20ea5bacecd8b51c5da43d8026a5e2db90fa704d6240775213196",
+      "source": "nx789j-hakios-plus/modules/switch-os/android/nx_clamp_slot_a.c",
+      "supplement_manifest_sha256": "712497fc8667863a0fc5a38bf58ad274ea1c5c7564f0486669331f7999d35a51"
+    },
+    "userland/switch-os/android/nx_switch_ios.sh": {
+      "license_review": "MIT",
+      "sha256": "54eb5db6ee47f525fe5bf00891c6557871a727ddcfb72a063ed8fb19134bc727",
+      "source": "nx789j-hakios-plus/modules/switch-os/android/nx_switch_ios.sh",
+      "supplement_manifest_sha256": "712497fc8667863a0fc5a38bf58ad274ea1c5c7564f0486669331f7999d35a51"
+    },
+    "userland/switch-os/ios/AppIcon60x60@2x.png": {
+      "license_review": "MIT",
+      "sha256": "16a0e8255e733965cb43fee4a31e69d1c02cf221c2316ace6ea66fff9a4ee39e",
+      "source": "nx789j-hakios-plus/modules/switch-os/ios/AppIcon60x60@2x.png",
+      "supplement_manifest_sha256": "712497fc8667863a0fc5a38bf58ad274ea1c5c7564f0486669331f7999d35a51"
+    },
+    "userland/switch-os/ios/AppIcon60x60@3x.png": {
+      "license_review": "MIT",
+      "sha256": "1d796ece9860b2440bdb022de1797aba05656885e92465a3390bfd7b6b86a72a",
+      "source": "nx789j-hakios-plus/modules/switch-os/ios/AppIcon60x60@3x.png",
+      "supplement_manifest_sha256": "712497fc8667863a0fc5a38bf58ad274ea1c5c7564f0486669331f7999d35a51"
+    },
+    "userland/switch-os/ios/Info.plist": {
+      "license_review": "MIT",
+      "sha256": "8af373f1c5d598298c736b54ae264ac121bb70b51d2e069a1b55287acfb0a475",
+      "source": "nx789j-hakios-plus/modules/switch-os/ios/Info.plist",
+      "supplement_manifest_sha256": "712497fc8667863a0fc5a38bf58ad274ea1c5c7564f0486669331f7999d35a51"
+    },
+    "userland/switch-os/ios/SwitchToAndroid.m": {
+      "license_review": "MIT",
+      "sha256": "83661fe2db34d3717236b788ea5f2feafe62a20b8094441622ef18b04db5ab4a",
+      "source": "nx789j-hakios-plus/modules/switch-os/ios/SwitchToAndroid.m",
+      "supplement_manifest_sha256": "712497fc8667863a0fc5a38bf58ad274ea1c5c7564f0486669331f7999d35a51"
+    },
+    "userland/switch-os/ios/build.sh": {
+      "license_review": "MIT",
+      "sha256": "38dcec7e4f233d894ff906c3c219446502569624bee6803f1366182fa5f1625c",
+      "source": "nx789j-hakios-plus/modules/switch-os/ios/build.sh (iPhoneOS.xnu.sdk hint, safe owned mktemp WORK subdir)",
+      "supplement_manifest_sha256": "712497fc8667863a0fc5a38bf58ad274ea1c5c7564f0486669331f7999d35a51"
+    },
+    "userland/switch-os/ios/entitlements.plist": {
+      "license_review": "MIT",
+      "sha256": "bb047546f4131572ec0ab11e4d765ff0c8c891cd113eb50110a43bb499d74ba3",
+      "source": "nx789j-hakios-plus/modules/switch-os/ios/entitlements.plist",
+      "supplement_manifest_sha256": "712497fc8667863a0fc5a38bf58ad274ea1c5c7564f0486669331f7999d35a51"
+    },
+    "userland/switch-os/ios/nx_reboot_android.c": {
+      "license_review": "MIT",
+      "sha256": "8d26953ee628867684c75e9e098f44859c619f5555569bbdff4a4f0cac40c0bb",
+      "source": "nx789j-hakios-plus/modules/switch-os/ios/nx_reboot_android.c",
+      "supplement_manifest_sha256": "712497fc8667863a0fc5a38bf58ad274ea1c5c7564f0486669331f7999d35a51"
     },
     "userland/tweak_fpsmeter.m": {
       "sha256": "1d100d635c06eb58a187b13a0c151eb6c8a7bcba42299a70c38ac5bbe2508e8f",

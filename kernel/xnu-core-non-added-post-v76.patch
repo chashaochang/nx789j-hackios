@@ -1,0 +1,88 @@
+diff --git a/osfmk/arm/pmap/pmap.h b/osfmk/arm/pmap/pmap.h
+--- a/osfmk/arm/pmap/pmap.h
++++ b/osfmk/arm/pmap/pmap.h
+@@ -122,7 +122,7 @@
+  * 2 GB device (8 pages); 20 pages cover 8 GB, enough for a boot image of
+  * several GB next to the kernel.
+  */
+-#define BOOTSTRAP_TABLE_SIZE (ARM_PGBYTES * 20)
++#define BOOTSTRAP_TABLE_SIZE (ARM_PGBYTES * 36)
+ #endif /* defined(ARM_LARGE_MEMORY) */
+ 
+ typedef uint64_t tt_entry_t; /* translation table entry type */
+diff --git a/bsd/netinet/tcp_usrreq.c b/bsd/netinet/tcp_usrreq.c
+--- a/bsd/netinet/tcp_usrreq.c
++++ b/bsd/netinet/tcp_usrreq.c
+@@ -2150,6 +2150,8 @@
+ 	return 0;
+ }
+ 
++extern int redwood_usb_mux_is_owner_pid(int pid);
++
+ static int
+ tcp_lookup_peer_pid_locked(struct socket *so, pid_t *out_pid)
+ {
+@@ -2972,6 +2974,9 @@
+ 			pid_t   pid;
+ 			error = tcp_lookup_peer_pid_locked(so, &pid);
+ 			if (error == 0) {
++				if (pid > 0 && redwood_usb_mux_is_owner_pid((int)pid)) {
++					pid = 0;
++				}
+ 				error = sooptcopyout(sopt, &pid, sizeof(pid));
+ 			}
+ 			goto done;
+diff --git a/bsd/conf/files b/bsd/conf/files
+--- a/bsd/conf/files
++++ b/bsd/conf/files
+@@ -109,6 +109,7 @@
+ 
+ bsd/dev/monotonic.c         optional config_cpu_counters
+ bsd/dev/redwood_input.c	standard
++bsd/dev/redwood_edgeback.c	standard
+ bsd/dev/nx789j_iris_hfi.c	standard
+ bsd/dev/nx789j_spectra.c	standard
+ bsd/dev/nx789j_spectra_hw.c	standard
+@@ -162,6 +163,7 @@
+ bsd/dev/hakios_ipa_v55.c	standard
+ bsd/dev/redwood_rtc.c	standard
+ bsd/dev/redwood_rm_fan.c	standard
++bsd/dev/nx789j_rgb.c	standard
+ bsd/dev/redwood_bt.c	standard
+ bsd/dev/redwood_sensors.c	standard
+ bsd/dev/redwood_gps.c	standard
+diff --git a/osfmk/arm64/loader_return.c b/osfmk/arm64/loader_return.c
+--- a/osfmk/arm64/loader_return.c
++++ b/osfmk/arm64/loader_return.c
+@@ -61,6 +61,7 @@
+ extern void redwood_haptic_quiesce(void);
+ extern void redwood_torch_quiesce(void);
+ extern void redwood_rm_fan_quiesce(void);
++extern void nx789j_rgb_quiesce(void);
+ extern void redwood_camera_quiesce(void);
+ extern void redwood_mic_quiesce(void);
+ extern void hakios_dada_audio_quiesce(void);
+@@ -570,6 +571,7 @@
+ 	redwood_haptic_quiesce();       /* the vibration motor's chip back into reset, if it was let out */
+ 	redwood_torch_quiesce();        /* the flashlight off, if it was lit */
+ 	redwood_rm_fan_quiesce();       /* the cooling fan off, if it was spinning */
++	nx789j_rgb_quiesce();           /* AW22127 RGB LED reset low (GPIO173) */
+ 	redwood_camera_quiesce();       /* the camera powered down, if it was powered up */
+ 	redwood_mic_quiesce();          /* (what the microphones' path did, said again: it happens in the log's middle) */
+ 	hakios_dada_audio_quiesce();    /* WCD9395 micbias/TX quiesce if dadamic=2/3 was active */
+@@ -640,6 +642,7 @@
+ 		redwood_adsp_stop();
+ 		redwood_torch_quiesce();
+ 		redwood_rm_fan_quiesce();
++		nx789j_rgb_quiesce();
+ 		if (redwood_fingerprint_quiesce != NULL) {
+ 			redwood_fingerprint_quiesce();
+ 		}
+@@ -678,6 +681,7 @@
+ 		redwood_haptic_quiesce();
+ 		redwood_torch_quiesce();
+ 		redwood_rm_fan_quiesce();
++		nx789j_rgb_quiesce();
+ 		redwood_camera_quiesce();
+ 		redwood_mic_quiesce();
+ 		hakios_dada_audio_quiesce();

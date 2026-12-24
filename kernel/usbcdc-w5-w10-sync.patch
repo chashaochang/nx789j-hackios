@@ -1,0 +1,2115 @@
+diff --git a/include/QcomXnuUsbDebug.h b/include/QcomXnuUsbDebug.h
+--- a/include/QcomXnuUsbDebug.h
++++ b/include/QcomXnuUsbDebug.h
+@@ -261,6 +261,46 @@
+ int qcom_usb_mtp_send_event(const void *bytes, size_t len);
+ void qcom_usb_mtp_get_stats(struct qcom_usb_mtp_stats *out);
+ 
++/* Wave-5 Apple USB Device Mode (0x05AC:0x12A8) USBMux Bulk pipe + safe runtime mode switch. */
++#define QCOM_USB_MODE_DEBUG 0u
++#define QCOM_USB_MODE_APPLE 1u
++
++struct qcom_usb_mux_stats {
++    uint32_t mode;
++    uint32_t apple_mode;
++    uint32_t enabled;
++    uint32_t active;
++    uint32_t max_packet;
++    uint32_t generation;
++    uint32_t rx_ring_used;
++    uint32_t tx_ring_used;
++    uint64_t rx_bytes;
++    uint64_t tx_bytes;
++    uint64_t resets;
++    uint64_t drops;
++};
++typedef void (*qcom_usb_mux_callback)(void);
++void qcom_usb_mux_set_callbacks(qcom_usb_mux_callback on_io, qcom_usb_mux_callback wake_worker);
++size_t qcom_usb_mux_read(void *bytes, size_t count);
++size_t qcom_usb_mux_write(const void *bytes, size_t count);
++size_t qcom_usb_mux_rx_pending(void);
++size_t qcom_usb_mux_tx_free(void);
++size_t qcom_usb_mux_tx_pending(void);
++int qcom_usb_mux_tx_idle(void);
++int qcom_usb_mux_enabled(void);
++int qcom_usb_mux_active(void);
++uint32_t qcom_usb_mux_max_packet(void);
++uint32_t qcom_usb_mux_generation(void);
++void qcom_usb_mux_flush(void);
++void qcom_usb_mux_request_zlp(void);
++void qcom_usb_mux_get_stats(struct qcom_usb_mux_stats *out);
++uint32_t qcom_usb_get_mode(void);
++uint32_t qcom_usb_get_apple_ncm(void);
++void qcom_usb_set_apple_ncm(uint32_t enable);
++int qcom_usb_set_apple_serial(const char *serial);
++int qcom_usb_mode_switch_begin(void);
++int qcom_usb_mode_switch_finish(uint32_t mode);
++
+ #ifdef __cplusplus
+ }
+ #endif
+diff --git a/kernel/QcomXnuUsbDebug.c b/kernel/QcomXnuUsbDebug.c
+--- a/kernel/QcomXnuUsbDebug.c
++++ b/kernel/QcomXnuUsbDebug.c
+@@ -60,8 +60,12 @@
+ static uint8_t usb_context[NATIVE_CONTEXT_BYTES] __attribute__((aligned(DWC3_CONTEXT_ALIGNMENT)));
+ static volatile unsigned int usb_busy;
+ static volatile unsigned int usb_host_suspended;
++static volatile unsigned int usb_mode_switching;
+ static volatile unsigned int usb_irq_armed;
+ static volatile unsigned int usb_ncm_fallback_locked;
++static volatile uint32_t usb_current_mode = QCOM_USB_MODE_DEBUG;
++static volatile uint32_t usb_apple_ncm_enable = 0u;
++static char usb_apple_serial[48] = "000087500000789A00000001";
+ static qcom_usb_irq_quiesce_cb usb_irq_quiesce_cb;
+ static volatile unsigned int usb_diag_enabled, usb_diag_checkpoint, usb_diag_resetting, usb_diag_target;
+ static volatile unsigned int usb_diag_mode, usb_diag_polling;
+@@ -108,6 +112,8 @@
+ static void ncm_mark_down_owned(void);
+ static void mtp_sync_init_owned(void);
+ static void mtp_mark_down_owned(void);
++static void mux_sync_init_owned(void);
++static void mux_mark_down_owned(void);
+ #if !QUD_LOADER_RETURN_REBOOT
+ static int qcom_usb_control_halt_restart(unsigned int type);
+ #endif
+@@ -1366,7 +1372,8 @@
+     int ret;
+     unsigned int log_moved;
+     if (log_moved_out) *log_moved_out = 0u;
+-    if (native.status.phase != QCOM_USB_DEBUG_ACTIVE) return 0;
++    if (native.status.phase != QCOM_USB_DEBUG_ACTIVE ||
++        __atomic_load_n(&usb_mode_switching, __ATOMIC_ACQUIRE) != 0u) return 0;
+     log_moved = backlog_drain_owned();
+     if (log_moved_out) *log_moved_out = log_moved;
+     loss_notice_owned();
+@@ -1776,7 +1783,8 @@
+     if (!bytes || !count || native.status.phase == QCOM_USB_DEBUG_DISABLED ||
+         native.status.phase == QCOM_USB_DEBUG_STOPPED) return 0;
+     accepted = backlog_write(bytes, count);
+-    if (__atomic_load_n(&usb_host_suspended, __ATOMIC_ACQUIRE)) return accepted;
++    if (__atomic_load_n(&usb_host_suspended, __ATOMIC_ACQUIRE) ||
++        __atomic_load_n(&usb_mode_switching, __ATOMIC_ACQUIRE)) return accepted;
+     if (native.status.phase != QCOM_USB_DEBUG_ACTIVE || !acquire(&flags)) return accepted;
+     if (native.status.phase == QCOM_USB_DEBUG_ACTIVE) {
+         if (usb_diag_enabled || !__atomic_load_n(&usb_irq_armed, __ATOMIC_ACQUIRE) ||
+@@ -1812,7 +1820,8 @@
+     if (native.status.phase == QCOM_USB_DEBUG_DISABLED ||
+         native.status.phase == QCOM_USB_DEBUG_STOPPED) return;
+     (void)backlog_write(&c, 1);
+-    if (__atomic_load_n(&usb_host_suspended, __ATOMIC_ACQUIRE)) return;
++    if (__atomic_load_n(&usb_host_suspended, __ATOMIC_ACQUIRE) ||
++        __atomic_load_n(&usb_mode_switching, __ATOMIC_ACQUIRE)) return;
+     if (native.status.phase != QCOM_USB_DEBUG_ACTIVE) return;
+     if (!qcom_usb_putc_should_poll(c, usb_diag_enabled, backlog_pending_total())) return;
+     if (!acquire(&flags)) return;
+@@ -2780,24 +2789,34 @@
+     return h - t;
+ }
+ 
+-static void mtp_rx_apply_floor_consumer(void)
+-{
+-    uint32_t t = __atomic_load_n(&usb_mtp_rx_spsc.tail, __ATOMIC_RELAXED);
+-    uint32_t fl = __atomic_load_n(&usb_mtp_rx_floor, __ATOMIC_ACQUIRE);
++static void pipe_rx_apply_floor(struct qud_mtp_spsc *r, volatile uint32_t *floor)
++{
++    uint32_t t = __atomic_load_n(&r->tail, __ATOMIC_RELAXED);
++    uint32_t fl = __atomic_load_n(floor, __ATOMIC_ACQUIRE);
+     if ((int32_t)(fl - t) > 0) {
+-        __atomic_store_n(&usb_mtp_rx_spsc.tail, fl, __ATOMIC_RELEASE);
+-    }
+-}
+-
+-static size_t mtp_rx_pending_effective(void)
+-{
+-    uint32_t h = __atomic_load_n(&usb_mtp_rx_spsc.head, __ATOMIC_ACQUIRE);
+-    uint32_t t = __atomic_load_n(&usb_mtp_rx_spsc.tail, __ATOMIC_ACQUIRE);
+-    uint32_t fl = __atomic_load_n(&usb_mtp_rx_floor, __ATOMIC_ACQUIRE);
++        __atomic_store_n(&r->tail, fl, __ATOMIC_RELEASE);
++    }
++}
++
++static size_t pipe_rx_pending_effective(const struct qud_mtp_spsc *r, const volatile uint32_t *floor)
++{
++    uint32_t h = __atomic_load_n(&r->head, __ATOMIC_ACQUIRE);
++    uint32_t t = __atomic_load_n(&r->tail, __ATOMIC_ACQUIRE);
++    uint32_t fl = __atomic_load_n(floor, __ATOMIC_ACQUIRE);
+     if ((int32_t)(fl - t) > 0 && (int32_t)(h - fl) >= 0) {
+         t = fl;
+     }
+     return (size_t)(h - t);
++}
++
++static void mtp_rx_apply_floor_consumer(void)
++{
++    pipe_rx_apply_floor(&usb_mtp_rx_spsc, &usb_mtp_rx_floor);
++}
++
++static size_t mtp_rx_pending_effective(void)
++{
++    return pipe_rx_pending_effective(&usb_mtp_rx_spsc, &usb_mtp_rx_floor);
+ }
+ 
+ static void mtp_sync_status_code_owned(void)
+@@ -3110,6 +3129,255 @@
+     return moved;
+ }
+ 
++/* ---- Wave-5 Apple USB Device Mode (0x05AC:0x12A8) USBMux cross-CPU lock-free pipes ---- */
++static struct qud_mtp_spsc usb_mux_rx_spsc;
++static struct qud_mtp_spsc usb_mux_tx_spsc;
++static volatile uint32_t usb_mux_rx_floor;
++static volatile uint32_t usb_mux_enabled_flag;
++static volatile uint32_t usb_mux_active_flag;
++static volatile uint32_t usb_mux_mps_cached = 512u;
++static volatile uint32_t usb_mux_gen_cached;
++static volatile uint32_t usb_mux_tx_idle_flag = 1u;
++static volatile uint32_t usb_mux_tx_ready_flag;
++static volatile uint32_t usb_mux_zlp_req;
++static volatile uint32_t usb_mux_tx_flush_req;
++static uint32_t usb_mux_tx_flush_ack;
++static uint32_t usb_mux_tx_commit_retries;
++static volatile uint64_t usb_mux_rx_bytes_cached;
++static volatile uint64_t usb_mux_tx_bytes_cached;
++static volatile uint64_t usb_mux_resets_cached;
++static volatile uint64_t usb_mux_drops_cached;
++static qcom_usb_mux_callback usb_mux_on_io_cb;
++static qcom_usb_mux_callback usb_mux_wake_worker_cb;
++
++void qcom_usb_mux_set_callbacks(qcom_usb_mux_callback on_io, qcom_usb_mux_callback wake_worker)
++{
++    __atomic_store_n(&usb_mux_on_io_cb, on_io, __ATOMIC_RELEASE);
++    __atomic_store_n(&usb_mux_wake_worker_cb, wake_worker, __ATOMIC_RELEASE);
++}
++
++size_t qcom_usb_mux_read(void *bytes, size_t count)
++{
++    size_t got;
++    if (!bytes || !count) return 0u;
++    pipe_rx_apply_floor(&usb_mux_rx_spsc, &usb_mux_rx_floor);
++    got = mtp_spsc_pop(&usb_mux_rx_spsc, (uint8_t *)bytes, count);
++    if (got) {
++        qcom_usb_mux_callback wake = __atomic_load_n(&usb_mux_wake_worker_cb, __ATOMIC_ACQUIRE);
++        if (wake) wake();
++    }
++    return got;
++}
++
++size_t qcom_usb_mux_write(const void *bytes, size_t count)
++{
++    size_t put;
++    if (!bytes || !count || !__atomic_load_n(&usb_mux_active_flag, __ATOMIC_ACQUIRE)) return 0u;
++    put = mtp_spsc_push(&usb_mux_tx_spsc, (const uint8_t *)bytes, count);
++    if (put) {
++        __atomic_store_n(&usb_mux_tx_idle_flag, 0u, __ATOMIC_RELEASE);
++        qcom_usb_mux_callback wake = __atomic_load_n(&usb_mux_wake_worker_cb, __ATOMIC_ACQUIRE);
++        if (wake) wake();
++    }
++    return put;
++}
++
++size_t qcom_usb_mux_rx_pending(void) { return pipe_rx_pending_effective(&usb_mux_rx_spsc, &usb_mux_rx_floor); }
++size_t qcom_usb_mux_tx_free(void)    { return mtp_spsc_free(&usb_mux_tx_spsc); }
++size_t qcom_usb_mux_tx_pending(void) { return mtp_spsc_used(&usb_mux_tx_spsc); }
++
++int qcom_usb_mux_tx_idle(void)
++{
++    if (mtp_spsc_used(&usb_mux_tx_spsc) != 0u) return 0;
++    if (__atomic_load_n(&usb_mux_zlp_req, __ATOMIC_ACQUIRE) != 0u) return 0;
++    return __atomic_load_n(&usb_mux_tx_idle_flag, __ATOMIC_ACQUIRE) != 0u ? 1 : 0;
++}
++
++int qcom_usb_mux_enabled(void)      { return (int)__atomic_load_n(&usb_mux_enabled_flag, __ATOMIC_ACQUIRE); }
++int qcom_usb_mux_active(void)       { return (int)__atomic_load_n(&usb_mux_active_flag, __ATOMIC_ACQUIRE); }
++uint32_t qcom_usb_mux_max_packet(void) { return __atomic_load_n(&usb_mux_mps_cached, __ATOMIC_ACQUIRE); }
++uint32_t qcom_usb_mux_generation(void) { return __atomic_load_n(&usb_mux_gen_cached, __ATOMIC_ACQUIRE); }
++
++void qcom_usb_mux_flush(void)
++{
++    uint32_t h = __atomic_load_n(&usb_mux_rx_spsc.head, __ATOMIC_ACQUIRE);
++    __atomic_store_n(&usb_mux_rx_spsc.tail, h, __ATOMIC_RELEASE);
++    __atomic_store_n(&usb_mux_rx_floor, h, __ATOMIC_RELEASE);
++    __atomic_store_n(&usb_mux_zlp_req, 0u, __ATOMIC_RELEASE);
++    (void)__atomic_add_fetch(&usb_mux_tx_flush_req, 1u, __ATOMIC_RELEASE);
++    qcom_usb_mux_callback wake = __atomic_load_n(&usb_mux_wake_worker_cb, __ATOMIC_ACQUIRE);
++    if (wake) wake();
++}
++
++void qcom_usb_mux_request_zlp(void)
++{
++    if (!__atomic_load_n(&usb_mux_active_flag, __ATOMIC_ACQUIRE)) return;
++    __atomic_store_n(&usb_mux_tx_idle_flag, 0u, __ATOMIC_RELEASE);
++    __atomic_store_n(&usb_mux_zlp_req, 1u, __ATOMIC_RELEASE);
++    qcom_usb_mux_callback wake = __atomic_load_n(&usb_mux_wake_worker_cb, __ATOMIC_ACQUIRE);
++    if (wake) wake();
++}
++
++void qcom_usb_mux_get_stats(struct qcom_usb_mux_stats *out)
++{
++    if (!out) return;
++    bytes_zero(out, sizeof(*out));
++    out->mode = __atomic_load_n(&usb_current_mode, __ATOMIC_ACQUIRE);
++    out->apple_mode = native.core_initialized ? (uint32_t)dwc3_apple_mode(native.core) :
++                      (out->mode == QCOM_USB_MODE_APPLE ? 1u : 0u);
++    out->enabled = __atomic_load_n(&usb_mux_enabled_flag, __ATOMIC_ACQUIRE);
++    out->active = __atomic_load_n(&usb_mux_active_flag, __ATOMIC_ACQUIRE);
++    out->max_packet = __atomic_load_n(&usb_mux_mps_cached, __ATOMIC_ACQUIRE);
++    out->generation = __atomic_load_n(&usb_mux_gen_cached, __ATOMIC_ACQUIRE);
++    out->rx_ring_used = (uint32_t)pipe_rx_pending_effective(&usb_mux_rx_spsc, &usb_mux_rx_floor);
++    out->tx_ring_used = (uint32_t)mtp_spsc_used(&usb_mux_tx_spsc);
++    out->rx_bytes = __atomic_load_n(&usb_mux_rx_bytes_cached, __ATOMIC_RELAXED);
++    out->tx_bytes = __atomic_load_n(&usb_mux_tx_bytes_cached, __ATOMIC_RELAXED);
++    out->resets = __atomic_load_n(&usb_mux_resets_cached, __ATOMIC_RELAXED);
++    out->drops = __atomic_load_n(&usb_mux_drops_cached, __ATOMIC_RELAXED);
++}
++
++static void mux_sync_init_owned(void)
++{
++    struct dwc3_mux_stats st;
++    if (!native.core_initialized) return;
++    dwc3_mux_get_stats(native.core, &st);
++    __atomic_store_n(&usb_mux_enabled_flag, st.enabled, __ATOMIC_RELEASE);
++    __atomic_store_n(&usb_mux_active_flag, st.active, __ATOMIC_RELEASE);
++    __atomic_store_n(&usb_mux_mps_cached, st.max_packet ? st.max_packet : 512u, __ATOMIC_RELEASE);
++    __atomic_store_n(&usb_mux_gen_cached, st.generation + usb_resume_epoch, __ATOMIC_RELEASE);
++    __atomic_store_n(&usb_mux_tx_idle_flag, 1u, __ATOMIC_RELEASE);
++    __atomic_store_n(&usb_mux_tx_ready_flag, dwc3_mux_tx_can_submit(native.core) ? 1u : 0u, __ATOMIC_RELEASE);
++    __atomic_store_n(&usb_mux_rx_floor, __atomic_load_n(&usb_mux_rx_spsc.head, __ATOMIC_RELAXED), __ATOMIC_RELEASE);
++    usb_mux_tx_commit_retries = 0u;
++}
++
++static void mux_mark_down_owned(void)
++{
++    uint32_t h = __atomic_load_n(&usb_mux_tx_spsc.head, __ATOMIC_ACQUIRE);
++    __atomic_store_n(&usb_mux_tx_spsc.tail, h, __ATOMIC_RELEASE);
++    __atomic_store_n(&usb_mux_rx_floor, __atomic_load_n(&usb_mux_rx_spsc.head, __ATOMIC_RELAXED), __ATOMIC_RELEASE);
++    __atomic_store_n(&usb_mux_zlp_req, 0u, __ATOMIC_RELEASE);
++    __atomic_store_n(&usb_mux_active_flag, 0u, __ATOMIC_RELEASE);
++    __atomic_store_n(&usb_mux_tx_idle_flag, 1u, __ATOMIC_RELEASE);
++    __atomic_store_n(&usb_mux_tx_ready_flag, 0u, __ATOMIC_RELEASE);
++    usb_mux_tx_commit_retries = 0u;
++}
++
++static unsigned int service_mux_pipe_owned(unsigned int *event_out)
++{
++    struct dwc3_mux_stats st;
++    unsigned int moved = 0u;
++    uint32_t prev_active, prev_gen, prev_idle, flush_req, now_idle, cur_gen;
++
++    if (!native.core_initialized) return 0u;
++    dwc3_mux_get_stats(native.core, &st);
++    cur_gen = st.generation + usb_resume_epoch;
++
++    prev_active = __atomic_load_n(&usb_mux_active_flag, __ATOMIC_RELAXED);
++    prev_gen = __atomic_load_n(&usb_mux_gen_cached, __ATOMIC_RELAXED);
++    prev_idle = __atomic_load_n(&usb_mux_tx_idle_flag, __ATOMIC_RELAXED);
++
++    __atomic_store_n(&usb_mux_enabled_flag, st.enabled, __ATOMIC_RELEASE);
++    __atomic_store_n(&usb_mux_active_flag, st.active, __ATOMIC_RELEASE);
++    __atomic_store_n(&usb_mux_mps_cached, st.max_packet ? st.max_packet : 512u, __ATOMIC_RELEASE);
++    __atomic_store_n(&usb_mux_gen_cached, cur_gen, __ATOMIC_RELEASE);
++    __atomic_store_n(&usb_mux_rx_bytes_cached, st.rx_bytes, __ATOMIC_RELAXED);
++    __atomic_store_n(&usb_mux_tx_bytes_cached, st.tx_bytes, __ATOMIC_RELAXED);
++    __atomic_store_n(&usb_mux_resets_cached, st.resets, __ATOMIC_RELAXED);
++    __atomic_store_n(&usb_mux_drops_cached, st.drops, __ATOMIC_RELAXED);
++
++    if (prev_active != st.active || prev_gen != cur_gen) {
++        if (event_out) *event_out = 1u;
++    }
++
++    flush_req = __atomic_load_n(&usb_mux_tx_flush_req, __ATOMIC_ACQUIRE);
++    if (flush_req != usb_mux_tx_flush_ack || !st.active || prev_gen != cur_gen) {
++        uint32_t h = __atomic_load_n(&usb_mux_tx_spsc.head, __ATOMIC_ACQUIRE);
++        if (__atomic_load_n(&usb_mux_tx_spsc.tail, __ATOMIC_RELAXED) != h) {
++            __atomic_store_n(&usb_mux_tx_spsc.tail, h, __ATOMIC_RELEASE);
++        }
++        if (flush_req != usb_mux_tx_flush_ack || prev_gen != cur_gen) {
++            uint32_t rh = __atomic_load_n(&usb_mux_rx_spsc.head, __ATOMIC_RELAXED);
++            __atomic_store_n(&usb_mux_rx_floor, rh, __ATOMIC_RELEASE);
++        }
++        __atomic_store_n(&usb_mux_zlp_req, 0u, __ATOMIC_RELEASE);
++        usb_mux_tx_flush_ack = flush_req;
++        usb_mux_tx_commit_retries = 0u;
++    }
++
++    if (!st.active) {
++        __atomic_store_n(&usb_mux_tx_idle_flag, 1u, __ATOMIC_RELEASE);
++        __atomic_store_n(&usb_mux_tx_ready_flag, 0u, __ATOMIC_RELEASE);
++        usb_mux_tx_commit_retries = 0u;
++        return 0u;
++    }
++
++    if (dwc3_mux_rx_ready(native.core)) {
++        uint32_t rx_len = 0u;
++        const uint8_t *rx_buf = dwc3_mux_rx_peek(native.core, &rx_len);
++        if (rx_buf && rx_len > 0u) {
++            if (mtp_spsc_free(&usb_mux_rx_spsc) >= rx_len) {
++                (void)mtp_spsc_push(&usb_mux_rx_spsc, rx_buf, rx_len);
++                dwc3_mux_rx_consume(native.core);
++                moved = 1u;
++            }
++            if (event_out) *event_out = 1u;
++        }
++    }
++
++    if (dwc3_mux_tx_can_submit(native.core)) {
++        size_t avail = mtp_spsc_used(&usb_mux_tx_spsc);
++        if (avail > 0u) {
++            uint32_t cap = 0u;
++            uint8_t *tx_buf = dwc3_mux_tx_buffer(native.core, &cap);
++            if (tx_buf && cap > 0u) {
++                uint32_t t0 = 0u;
++                size_t want = avail < cap ? avail : cap;
++                size_t got = mtp_spsc_peek(&usb_mux_tx_spsc, tx_buf, want, &t0);
++                if (got > 0u) {
++                    if (dwc3_mux_tx_commit(native.core, (uint32_t)got) == 0) {
++                        __atomic_store_n(&usb_mux_tx_spsc.tail, t0 + (uint32_t)got, __ATOMIC_RELEASE);
++                        usb_mux_tx_commit_retries = 0u;
++                        moved = 1u;
++                        if (event_out) *event_out = 1u;
++                    } else if (++usb_mux_tx_commit_retries >= QUD_MTP_COMMIT_MAX_RETRIES) {
++                        __atomic_store_n(&usb_mux_tx_spsc.tail, t0 + (uint32_t)got, __ATOMIC_RELEASE);
++                        usb_mux_tx_commit_retries = 0u;
++                    }
++                }
++            }
++        } else if (__atomic_load_n(&usb_mux_zlp_req, __ATOMIC_ACQUIRE) != 0u) {
++            if (dwc3_mux_tx_queue_zlp(native.core) == 0) {
++                __atomic_store_n(&usb_mux_zlp_req, 0u, __ATOMIC_RELEASE);
++                usb_mux_tx_commit_retries = 0u;
++                moved = 1u;
++            } else if (++usb_mux_tx_commit_retries >= QUD_MTP_COMMIT_MAX_RETRIES) {
++                __atomic_store_n(&usb_mux_zlp_req, 0u, __ATOMIC_RELEASE);
++                usb_mux_tx_commit_retries = 0u;
++            }
++        }
++    }
++
++    now_idle = (mtp_spsc_used(&usb_mux_tx_spsc) == 0u &&
++                __atomic_load_n(&usb_mux_zlp_req, __ATOMIC_ACQUIRE) == 0u &&
++                dwc3_mux_tx_idle(native.core)) ? 1u : 0u;
++    __atomic_store_n(&usb_mux_tx_idle_flag, now_idle, __ATOMIC_RELEASE);
++    {
++        uint32_t can_tx = dwc3_mux_tx_can_submit(native.core) ? 1u : 0u;
++        __atomic_store_n(&usb_mux_tx_ready_flag, can_tx, __ATOMIC_SEQ_CST);
++        if (can_tx && usb_mux_tx_commit_retries == 0u &&
++            (mtp_spsc_used(&usb_mux_tx_spsc) > 0u ||
++             __atomic_load_n(&usb_mux_zlp_req, __ATOMIC_ACQUIRE) != 0u)) {
++            moved = 1u;
++        }
++    }
++    if (!prev_idle && now_idle && event_out) {
++        *event_out = 1u;
++    }
++    return moved;
++}
++
+ void qcom_usb_debug_poll(void)
+ {
+     uint64_t flags;
+@@ -3124,7 +3392,10 @@
+     unsigned int saw_ncm_event = 0;
+     unsigned int saw_mtp = 0;
+     unsigned int saw_mtp_event = 0;
+-    if (__atomic_load_n(&usb_host_suspended, __ATOMIC_ACQUIRE)) return;
++    unsigned int saw_mux = 0;
++    unsigned int saw_mux_event = 0;
++    if (__atomic_load_n(&usb_host_suspended, __ATOMIC_ACQUIRE) ||
++        __atomic_load_n(&usb_mode_switching, __ATOMIC_ACQUIRE)) return;
+     for (unsigned int iter = 0; iter < 32u; iter++) {
+         unsigned int log_moved = 0;
+         unsigned int data_moved = 0;
+@@ -3132,9 +3403,14 @@
+         unsigned int ncm_ev = 0;
+         unsigned int mtp_moved = 0;
+         unsigned int mtp_ev = 0;
++        unsigned int mux_moved = 0;
++        unsigned int mux_ev = 0;
+         observed = 0;
+         control_bytes_count = 0;
+-        if (native.status.phase != QCOM_USB_DEBUG_ACTIVE || !acquire(&flags)) break;
++        if (native.status.phase != QCOM_USB_DEBUG_ACTIVE ||
++            __atomic_load_n(&usb_mode_switching, __ATOMIC_ACQUIRE) ||
++            !acquire(&flags)) break;
++        if (__atomic_load_n(&usb_mode_switching, __ATOMIC_ACQUIRE)) { release(flags); break; }
+         mtp_sync_status_code_owned();
+         /* Fast-path pre-poll Port 1 TX staging (strict no-op during early boot / idle COM7;
+          * stages active 200 KiB+ TX before dwc3_poll() handles XFERCOMPLETE to avoid mid-stream ZLP). */
+@@ -3143,23 +3419,29 @@
+         data_moved |= service_data_pipe_owned();
+         ncm_moved = service_ncm_pipe_owned(&ncm_ev);
+         mtp_moved = service_mtp_pipe_owned(&mtp_ev);
++        mux_moved = service_mux_pipe_owned(&mux_ev);
+         if (ncm_ev) saw_ncm_event = 1u;
+         if (mtp_ev) saw_mtp_event = 1u;
+-        if (data_moved || ncm_moved || mtp_moved) {
++        if (mux_ev) saw_mux_event = 1u;
++        if (data_moved || ncm_moved || mtp_moved || mux_moved) {
+             unsigned int log_moved2 = 0u;
+             if (data_moved) saw_data = 1u;
+             if (ncm_moved) saw_ncm = 1u;
+             if (mtp_moved) saw_mtp = 1u;
++            if (mux_moved) saw_mux = 1u;
+             (void)poll_owned_ex(&log_moved2);
+             log_moved |= log_moved2;
+             data_moved |= service_data_pipe_owned();
+             ncm_moved |= service_ncm_pipe_owned(&ncm_ev);
+             mtp_moved |= service_mtp_pipe_owned(&mtp_ev);
++            mux_moved |= service_mux_pipe_owned(&mux_ev);
+             if (ncm_ev) saw_ncm_event = 1u;
+             if (mtp_ev) saw_mtp_event = 1u;
++            if (mux_ev) saw_mux_event = 1u;
+             if (data_moved) saw_data = 1u;
+             if (ncm_moved) saw_ncm = 1u;
+             if (mtp_moved) saw_mtp = 1u;
++            if (mux_moved) saw_mux = 1u;
+         }
+         if (__atomic_load_n(&control_enabled, __ATOMIC_ACQUIRE) &&
+             native.status.phase == QCOM_USB_DEBUG_ACTIVE) {
+@@ -3174,36 +3456,42 @@
+         if (observed && control_bytes_count > 0u) {
+             saw_control = 1u;
+             control_service(control_bytes, control_bytes_count, generation, &control_status);
+-        } else if (!data_moved && !ncm_moved && !mtp_moved) {
++        } else if (!data_moved && !ncm_moved && !mtp_moved && !mux_moved) {
+             /* Under 8-CPU burst logging, allow up to 8 bounded rounds of per-CPU -> main -> DWC3
+-             * log draining while re-enabling local IRQ/FIQ between rounds and checking NCM/MTP. */
++             * log draining while re-enabling local IRQ/FIQ between rounds and checking NCM/MTP/MUX. */
+             if (!log_moved || iter >= 7u) {
+                 break;
+             }
+         }
+     }
+-    if ((saw_control || saw_data || saw_ncm || saw_mtp) && acquire(&flags)) {
+-        if (native.status.phase == QCOM_USB_DEBUG_ACTIVE) {
++    if ((saw_control || saw_data || saw_ncm || saw_mtp || saw_mux) &&
++        !__atomic_load_n(&usb_mode_switching, __ATOMIC_ACQUIRE) && acquire(&flags)) {
++        if (native.status.phase == QCOM_USB_DEBUG_ACTIVE &&
++            !__atomic_load_n(&usb_mode_switching, __ATOMIC_ACQUIRE)) {
+             unsigned int ncm_ev = 0;
+             unsigned int mtp_ev = 0;
+-            unsigned int dm, nm, mm;
++            unsigned int mux_ev = 0;
++            unsigned int dm, nm, mm, xm;
+             dm = data_stage_tx_prepoll_owned();
+             (void)poll_owned();
+             dm |= service_data_pipe_owned();
+             nm = service_ncm_pipe_owned(&ncm_ev);
+             mm = service_mtp_pipe_owned(&mtp_ev);
++            xm = service_mux_pipe_owned(&mux_ev);
+             if (ncm_ev) saw_ncm_event = 1u;
+             if (mtp_ev) saw_mtp_event = 1u;
+-            if (dm || nm || mm) {
++            if (mux_ev) saw_mux_event = 1u;
++            if (dm || nm || mm || xm) {
+                 if (dm) saw_data = 1u;
+                 if (nm) saw_ncm = 1u;
+                 if (mm) saw_mtp = 1u;
++                if (xm) saw_mux = 1u;
+                 (void)poll_owned();
+             }
+         }
+         release(flags);
+     }
+-    if (saw_data || saw_ncm || saw_mtp) {
++    if (saw_data || saw_ncm || saw_mtp || saw_mux) {
+         uint64_t freq = native.status.counter_frequency;
+         if (freq)
+             __atomic_store_n(&usb_data_burst_until, counter() + freq / 20u, __ATOMIC_RELEASE);
+@@ -3220,6 +3508,10 @@
+         qcom_usb_mtp_callback mcb = __atomic_load_n(&usb_mtp_on_io_cb, __ATOMIC_ACQUIRE);
+         if (mcb) mcb();
+     }
++    if (saw_mux_event) {
++        qcom_usb_mux_callback xcb = __atomic_load_n(&usb_mux_on_io_cb, __ATOMIC_ACQUIRE);
++        if (xcb) xcb();
++    }
+     struct qcom_usb_screenshot_info shot_info;
+     __atomic_store_n(&control_activity,
+         (saw_control || qcom_usb_shot_info(&shot_info)) ? 1u : 0u, __ATOMIC_RELEASE);
+@@ -3227,6 +3519,9 @@
+ 
+ int qcom_usb_debug_poll_active(void)
+ {
++    if (__atomic_load_n(&usb_host_suspended, __ATOMIC_ACQUIRE) ||
++        __atomic_load_n(&usb_mode_switching, __ATOMIC_ACQUIRE))
++        return 0;
+     uint64_t until = __atomic_load_n(&usb_data_burst_until, __ATOMIC_ACQUIRE);
+     if (until && counter() < until) return 2;
+     if (__atomic_load_n(&usb_data_ready_flag, __ATOMIC_ACQUIRE) &&
+@@ -3243,6 +3538,10 @@
+            __atomic_load_n(&usb_mtp_zlp_req, __ATOMIC_ACQUIRE) != 0u)) ||
+          (__atomic_load_n(&usb_mtp_intr_ready_flag, __ATOMIC_ACQUIRE) != 0u &&
+           mtp_ev_used() > 0u))) return 2;
++    if (__atomic_load_n(&usb_mux_active_flag, __ATOMIC_ACQUIRE) &&
++        __atomic_load_n(&usb_mux_tx_ready_flag, __ATOMIC_ACQUIRE) != 0u &&
++        (mtp_spsc_used(&usb_mux_tx_spsc) > 0u ||
++         __atomic_load_n(&usb_mux_zlp_req, __ATOMIC_ACQUIRE) != 0u)) return 2;
+     return __atomic_load_n(&control_activity, __ATOMIC_ACQUIRE) != 0u ? 1 : 0;
+ }
+ void qcom_usb_debug_panic_prepare(void)
+@@ -3265,11 +3564,14 @@
+         diag_reset(100u + 2u * usb_diag_checkpoint);
+     /* panic_spin_forever can precede CPU-data initialization. Inactive USB
+      * must not call cpu_number(), touch MMIO or acquire a guard in that case. */
+-    if (__atomic_load_n(&usb_host_suspended, __ATOMIC_ACQUIRE)) return;
++    if (__atomic_load_n(&usb_host_suspended, __ATOMIC_ACQUIRE) ||
++        __atomic_load_n(&usb_mode_switching, __ATOMIC_ACQUIRE)) return;
+     if (native.status.phase != QCOM_USB_DEBUG_ACTIVE || !acquire(&flags)) return;
+-    if (native.status.phase != QCOM_USB_DEBUG_ACTIVE) goto out;
++    if (native.status.phase != QCOM_USB_DEBUG_ACTIVE ||
++        __atomic_load_n(&usb_mode_switching, __ATOMIC_ACQUIRE)) goto out;
+     __atomic_store_n(&usb_irq_armed, 0u, __ATOMIC_RELEASE);
+     if (native.core_initialized) dwc3_irq_set_mask(native.core, 1);
++    if (native.core_initialized && dwc3_apple_mode(native.core)) goto out;
+     {
+         char *p = append_text(announcement, "\nQCOM USB PANIC pending_at_start=");
+         p = append_decimal(p, backlog_pending_total() + dwc3_queued(native.core));
+@@ -3340,6 +3642,7 @@
+     data_mark_down_owned();
+     ncm_mark_down_owned();
+     mtp_mark_down_owned();
++    mux_mark_down_owned();
+     native.status.phase = QCOM_USB_DEBUG_STOPPED; ret = 1;
+ out:
+     release(flags); return ret;
+@@ -3357,27 +3660,77 @@
+     return __atomic_load_n(&usb_host_suspended, __ATOMIC_ACQUIRE) != 0u;
+ }
+ 
++static int spin_acquire_usb_busy(uint64_t *saved_daif)
++{
++    unsigned int spins;
++    for (spins = 0; spins < 50000u; spins++) {
++        __asm__ volatile("mrs %0, daif\nmsr daifset, #3" : "=r"(*saved_daif) :: "memory");
++        if (!__atomic_exchange_n(&usb_busy, 1u, __ATOMIC_ACQUIRE))
++            return 1;
++        __asm__ volatile("msr daif, %0" :: "r"(*saved_daif) : "memory");
++        __asm__ volatile("yield" ::: "memory");
++    }
++    return 0;
++}
++
++static void build_active_identity(uint32_t mode, struct dwc3_identity *out, uint32_t *flags_out)
++{
++    if (mode == QCOM_USB_MODE_APPLE) {
++        out->vid = 0x05ACu;
++        out->pid = 0x12A8u;
++        out->manufacturer = "Apple Inc.";
++        out->product = "iPhone";
++        out->serial = usb_apple_serial;
++        *flags_out = DWC3_INIT_FLAG_APPLE_MODE |
++                     (__atomic_load_n(&usb_apple_ncm_enable, __ATOMIC_ACQUIRE) ?
++                      DWC3_INIT_FLAG_APPLE_NCM : 0u);
++    } else {
++        out->vid = QUD_USB_VID;
++        out->pid = QUD_USB_PID;
++        out->manufacturer = "UniXNU";
++        out->product = QUD_USB_PRODUCT;
++        out->serial = QUD_USB_SERIAL;
++        *flags_out = __atomic_load_n(&usb_ncm_fallback_locked, __ATOMIC_ACQUIRE) ?
++                     (DWC3_INIT_FLAG_NO_NCM | DWC3_INIT_FLAG_NO_MTP) : 0u;
++    }
++}
++
++static void wake_all_workers_unlocked(void)
++{
++    qcom_usb_data_callback w1 = __atomic_load_n(&usb_data_wake_worker_cb, __ATOMIC_ACQUIRE);
++    qcom_usb_ncm_event_cb  w2 = __atomic_load_n(&usb_ncm_wake_worker_cb, __ATOMIC_ACQUIRE);
++    qcom_usb_mtp_callback  w3 = __atomic_load_n(&usb_mtp_wake_worker_cb, __ATOMIC_ACQUIRE);
++    qcom_usb_mux_callback  w4 = __atomic_load_n(&usb_mux_wake_worker_cb, __ATOMIC_ACQUIRE);
++    if (w1) w1();
++    if (w2 && w2 != w1) w2();
++    if (w3 && w3 != w1 && w3 != w2) w3();
++    if (w4 && w4 != w1 && w4 != w2 && w4 != w3) w4();
++}
++
++static void notify_all_pipe_cbs_unlocked(void)
++{
++    qcom_usb_data_callback dcb = __atomic_load_n(&usb_data_on_io_cb, __ATOMIC_ACQUIRE);
++    qcom_usb_ncm_event_cb  ncb = __atomic_load_n(&usb_ncm_on_event_cb, __ATOMIC_ACQUIRE);
++    qcom_usb_mtp_callback  mcb = __atomic_load_n(&usb_mtp_on_io_cb, __ATOMIC_ACQUIRE);
++    qcom_usb_mux_callback  xcb = __atomic_load_n(&usb_mux_on_io_cb, __ATOMIC_ACQUIRE);
++    if (dcb) dcb();
++    if (ncb) ncb();
++    if (mcb) mcb();
++    if (xcb) xcb();
++}
++
+ int qcom_usb_debug_suspend_for_host(void)
+ {
+     uint64_t flags;
+     unsigned int expected = 0u;
+-    unsigned int spins;
+ 
+     if (native.status.phase != QCOM_USB_DEBUG_ACTIVE || !native.core_initialized ||
+-        native.status.stop_failed)
++        native.status.stop_failed || __atomic_load_n(&usb_mode_switching, __ATOMIC_ACQUIRE))
+         return 0;
+     if (!__atomic_compare_exchange_n(&usb_host_suspended, &expected, 1u, 0,
+                                      __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+         return 1; /* already suspended for host */
+-    /* Wait briefly for any in-flight boot-CPU poll to release usb_busy. */
+-    for (spins = 0; spins < 50000u; spins++) {
+-        __asm__ volatile("mrs %0, daif\nmsr daifset, #3" : "=r"(flags) :: "memory");
+-        if (!__atomic_exchange_n(&usb_busy, 1u, __ATOMIC_ACQUIRE))
+-            break;
+-        __asm__ volatile("msr daif, %0" :: "r"(flags) : "memory");
+-        __asm__ volatile("yield" ::: "memory");
+-    }
+-    if (spins == 50000u) {
++    if (!spin_acquire_usb_busy(&flags)) {
+         __atomic_store_n(&usb_host_suspended, 0u, __ATOMIC_RELEASE);
+         return 0;
+     }
+@@ -3399,57 +3752,31 @@
+             qcom_usb_irq_quiesce_cb qcb = __atomic_load_n(&usb_irq_quiesce_cb, __ATOMIC_ACQUIRE);
+             if (qcb) qcb(0);
+         }
+-        {
+-            qcom_usb_data_callback w1 = __atomic_load_n(&usb_data_wake_worker_cb, __ATOMIC_ACQUIRE);
+-            qcom_usb_ncm_event_cb  w2 = __atomic_load_n(&usb_ncm_wake_worker_cb, __ATOMIC_ACQUIRE);
+-            qcom_usb_mtp_callback  w3 = __atomic_load_n(&usb_mtp_wake_worker_cb, __ATOMIC_ACQUIRE);
+-            if (w1) w1();
+-            if (w2 && w2 != w1) w2();
+-            if (w3 && w3 != w1 && w3 != w2) w3();
+-        }
++        wake_all_workers_unlocked();
+         return 0;
+     }
+-    /* Flush COM7/NCM/MTP device-side TX staging cleanly so Host takeover leaks zero stale state. */
++    /* Flush COM7/NCM/MTP/MUX device-side TX staging cleanly so Host takeover leaks zero stale state. */
+     data_mark_down_owned();
+     ncm_mark_down_owned();
+     mtp_mark_down_owned();
++    mux_mark_down_owned();
+     release(flags);
+-    {
+-        qcom_usb_data_callback dcb = __atomic_load_n(&usb_data_on_io_cb, __ATOMIC_ACQUIRE);
+-        if (dcb) dcb();
+-    }
+-    {
+-        qcom_usb_ncm_event_cb ncb = __atomic_load_n(&usb_ncm_on_event_cb, __ATOMIC_ACQUIRE);
+-        if (ncb) ncb();
+-    }
+-    {
+-        qcom_usb_mtp_callback mcb = __atomic_load_n(&usb_mtp_on_io_cb, __ATOMIC_ACQUIRE);
+-        if (mcb) mcb();
+-    }
++    notify_all_pipe_cbs_unlocked();
+     return 1;
+ }
+ 
+ int qcom_usb_debug_resume_device(void)
+ {
+-    static const struct dwc3_identity identity = {
+-        QUD_USB_VID, QUD_USB_PID, "UniXNU", QUD_USB_PRODUCT, QUD_USB_SERIAL
+-    };
++    struct dwc3_identity identity;
+     struct dwc3_platform platform;
+     uint64_t flags;
+     uint64_t dma_device;
+-    unsigned int spins;
++    uint32_t cur_mode, init_flags;
+     int ret;
+ 
+     if (!__atomic_load_n(&usb_host_suspended, __ATOMIC_ACQUIRE))
+         return native.status.phase == QCOM_USB_DEBUG_ACTIVE ? 1 : 0;
+-    for (spins = 0; spins < 50000u; spins++) {
+-        __asm__ volatile("mrs %0, daif\nmsr daifset, #3" : "=r"(flags) :: "memory");
+-        if (!__atomic_exchange_n(&usb_busy, 1u, __ATOMIC_ACQUIRE))
+-            break;
+-        __asm__ volatile("msr daif, %0" :: "r"(flags) : "memory");
+-        __asm__ volatile("yield" ::: "memory");
+-    }
+-    if (spins == 50000u)
++    if (!spin_acquire_usb_busy(&flags))
+         return 0;
+     native.status.io_failed = 0;
+     native.deadline_active = 0;
+@@ -3462,10 +3789,10 @@
+     platform.dma_sync = dma_sync;
+     platform.barrier = barrier;
+     platform.trace = core_trace;
++    cur_mode = __atomic_load_n(&usb_current_mode, __ATOMIC_ACQUIRE);
++    build_active_identity(cur_mode, &identity, &init_flags);
+     ret = dwc3_init_flags(usb_context, sizeof(usb_context), &platform, &identity,
+-                          usb_dma, dma_device, sizeof(usb_dma),
+-                          __atomic_load_n(&usb_ncm_fallback_locked, __ATOMIC_ACQUIRE) ?
+-                              (DWC3_INIT_FLAG_NO_NCM | DWC3_INIT_FLAG_NO_MTP) : 0u);
++                          usb_dma, dma_device, sizeof(usb_dma), init_flags);
+     if (ret || native.status.io_failed) {
+         release(flags);
+         return 0;
+@@ -3476,12 +3803,13 @@
+         release(flags);
+         return 0;
+     }
+-    /* Advance monotonic resume epoch so COM7/NCM/MTP generations never collide across
++    /* Advance monotonic resume epoch so COM7/NCM/MTP/MUX generations never collide across
+      * HOST -> DEVICE hot-reinit (guarantees userspace daemons observe ECONNRESET & resync). */
+     usb_resume_epoch += 0x10000u;
+     data_sync_init_owned();
+     ncm_sync_init_owned();
+     mtp_sync_init_owned();
++    mux_sync_init_owned();
+     /* Bounded 250 ms re-enumeration burst window so the poll worker drains USB reset/setup
+      * and re-arms INTID 165 cleanly without any permanent idle wakeups. */
+     if (native.status.counter_frequency) {
+@@ -3496,29 +3824,168 @@
+         qcom_usb_irq_quiesce_cb qcb = __atomic_load_n(&usb_irq_quiesce_cb, __ATOMIC_ACQUIRE);
+         if (qcb) qcb(0);
+     }
+-    /* Wake the USB poll worker (deduplicated) so GEVNTSIZ0.INTMASK is re-armed immediately
+-     * after HOST -> DEVICE handoff, and notify COM7 / NCM en1 / MTP consumers to re-sync. */
++    wake_all_workers_unlocked();
++    notify_all_pipe_cbs_unlocked();
++    return 1;
++}
++
++uint32_t qcom_usb_get_mode(void)
++{
++    return __atomic_load_n(&usb_current_mode, __ATOMIC_ACQUIRE);
++}
++
++uint32_t qcom_usb_get_apple_ncm(void)
++{
++    return __atomic_load_n(&usb_apple_ncm_enable, __ATOMIC_ACQUIRE);
++}
++
++void qcom_usb_set_apple_ncm(uint32_t enable)
++{
++    __atomic_store_n(&usb_apple_ncm_enable, enable ? 1u : 0u, __ATOMIC_RELEASE);
++}
++
++int qcom_usb_set_apple_serial(const char *serial)
++{
++    uint64_t flags;
++    size_t len = 0u;
++    if (!serial) return -1;
++    while (len < 44u && serial[len] != '\0') {
++        unsigned char c = (unsigned char)serial[len];
++        if (c < 32u || c > 126u) return -1;
++        len++;
++    }
++    if (len == 0u || serial[len] != '\0') return -1;
++    if (!spin_acquire_usb_busy(&flags)) return -2;
++    bytes_copy(usb_apple_serial, serial, len);
++    usb_apple_serial[len] = '\0';
++    release(flags);
++    return 0;
++}
++
++int qcom_usb_mode_switch_begin(void)
++{
++    uint64_t flags;
++    unsigned int expected = 0u;
++
++    if (native.status.phase != QCOM_USB_DEBUG_ACTIVE || !native.core_initialized ||
++        native.status.stop_failed || __atomic_load_n(&usb_host_suspended, __ATOMIC_ACQUIRE)) {
++        return 0;
++    }
++    if (!__atomic_compare_exchange_n(&usb_mode_switching, &expected, 1u, 0,
++                                     __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
++        return 0;
++    }
++    if (!spin_acquire_usb_busy(&flags)) {
++        __atomic_store_n(&usb_mode_switching, 0u, __ATOMIC_RELEASE);
++        return 0;
++    }
++    if (native.status.phase != QCOM_USB_DEBUG_ACTIVE ||
++        __atomic_load_n(&usb_host_suspended, __ATOMIC_ACQUIRE)) {
++        release(flags);
++        __atomic_store_n(&usb_mode_switching, 0u, __ATOMIC_RELEASE);
++        return 0;
++    }
++    __atomic_store_n(&usb_irq_armed, 0u, __ATOMIC_RELEASE);
++    dwc3_irq_set_mask(native.core, 1);
+     {
+-        qcom_usb_data_callback w1 = __atomic_load_n(&usb_data_wake_worker_cb, __ATOMIC_ACQUIRE);
+-        qcom_usb_ncm_event_cb  w2 = __atomic_load_n(&usb_ncm_wake_worker_cb, __ATOMIC_ACQUIRE);
+-        qcom_usb_mtp_callback  w3 = __atomic_load_n(&usb_mtp_wake_worker_cb, __ATOMIC_ACQUIRE);
+-        if (w1) w1();
+-        if (w2 && w2 != w1) w2();
+-        if (w3 && w3 != w1 && w3 != w2) w3();
+-    }
++        qcom_usb_irq_quiesce_cb qcb = __atomic_load_n(&usb_irq_quiesce_cb, __ATOMIC_ACQUIRE);
++        if (qcb) qcb(1);
++    }
++    if (dwc3_stop(native.core)) {
++        dwc3_irq_set_mask(native.core, 0);
++        __atomic_store_n(&usb_mode_switching, 0u, __ATOMIC_RELEASE);
++        release(flags);
++        {
++            qcom_usb_irq_quiesce_cb qcb = __atomic_load_n(&usb_irq_quiesce_cb, __ATOMIC_ACQUIRE);
++            if (qcb) qcb(0);
++        }
++        wake_all_workers_unlocked();
++        return 0;
++    }
++    data_mark_down_owned();
++    ncm_mark_down_owned();
++    mtp_mark_down_owned();
++    mux_mark_down_owned();
++    release(flags);
++    notify_all_pipe_cbs_unlocked();
++    return 1;
++}
++
++int qcom_usb_mode_switch_finish(uint32_t mode)
++{
++    struct dwc3_identity identity;
++    struct dwc3_platform platform;
++    uint64_t flags;
++    uint64_t dma_device;
++    uint32_t init_flags, target_mode;
++    int ret;
++
++    if (mode > QCOM_USB_MODE_APPLE ||
++        !__atomic_load_n(&usb_mode_switching, __ATOMIC_ACQUIRE)) {
++        return 0;
++    }
++    if (!spin_acquire_usb_busy(&flags)) {
++        return 0;
++    }
++    target_mode = mode;
++    native.status.io_failed = 0;
++    native.deadline_active = 0;
++    dma_device = (native.status.dma_mode == QCOM_USB_DEBUG_DMA_PRIVATE_TRANSLATED) ?
++                 native.status.dma_iova : native.status.dma_pa;
++    bytes_zero(&platform, sizeof(platform));
++    platform.read32 = core_read;
++    platform.write32 = core_write;
++    platform.delay_us = delay_us;
++    platform.dma_sync = dma_sync;
++    platform.barrier = barrier;
++    platform.trace = core_trace;
++
++    build_active_identity(target_mode, &identity, &init_flags);
++    ret = dwc3_init_flags(usb_context, sizeof(usb_context), &platform, &identity,
++                          usb_dma, dma_device, sizeof(usb_dma), init_flags);
++    if (!ret && !native.status.io_failed) {
++        ret = dwc3_start(native.core);
++    }
++    if ((ret || native.status.io_failed) && target_mode == QCOM_USB_MODE_APPLE) {
++        /* Fail-closed rollback to Mode 0 DEBUG if Apple initialization failed. */
++        (void)dwc3_stop(native.core);
++        native.status.io_failed = 0;
++        target_mode = QCOM_USB_MODE_DEBUG;
++        build_active_identity(target_mode, &identity, &init_flags);
++        ret = dwc3_init_flags(usb_context, sizeof(usb_context), &platform, &identity,
++                              usb_dma, dma_device, sizeof(usb_dma), init_flags);
++        if (!ret && !native.status.io_failed) {
++            ret = dwc3_start(native.core);
++        }
++    }
++    if (ret || native.status.io_failed) {
++        (void)dwc3_stop(native.core);
++        native.status.phase = QCOM_USB_DEBUG_IO_FAILED;
++        __atomic_store_n(&usb_mode_switching, 0u, __ATOMIC_RELEASE);
++        release(flags);
++        return 0;
++    }
++    usb_resume_epoch += 0x10000u;
++    __atomic_store_n(&usb_current_mode, target_mode, __ATOMIC_RELEASE);
++    data_sync_init_owned();
++    ncm_sync_init_owned();
++    mtp_sync_init_owned();
++    mux_sync_init_owned();
++    if (native.status.counter_frequency) {
++        __atomic_store_n(&usb_data_burst_until,
++                         counter() + native.status.counter_frequency / 4u, __ATOMIC_RELEASE);
++    }
++    native.status.phase = QCOM_USB_DEBUG_ACTIVE;
++    __atomic_store_n(&usb_irq_armed, 0u, __ATOMIC_RELEASE);
++    __atomic_store_n(&usb_mode_switching, 0u, __ATOMIC_RELEASE);
++    release(flags);
+     {
+-        qcom_usb_data_callback dcb = __atomic_load_n(&usb_data_on_io_cb, __ATOMIC_ACQUIRE);
+-        if (dcb) dcb();
+-    }
+-    {
+-        qcom_usb_ncm_event_cb ncb = __atomic_load_n(&usb_ncm_on_event_cb, __ATOMIC_ACQUIRE);
+-        if (ncb) ncb();
+-    }
+-    {
+-        qcom_usb_mtp_callback mcb = __atomic_load_n(&usb_mtp_on_io_cb, __ATOMIC_ACQUIRE);
+-        if (mcb) mcb();
+-    }
+-    return 1;
++        qcom_usb_irq_quiesce_cb qcb = __atomic_load_n(&usb_irq_quiesce_cb, __ATOMIC_ACQUIRE);
++        if (qcb) qcb(0);
++    }
++    wake_all_workers_unlocked();
++    notify_all_pipe_cbs_unlocked();
++    return (target_mode == mode) ? 1 : -1;
+ }
+ 
+ void qcom_usb_debug_set_irq_quiesce_cb(qcom_usb_irq_quiesce_cb cb)
+@@ -3531,6 +3998,7 @@
+     volatile uint32_t *gevntsiz;
+     uint32_t cur;
+     if (__atomic_load_n(&usb_host_suspended, __ATOMIC_ACQUIRE) ||
++        __atomic_load_n(&usb_mode_switching, __ATOMIC_ACQUIRE) ||
+         native.status.phase != QCOM_USB_DEBUG_ACTIVE || !native.usb_va)
+         return 0;
+     __atomic_store_n(&usb_irq_armed, 0u, __ATOMIC_RELEASE);
+@@ -3550,10 +4018,12 @@
+     uint64_t flags;
+     int armed = 0;
+     if (__atomic_load_n(&usb_host_suspended, __ATOMIC_ACQUIRE) ||
++        __atomic_load_n(&usb_mode_switching, __ATOMIC_ACQUIRE) ||
+         native.status.phase != QCOM_USB_DEBUG_ACTIVE)
+         return 0;
+     if (!acquire(&flags)) return 0;
+     if (!__atomic_load_n(&usb_host_suspended, __ATOMIC_ACQUIRE) &&
++        !__atomic_load_n(&usb_mode_switching, __ATOMIC_ACQUIRE) &&
+         native.status.phase == QCOM_USB_DEBUG_ACTIVE && native.core_initialized) {
+         int pending_evt = dwc3_event_pending_bytes(native.core) != 0u;
+         int pending_rx = dwc3_rx_pending(native.core) != 0u ||
+@@ -3582,9 +4052,18 @@
+         int pending_mtp_ev = dwc3_mtp_active(native.core) &&
+                              __atomic_load_n(&usb_mtp_intr_ready_flag, __ATOMIC_ACQUIRE) != 0u &&
+                              mtp_ev_used() != 0u;
++        uint32_t mux_rx_len = 0u;
++        int pending_mux_rx = dwc3_mux_rx_peek(native.core, &mux_rx_len) != 0 &&
++                             mux_rx_len > 0u &&
++                             mtp_spsc_free(&usb_mux_rx_spsc) >= mux_rx_len;
++        int pending_mux_tx = dwc3_mux_tx_can_submit(native.core) &&
++                             usb_mux_tx_commit_retries == 0u &&
++                             (mtp_spsc_used(&usb_mux_tx_spsc) > 0u ||
++                              __atomic_load_n(&usb_mux_zlp_req, __ATOMIC_ACQUIRE) != 0u);
+         if (!pending_evt && !pending_rx && !pending_log_tx && !pending_data_tx &&
+             !pending_ncm_rx && !pending_ncm_tx && !pending_ncm_ref &&
+-            !pending_mtp_rx && !pending_mtp_tx && !pending_mtp_ev) {
++            !pending_mtp_rx && !pending_mtp_tx && !pending_mtp_ev &&
++            !pending_mux_rx && !pending_mux_tx) {
+             __atomic_store_n(&usb_irq_armed, 1u, __ATOMIC_RELEASE);
+             dwc3_irq_set_mask(native.core, 0);
+             armed = 1;
+@@ -3602,10 +4081,13 @@
+     uint64_t flags;
+     __atomic_store_n(&usb_irq_armed, 0u, __ATOMIC_RELEASE);
+     if (__atomic_load_n(&usb_host_suspended, __ATOMIC_ACQUIRE) ||
++        __atomic_load_n(&usb_mode_switching, __ATOMIC_ACQUIRE) ||
+         !native.core_initialized)
+         return;
+     if (!acquire(&flags)) return;
+-    if (!__atomic_load_n(&usb_host_suspended, __ATOMIC_ACQUIRE) && native.core_initialized)
++    if (!__atomic_load_n(&usb_host_suspended, __ATOMIC_ACQUIRE) &&
++        !__atomic_load_n(&usb_mode_switching, __ATOMIC_ACQUIRE) &&
++        native.core_initialized)
+         dwc3_irq_set_mask(native.core, 1);
+     release(flags);
+ }
+diff --git a/usb/Dwc3.c b/usb/Dwc3.c
+--- a/usb/Dwc3.c
++++ b/usb/Dwc3.c
+@@ -38,6 +38,14 @@
+ #define EP_MTP_OUT 14u
+ #define EP_MTP_IN 15u
+ #define EP_MTP_INTR 17u
++/* In Apple Mode, reuse COM7's hardware-proven Bulk OUT/IN (EP8/EP9, 0x04/0x84, TX FIFO 4, 32 KiB DMA). */
++#define EP_MUX_OUT EP_DATA_OUT
++#define EP_MUX_IN  EP_DATA_IN
++#define USB_MUX_EP_OUT_ADDR   0x04u
++#define USB_MUX_EP_IN_ADDR    0x84u
++#define USB_APPLE_PTP_STR_IDX 4u
++#define USB_APPLE_MUX_STR_IDX 5u
++#define USB_APPLE_NCM_MAC_STR_IDX 6u
+ #define EVENT_BYTES 4096u
+ #define TRB_OFFSET 4096u
+ #define BUFFER_OFFSET 8192u
+@@ -120,12 +128,17 @@
+     int failed;
+     uint32_t events, commands, last_event;
+     uint64_t dropped;
+-    uint8_t device_descriptor[18], manufacturer[64], product[64], serial[64], ncm_mac_string[32];
++    uint8_t device_descriptor[18], manufacturer[64], product[64], serial[96], ncm_mac_string[32];
+     uint8_t mtp_if_string[16], mtp_ms_os_string[USB_MTP_MS_OS_STR_BYTES];
+     /* Keep Port 1 telemetry & fault-backoff counters at tail so COM6/EP0/NCM/MTP offsets stay invariant. */
+     uint8_t data_rx_err_streak, data_tx_err_streak;
+     uint64_t data_rx_bytes, data_tx_bytes, data_tx_chunks, data_tx_zlp;
+     uint64_t data_tx_errors, data_rx_errors, data_rx_overflow;
++    /* Apple USB Mode (0x05AC:0x12A8) USBMux state */
++    uint8_t apple_mode, mux_enabled, mux_rx_pending, mux_zlp_pending;
++    uint32_t mux_rx_len, mux_in_length, mux_generation;
++    uint64_t mux_rx_bytes, mux_tx_bytes, mux_resets, mux_drops;
++    uint8_t apple_ptp_string[16], apple_mux_string[48];
+ };
+ 
+ _Static_assert(sizeof(struct dwc3) <= DWC3_CONTEXT_BYTES,
+@@ -148,6 +161,16 @@
+     0x00, 0x02, 1, 2, 3, 1
+ };
+ static const uint8_t qualifier[] = {10, 6, 0x00, 0x02, 0xef, 0x02, 0x01, 64, 1, 0};
++
++/* USB 2.0 Apple iPhone Device Mode (0x05AC:0x12A8, bDeviceClass=0): IF 0 PTP + IF 1 USBMux. */
++static const uint8_t device_descriptor_apple[] = {
++    18, 1, 0x00, 0x02, 0x00, 0x00, 0x00, 64, 0xac, 0x05, 0xa8, 0x12,
++    0x01, 0x16, 1, 2, 3, 1
++};
++static const uint8_t qualifier_apple[] = {10, 6, 0x00, 0x02, 0x00, 0x00, 0x00, 64, 1, 0};
++
++/* USB 2.0 Apple iPhone Device Mode with opt-in CDC-NCM IAD (0xEF/0x02/0x01). */
++static const uint8_t qualifier_apple_ncm[] = {10, 6, 0x00, 0x02, 0xef, 0x02, 0x01, 64, 1, 0};
+ 
+ /* USB 3.0 BOS Descriptor (22B): BOS header (5B) + USB 2.0 Ext (7B, LPM=0!) + SS Dev Cap (10B). */
+ static const uint8_t bos_descriptor[] = {
+@@ -235,6 +258,36 @@
+     7, 5, ep_in,  0x02, mpslo, mpshi, 0, \
+     7, 5, ep_int, 0x03, USB_MTP_INTR_MAX_PACKET, 0, intr_iv
+ 
++/* 23-byte Apple USBMux interface (0xFF/0xFE/0x02, Bulk OUT 0x04 / IN 0x84). */
++#define USB_APPLE_MUX_FUNC(if_num, str_idx, ep_out, ep_in, mpslo, mpshi) \
++    9, 4, if_num, 0, 2, 0xff, 0xfe, 0x02, str_idx, \
++    7, 5, ep_out, 0x02, mpslo, mpshi, 0, \
++    7, 5, ep_in,  0x02, mpslo, mpshi, 0
++
++/* 62-byte Apple USB config (IF 0 PTP + IF 1 USBMux). */
++#define CONFIG_APPLE_BYTES(mpslo, mpshi, dtype, mtp_iv) \
++    9, dtype, 62, 0, 2, 1, 0, 0x80, 250, \
++    USB_MTP_FUNC(0u, USB_APPLE_PTP_STR_IDX, USB_MTP_EP_OUT_ADDR, USB_MTP_EP_IN_ADDR, USB_MTP_EP_INTR_ADDR, mpslo, mpshi, mtp_iv), \
++    USB_APPLE_MUX_FUNC(1u, USB_APPLE_MUX_STR_IDX, USB_MUX_EP_OUT_ADDR, USB_MUX_EP_IN_ADDR, mpslo, mpshi)
++
++/* 32-byte Apple USB config fallback without MTP/PTP (IF 0 USBMux only). */
++#define CONFIG_APPLE_NOMTP_BYTES(mpslo, mpshi, dtype) \
++    9, dtype, 32, 0, 1, 1, 0, 0x80, 250, \
++    USB_APPLE_MUX_FUNC(0u, USB_APPLE_MUX_STR_IDX, USB_MUX_EP_OUT_ADDR, USB_MUX_EP_IN_ADDR, mpslo, mpshi)
++
++/* 147-byte Apple USB + opt-in CDC-NCM config (IF 0 PTP + IF 1 USBMux + IF 2/3 CDC-NCM). */
++#define CONFIG_APPLE_NCM_BYTES(mpslo, mpshi, dtype, ncm_iv, mtp_iv) \
++    9, dtype, 147, 0, 4, 1, 0, 0x80, 250, \
++    USB_MTP_FUNC(0u, USB_APPLE_PTP_STR_IDX, USB_MTP_EP_OUT_ADDR, USB_MTP_EP_IN_ADDR, USB_MTP_EP_INTR_ADDR, mpslo, mpshi, mtp_iv), \
++    USB_APPLE_MUX_FUNC(1u, USB_APPLE_MUX_STR_IDX, USB_MUX_EP_OUT_ADDR, USB_MUX_EP_IN_ADDR, mpslo, mpshi), \
++    CDC_NCM_FUNC(2u, 3u, USB_APPLE_NCM_MAC_STR_IDX, 0x85, 0x06, 0x86, mpslo, mpshi, ncm_iv)
++
++/* 117-byte Apple USB + opt-in CDC-NCM config without MTP/PTP (IF 0 USBMux + IF 1/2 CDC-NCM). */
++#define CONFIG_APPLE_NOMTP_NCM_BYTES(mpslo, mpshi, dtype, ncm_iv) \
++    9, dtype, 117, 0, 3, 1, 0, 0x80, 250, \
++    USB_APPLE_MUX_FUNC(0u, USB_APPLE_MUX_STR_IDX, USB_MUX_EP_OUT_ADDR, USB_MUX_EP_IN_ADDR, mpslo, mpshi), \
++    CDC_NCM_FUNC(1u, 2u, USB_APPLE_NCM_MAC_STR_IDX, 0x85, 0x06, 0x86, mpslo, mpshi, ncm_iv)
++
+ /* Legacy 2-IAD config: total length = 9 + 66 + 66 = 141 (0x8d) bytes, 4 interfaces. */
+ #define CONFIG_BYTES(mpslo, mpshi, dtype) \
+     9, dtype, 141, 0, 4, 1, 0, 0x80, 250, \
+@@ -268,6 +321,22 @@
+ static const uint8_t config_fs_mtp[] = {CONFIG_MTP_BYTES(64, 0, 2, 10, 16)};
+ static const uint8_t other_hs_mtp[] = {CONFIG_MTP_BYTES(0, 2, 7, 7, 6)};
+ static const uint8_t other_fs_mtp[] = {CONFIG_MTP_BYTES(64, 0, 7, 10, 16)};
++static const uint8_t config_hs_apple[] = {CONFIG_APPLE_BYTES(0, 2, 2, 6)};
++static const uint8_t config_fs_apple[] = {CONFIG_APPLE_BYTES(64, 0, 2, 16)};
++static const uint8_t other_hs_apple[] = {CONFIG_APPLE_BYTES(0, 2, 7, 6)};
++static const uint8_t other_fs_apple[] = {CONFIG_APPLE_BYTES(64, 0, 7, 16)};
++static const uint8_t config_hs_apple_nomtp[] = {CONFIG_APPLE_NOMTP_BYTES(0, 2, 2)};
++static const uint8_t config_fs_apple_nomtp[] = {CONFIG_APPLE_NOMTP_BYTES(64, 0, 2)};
++static const uint8_t other_hs_apple_nomtp[] = {CONFIG_APPLE_NOMTP_BYTES(0, 2, 7)};
++static const uint8_t other_fs_apple_nomtp[] = {CONFIG_APPLE_NOMTP_BYTES(64, 0, 7)};
++static const uint8_t config_hs_apple_ncm[] = {CONFIG_APPLE_NCM_BYTES(0, 2, 2, 7, 6)};
++static const uint8_t config_fs_apple_ncm[] = {CONFIG_APPLE_NCM_BYTES(64, 0, 2, 10, 16)};
++static const uint8_t other_hs_apple_ncm[] = {CONFIG_APPLE_NCM_BYTES(0, 2, 7, 7, 6)};
++static const uint8_t other_fs_apple_ncm[] = {CONFIG_APPLE_NCM_BYTES(64, 0, 7, 10, 16)};
++static const uint8_t config_hs_apple_nomtp_ncm[] = {CONFIG_APPLE_NOMTP_NCM_BYTES(0, 2, 2, 7)};
++static const uint8_t config_fs_apple_nomtp_ncm[] = {CONFIG_APPLE_NOMTP_NCM_BYTES(64, 0, 2, 10)};
++static const uint8_t other_hs_apple_nomtp_ncm[] = {CONFIG_APPLE_NOMTP_NCM_BYTES(0, 2, 7, 7)};
++static const uint8_t other_fs_apple_nomtp_ncm[] = {CONFIG_APPLE_NOMTP_NCM_BYTES(64, 0, 7, 10)};
+ /* SuperSpeed configs (bMaxPower=62 * 8 mA = 496 mA, 1024B Bulk MPS + 6B 0x30 Companion). */
+ static const uint8_t config_ss[] = {
+     9, 2, 177, 0, 4, 1, 0, 0x80, 62,
+@@ -298,12 +367,22 @@
+ _Static_assert(sizeof(config_ss) == 177, "config_ss length mismatch");
+ _Static_assert(sizeof(config_ss_ncm) == 280, "config_ss_ncm length mismatch");
+ _Static_assert(sizeof(config_ss_mtp) == 328, "config_ss_mtp length mismatch");
+-
+-static size_t identity_chars(const char *text)
++_Static_assert(sizeof(config_hs_apple) == 62, "config_hs_apple length mismatch");
++_Static_assert(sizeof(config_fs_apple) == 62, "config_fs_apple length mismatch");
++_Static_assert(sizeof(config_hs_apple_nomtp) == 32, "config_hs_apple_nomtp length mismatch");
++_Static_assert(sizeof(config_fs_apple_nomtp) == 32, "config_fs_apple_nomtp length mismatch");
++_Static_assert(sizeof(config_hs_apple_ncm) == 147, "config_hs_apple_ncm length mismatch");
++_Static_assert(sizeof(config_fs_apple_ncm) == 147, "config_fs_apple_ncm length mismatch");
++_Static_assert(sizeof(other_hs_apple_ncm) == 147, "other_hs_apple_ncm length mismatch");
++_Static_assert(sizeof(other_fs_apple_ncm) == 147, "other_fs_apple_ncm length mismatch");
++_Static_assert(sizeof(config_hs_apple_nomtp_ncm) == 117, "config_hs_apple_nomtp_ncm length mismatch");
++_Static_assert(sizeof(config_fs_apple_nomtp_ncm) == 117, "config_fs_apple_nomtp_ncm length mismatch");
++
++static size_t identity_chars_max(const char *text, size_t max_chars)
+ {
+     size_t n;
+     if (!text) return 0;
+-    for (n = 0; n < 32u; ++n) {
++    for (n = 0; n <= max_chars; ++n) {
+         unsigned char c = (unsigned char)text[n];
+         if (!c) return n;
+         if (c < 32u || c > 126u) return 0;
+@@ -381,9 +460,25 @@
+     d->io.dma_sync(d->io.cookie, p, n, dir);
+     d->io.barrier(d->io.cookie);
+ }
++static unsigned ncm_comm_if(const struct dwc3 *d)
++{
++    if (!d->apple_mode) return 4u;
++    return d->mtp_enabled ? 2u : 1u;
++}
++static unsigned ncm_data_if(const struct dwc3 *d)
++{
++    return ncm_comm_if(d) + 1u;
++}
+ static int ep_unused(const struct dwc3 *d, unsigned ep)
+ {
+     if (ep >= EP_COUNT || ep == 2u || ep == 6u || ep == 10u || ep == 16u) return 1;
++    if (d->apple_mode) {
++        if (ep < 2u) return 0;
++        if ((ep == EP_MUX_OUT || ep == EP_MUX_IN) && d->mux_enabled) return 0;
++        if (ep >= EP_NCM_NOTIFY && ep <= EP_NCM_IN && d->ncm_enabled) return 0;
++        if (ep >= EP_MTP_OUT && d->mtp_enabled) return 0;
++        return 1;
++    }
+     if (ep >= EP_NCM_NOTIFY && ep <= EP_NCM_IN && !d->ncm_enabled) return 1;
+     if (ep >= EP_MTP_OUT && !d->mtp_enabled) return 1;
+     return 0;
+@@ -465,6 +560,14 @@
+     d->mtp_intr_len = 0u;
+     d->mtp_status_code = USB_MTP_DEV_STATUS_OK;
+     d->mtp_generation++;
++}
++static void mux_state_reset(struct dwc3 *d)
++{
++    d->mux_rx_pending = 0u;
++    d->mux_rx_len = 0u;
++    d->mux_in_length = 0u;
++    d->mux_zlp_pending = 0u;
++    d->mux_generation++;
+ }
+ static void rx_push(struct dwc3 *d, const uint8_t *bytes, size_t count)
+ {
+@@ -549,9 +652,12 @@
+     for (ep = EP_NOTIFY; ep < EP_COUNT; ep++) {
+         if (ep_unused(d, ep)) continue;
+         if (end_transfer(d, ep)) {
+-            if (ep >= EP_NCM_NOTIFY) {
++            if (ep >= EP_NCM_NOTIFY || d->apple_mode) {
+                 d->active[ep] = 0;
+-                d->ncm_rx_errors++;
++                if (ep >= EP_MTP_OUT) d->mtp_drops++;
++                else if (ep >= EP_NCM_NOTIFY) d->ncm_rx_errors++;
++                else if (d->apple_mode) d->mux_drops++;
++                else d->ncm_rx_errors++;
+                 continue;
+             }
+             return -4;
+@@ -561,7 +667,24 @@
+     d->data_zlp_pending = 0;
+     d->ncm_zlp_pending = 0;
+     d->mtp_zlp_pending = 0;
++    d->mux_zlp_pending = 0;
+     return 0;
++}
++static void mux_abort_transfers(struct dwc3 *d)
++{
++    if (!d->apple_mode || !d->mux_enabled) return;
++    if (d->active[EP_MUX_OUT]) {
++        (void)end_transfer(d, EP_MUX_OUT);
++        d->active[EP_MUX_OUT] = 0;
++    }
++    if (d->active[EP_MUX_IN]) {
++        (void)end_transfer(d, EP_MUX_IN);
++        d->active[EP_MUX_IN] = 0;
++    }
++    d->mux_rx_pending = 0u;
++    d->mux_rx_len = 0u;
++    d->mux_in_length = 0u;
++    d->mux_zlp_pending = 0u;
+ }
+ static void mtp_abort_transfers(struct dwc3 *d)
+ {
+@@ -636,6 +759,19 @@
+     if (configure_ep_action(d, EP_MTP_INTR, DWC3_DEPCMD_TYPE_INTR,
+                             USB_MTP_INTR_MAX_PACKET, CONFIG_ACTION_INIT, 0)) {
+         d->mtp_drops++;
++    }
++}
++static void mux_reset_endpoints(struct dwc3 *d)
++{
++    if (!d->apple_mode || !d->mux_enabled) return;
++    mux_abort_transfers(d);
++    if (configure_ep_action(d, EP_MUX_OUT, DWC3_DEPCMD_TYPE_BULK,
++                            d->packet_size, CONFIG_ACTION_INIT, 0)) {
++        d->mux_drops++;
++    }
++    if (configure_ep_action(d, EP_MUX_IN, DWC3_DEPCMD_TYPE_BULK,
++                            d->packet_size, CONFIG_ACTION_INIT, 0)) {
++        d->mux_drops++;
+     }
+ }
+ static int transfer(struct dwc3 *d, unsigned ep, uint32_t type, unsigned bytes)
+@@ -696,7 +832,19 @@
+         switch (type) {
+         case 1: p = d->device_descriptor; n = sizeof(d->device_descriptor); break;
+         case 2:
+-            if (d->super_speed && d->ss_config_len > 0u) {
++            if (d->apple_mode) {
++                if (d->ncm_enabled) {
++                    if (d->mtp_enabled) {
++                        p = fs ? config_fs_apple_ncm : config_hs_apple_ncm; n = sizeof(config_hs_apple_ncm);
++                    } else {
++                        p = fs ? config_fs_apple_nomtp_ncm : config_hs_apple_nomtp_ncm; n = sizeof(config_hs_apple_nomtp_ncm);
++                    }
++                } else if (d->mtp_enabled) {
++                    p = fs ? config_fs_apple : config_hs_apple; n = sizeof(config_hs_apple);
++                } else {
++                    p = fs ? config_fs_apple_nomtp : config_hs_apple_nomtp; n = sizeof(config_hs_apple_nomtp);
++                }
++            } else if (d->super_speed && d->ss_config_len > 0u) {
+                 p = d->ss_config; n = d->ss_config_len;
+             } else if (d->mtp_enabled) {
+                 p = fs ? config_fs_mtp : config_hs_mtp; n = sizeof(config_hs_mtp);
+@@ -708,19 +856,34 @@
+             break;
+         case 6:
+             /* USB 3.0 sec 9.2.6.6: STALL DEVICE_QUALIFIER when operating at SuperSpeed. */
+-            if (!d->super_speed) { p = qualifier; n = sizeof(qualifier); }
++            if (!d->super_speed) {
++                p = d->apple_mode ? (d->ncm_enabled ? qualifier_apple_ncm : qualifier_apple) : qualifier;
++                n = sizeof(qualifier);
++            }
+             break;
+         case 7:
+             /* USB 3.0 sec 9.2.6.6: STALL OTHER_SPEED_CONFIG when operating at SuperSpeed. */
+             if (!d->super_speed) {
+-                if (d->mtp_enabled) { p = fs ? other_hs_mtp : other_fs_mtp; n = sizeof(other_hs_mtp); }
++                if (d->apple_mode) {
++                    if (d->ncm_enabled) {
++                        if (d->mtp_enabled) {
++                            p = fs ? other_hs_apple_ncm : other_fs_apple_ncm; n = sizeof(other_hs_apple_ncm);
++                        } else {
++                            p = fs ? other_hs_apple_nomtp_ncm : other_fs_apple_nomtp_ncm; n = sizeof(other_hs_apple_nomtp_ncm);
++                        }
++                    } else if (d->mtp_enabled) {
++                        p = fs ? other_hs_apple : other_fs_apple; n = sizeof(other_hs_apple);
++                    } else {
++                        p = fs ? other_hs_apple_nomtp : other_fs_apple_nomtp; n = sizeof(other_hs_apple_nomtp);
++                    }
++                } else if (d->mtp_enabled) { p = fs ? other_hs_mtp : other_fs_mtp; n = sizeof(other_hs_mtp); }
+                 else if (d->ncm_enabled) { p = fs ? other_hs_ncm : other_fs_ncm; n = sizeof(other_hs_ncm); }
+                 else { p = fs ? other_hs : other_fs; n = sizeof(other_hs); }
+             }
+             break;
+         case 15:
+             /* USB 3.0 BOS Descriptor (0x0F): exposed when SuperSpeed is enabled (bcdUSB >= 0x0210). */
+-            if (d->ss_capable) { p = bos_descriptor; n = sizeof(bos_descriptor); }
++            if (!d->apple_mode && d->ss_capable) { p = bos_descriptor; n = sizeof(bos_descriptor); }
+             break;
+         }
+     }
+@@ -731,13 +894,24 @@
+         case 2: p = d->product; n = p[0]; break;
+         case 3: p = d->serial; n = p[0]; break;
+         case 4:
+-            if (d->ncm_enabled) { p = d->ncm_mac_string; n = p[0]; }
++            if (d->apple_mode) {
++                if (d->mtp_enabled) { p = d->apple_ptp_string; n = p[0]; }
++            } else if (d->ncm_enabled) {
++                p = d->ncm_mac_string; n = p[0];
++            }
+             break;
+         case USB_MTP_STR_IDX:
+-            if (d->mtp_enabled) { p = d->mtp_if_string; n = p[0]; }
++            if (d->apple_mode) {
++                if (d->mux_enabled) { p = d->apple_mux_string; n = p[0]; }
++            } else if (d->mtp_enabled) {
++                p = d->mtp_if_string; n = p[0];
++            }
++            break;
++        case USB_APPLE_NCM_MAC_STR_IDX:
++            if (d->apple_mode && d->ncm_enabled) { p = d->ncm_mac_string; n = p[0]; }
+             break;
+         case USB_MTP_MS_OS_STR_IDX:
+-            if (d->mtp_enabled) { p = d->mtp_ms_os_string; n = sizeof(d->mtp_ms_os_string); }
++            if (!d->apple_mode && d->mtp_enabled) { p = d->mtp_ms_os_string; n = sizeof(d->mtp_ms_os_string); }
+             break;
+         }
+     }
+@@ -747,9 +921,15 @@
+ 
+ static int set_configuration(struct dwc3 *d, unsigned value)
+ {
+-    uint32_t eps = (1u << EP_NOTIFY) | (1u << EP_OUT) | (1u << EP_IN) |
+-                   (1u << EP_DATA_NOTIFY) | (1u << EP_DATA_OUT) | (1u << EP_DATA_IN);
+-    if (d->ncm_enabled) eps |= (1u << EP_NCM_NOTIFY);
++    uint32_t eps;
++    if (d->apple_mode) {
++        eps = d->mux_enabled ? ((1u << EP_MUX_OUT) | (1u << EP_MUX_IN)) : 0u;
++        if (d->ncm_enabled) eps |= (1u << EP_NCM_NOTIFY);
++    } else {
++        eps = (1u << EP_NOTIFY) | (1u << EP_OUT) | (1u << EP_IN) |
++              (1u << EP_DATA_NOTIFY) | (1u << EP_DATA_OUT) | (1u << EP_DATA_IN);
++        if (d->ncm_enabled) eps |= (1u << EP_NCM_NOTIFY);
++    }
+     if (d->mtp_enabled) eps |= (1u << EP_MTP_OUT) | (1u << EP_MTP_IN) | (1u << EP_MTP_INTR);
+     if (value > 1) return -1;
+     if (d->configured && end_noncontrol(d)) return -4;
+@@ -765,6 +945,19 @@
+         if (configure_ep_action(d, EP_NCM_NOTIFY, DWC3_DEPCMD_TYPE_INTR,
+                                 64u, CONFIG_ACTION_INIT, 0)) {
+             d->ncm_tx_errors++;
++        }
++    }
++    mux_state_reset(d);
++    if (value && d->apple_mode && d->mux_enabled) {
++        if (!d->active[EP_MUX_OUT] &&
++            configure_ep_action(d, EP_MUX_OUT, DWC3_DEPCMD_TYPE_BULK,
++                                d->packet_size, CONFIG_ACTION_INIT, 0)) {
++            d->mux_drops++;
++        }
++        if (!d->active[EP_MUX_IN] &&
++            configure_ep_action(d, EP_MUX_IN, DWC3_DEPCMD_TYPE_BULK,
++                                d->packet_size, CONFIG_ACTION_INIT, 0)) {
++            d->mux_drops++;
+         }
+     }
+     mtp_state_reset(d);
+@@ -860,15 +1053,39 @@
+     }
+     return 0;
+ }
++static int ep_addr_allowed(const struct dwc3 *d, uint16_t index, int include_ep0)
++{
++    if (include_ep0 && (index == 0u || index == 0x80u)) return 1;
++    if (d->apple_mode) {
++        if (d->mux_enabled && (index == USB_MUX_EP_OUT_ADDR || index == USB_MUX_EP_IN_ADDR)) return 1;
++        if (d->ncm_enabled && (index == 0x85u || index == 6u || index == 0x86u)) return 1;
++        if (d->mtp_enabled && (index == USB_MTP_EP_OUT_ADDR || index == USB_MTP_EP_IN_ADDR ||
++                               index == USB_MTP_EP_INTR_ADDR)) return 1;
++        return 0;
++    }
++    if (index == 0x81u || index == 2u || index == 0x82u ||
++        index == 0x83u || index == 4u || index == 0x84u) return 1;
++    if (d->ncm_enabled && (index == 0x85u || index == 6u || index == 0x86u)) return 1;
++    if (d->mtp_enabled && (index == USB_MTP_EP_OUT_ADDR || index == USB_MTP_EP_IN_ADDR ||
++                           index == USB_MTP_EP_INTR_ADDR)) return 1;
++    return 0;
++}
+ static int setup_request(struct dwc3 *d)
+ {
+     const uint8_t *s = buffer(d, 0), *reply = 0;
+     uint16_t value = le16(s + 2), index = le16(s + 4), length = le16(s + 6);
+-    uint16_t max_if = d->mtp_enabled ? 7u : (d->ncm_enabled ? 6u : 4u);
++    uint16_t max_if = d->apple_mode ?
++                      ((d->mtp_enabled ? 1u : 0u) + (d->mux_enabled ? 1u : 0u) + (d->ncm_enabled ? 2u : 0u)) :
++                      (d->mtp_enabled ? 7u : (d->ncm_enabled ? 6u : 4u));
++    uint16_t mtp_if = d->apple_mode ? 0u : USB_MTP_IF_NUM;
++    uint16_t mux_if = (d->apple_mode && d->mux_enabled) ? (d->mtp_enabled ? 1u : 0u) : 0xffffu;
++    uint16_t ncm_c_if = (uint16_t)ncm_comm_if(d);
++    uint16_t ncm_d_if = (uint16_t)ncm_data_if(d);
+     size_t n = 0;
+     int ok = 0;
+-    int is_ncm_req = d->ncm_enabled && ((s[0] == 0x21u || s[0] == 0xa1u || s[0] == 0x01u || s[0] == 0x81u) &&
+-                     (index == 4u || index == 5u));
++    int is_ncm_req = d->ncm_enabled &&
++                     ((s[0] == 0x21u || s[0] == 0xa1u || s[0] == 0x01u || s[0] == 0x81u) &&
++                      (index == ncm_c_if || index == ncm_d_if));
+     if (is_ncm_req) {
+         d->ncm_setup_reqs++;
+         d->ncm_last_setup_req = ((uint32_t)s[0] << 24) | ((uint32_t)s[1] << 16) | value;
+@@ -884,27 +1101,21 @@
+     } else if ((s[0] == 0x80 || s[0] == 0x81 || s[0] == 0x82) && s[1] == 0 &&
+                value == 0 && length == 2 && ((s[0] == 0x80 && index == 0) ||
+                (s[0] == 0x81 && index < max_if) ||
+-               (s[0] == 0x82 && (index == 0 || index == 0x80 || index == 0x81 ||
+-                                  index == 2 || index == 0x82 || index == 0x83 ||
+-                                  index == 4 || index == 0x84 ||
+-                                  (d->ncm_enabled && (index == 0x85 || index == 6 || index == 0x86)) ||
+-                                  (d->mtp_enabled && (index == USB_MTP_EP_OUT_ADDR ||
+-                                                      index == USB_MTP_EP_IN_ADDR ||
+-                                                      index == USB_MTP_EP_INTR_ADDR)))))) {
++               (s[0] == 0x82 && ep_addr_allowed(d, index, 1)))) {
+         d->control_reply[0] = 0; d->control_reply[1] = 0;
+         reply = d->control_reply; n = 2; ok = 1;
+     } else if (s[0] == 0 && s[1] == 5 && value <= 127 && index == 0 && length == 0) {
+         wr(d, DWC3_DCFG, (rd(d, DWC3_DCFG) & ~DWC3_DCFG_DEVADDR_MASK) |
+                          DWC3_DCFG_DEVADDR(value));
+         ok = 1;
+-    } else if (d->ss_capable && s[0] == 0x00 && s[1] == 0x30 && value == 0 && index == 0 && length == 6) {
++    } else if (!d->apple_mode && d->ss_capable && s[0] == 0x00 && s[1] == 0x30 && value == 0 && index == 0 && length == 6) {
+         /* USB 3.0 SET_SEL (0x30): Win11/macOS xHCI send 6B U1/U2 exit latencies on SS enum. */
+         d->control_out_op = CTRL_OUT_SET_SEL;
+         d->control_length = 6u; d->control_state = CTRL_OUT_WAIT; return 0;
+-    } else if (d->ss_capable && s[0] == 0x00 && s[1] == 0x31 && index == 0 && length == 0) {
++    } else if (!d->apple_mode && d->ss_capable && s[0] == 0x00 && s[1] == 0x31 && index == 0 && length == 0) {
+         /* USB 3.0 SET_ISOCH_DELAY (0x31): accepted cleanly on SS enumeration. */
+         ok = 1;
+-    } else if (d->ss_capable && s[0] == 0x00 && s[1] == 0x01 &&
++    } else if (!d->apple_mode && d->ss_capable && s[0] == 0x00 && s[1] == 0x01 &&
+                (value == 48u || value == 49u) && index == 0 && length == 0) {
+         /* USB 3.0 CLEAR_FEATURE(U1_ENABLE/U2_ENABLE): no-op since U1/U2 stay disabled. */
+         ok = 1;
+@@ -915,19 +1126,19 @@
+     } else if (s[0] == 0x80 && s[1] == 8 && value == 0 && index == 0 && length == 1) {
+         d->control_reply[0] = d->configured; reply = d->control_reply; n = 1; ok = 1;
+     } else if (s[0] == 0x81 && s[1] == 10 && value == 0 && index < max_if && length == 1) {
+-        d->control_reply[0] = (d->ncm_enabled && index == 5u) ? d->ncm_alt : 0u;
++        d->control_reply[0] = (d->ncm_enabled && index == ncm_d_if) ? d->ncm_alt : 0u;
+         reply = d->control_reply; n = 1; ok = 1;
+     } else if (s[0] == 1 && s[1] == 11 && index < max_if && length == 0) {
+-        if (d->ncm_enabled && index == 5u && value <= 1u) {
++        if (d->ncm_enabled && index == ncm_d_if && value <= 1u) {
+             if (ncm_set_alt(d, (uint8_t)value) == 0) ok = 1;
+-        } else if (d->ncm_enabled && index == 4u && value == 0u) {
++        } else if (d->ncm_enabled && index == ncm_c_if && value == 0u) {
+             if (!d->active[EP_NCM_NOTIFY] &&
+                 configure_ep_action(d, EP_NCM_NOTIFY, DWC3_DEPCMD_TYPE_INTR,
+                                     64u, CONFIG_ACTION_INIT, 0)) {
+                 d->ncm_tx_errors++;
+             }
+             ok = 1;
+-        } else if (d->mtp_enabled && index == USB_MTP_IF_NUM && value == 0u) {
++        } else if (d->mtp_enabled && index == mtp_if && value == 0u) {
+             /* USB 2.0 sec 9.1.1.5: abort active MTP transfers & reset EP14/15/17 to DATA0.
+              * If prior MTP traffic occurred, bump generation so redwood_mtpd resets session. */
+             mtp_reset_endpoints(d);
+@@ -935,10 +1146,16 @@
+                 d->mtp_generation++;
+             }
+             ok = 1;
++        } else if (d->apple_mode && d->mux_enabled && index == mux_if && value == 0u) {
++            mux_reset_endpoints(d);
++            if (d->mux_rx_bytes > 0u || d->mux_tx_bytes > 0u) {
++                d->mux_generation++;
++            }
++            ok = 1;
+         } else if (value == 0u) {
+             ok = 1;
+         }
+-    } else if (s[0] == 0x21 && s[1] == 0x22 && (index == 0 || index == 2) && length == 0 && value <= 3) {
++    } else if (!d->apple_mode && s[0] == 0x21 && s[1] == 0x22 && (index == 0 || index == 2) && length == 0 && value <= 3) {
+         uint8_t new_dtr = (uint8_t)(value & 1);
+         if (index == 0) {
+             d->dtr = new_dtr;
+@@ -961,33 +1178,33 @@
+             d->data_dtr = new_dtr;
+         }
+         ok = 1;
+-    } else if (s[0] == 0xa1 && s[1] == 0x21 && (index == 0 || index == 2) && value == 0 && length == 7) {
++    } else if (!d->apple_mode && s[0] == 0xa1 && s[1] == 0x21 && (index == 0 || index == 2) && value == 0 && length == 7) {
+         reply = (index == 2) ? d->data_line_coding : d->line_coding; n = 7; ok = 1;
+-    } else if (s[0] == 0x21 && s[1] == 0x20 && (index == 0 || index == 2) && value == 0 && length == 7) {
++    } else if (!d->apple_mode && s[0] == 0x21 && s[1] == 0x20 && (index == 0 || index == 2) && value == 0 && length == 7) {
+         d->control_line_port = (index == 2) ? 1u : 0u;
+         d->control_out_op = CTRL_OUT_LINE_CODING;
+         d->control_length = 7; d->control_state = CTRL_OUT_WAIT; return 0;
+     } else if (d->ncm_enabled && s[0] == 0xa1 && s[1] == USB_NCM_REQ_GET_NTB_PARAMETERS &&
+-               value == 0 && index == 4u && length > 0u) {
++               value == 0 && index == ncm_c_if && length > 0u) {
+         usb_ncm_build_ntb_parameters(d->control_reply);
+         reply = d->control_reply; n = USB_NCM_PARAMS_BYTES; ok = 1;
+     } else if (d->ncm_enabled && s[0] == 0xa1 && s[1] == USB_NCM_REQ_GET_NET_ADDRESS &&
+-               value == 0 && index == 4u && length >= 6u) {
++               value == 0 && index == ncm_c_if && length >= 6u) {
+         copy(d->control_reply, d->ncm_host_mac, 6u);
+         reply = d->control_reply; n = 6u; ok = 1;
+     } else if (d->ncm_enabled && s[0] == 0x21 && s[1] == USB_NCM_REQ_SET_NET_ADDRESS &&
+-               value == 0 && index == 4u && length == 6u) {
++               value == 0 && index == ncm_c_if && length == 6u) {
+         d->control_out_op = CTRL_OUT_NCM_NET_ADDR;
+         d->control_length = 6u; d->control_state = CTRL_OUT_WAIT; return 0;
+     } else if (d->ncm_enabled && s[0] == 0xa1 && s[1] == USB_NCM_REQ_GET_NTB_FORMAT &&
+-               value == 0 && index == 4u && length >= 2u) {
++               value == 0 && index == ncm_c_if && length >= 2u) {
+         usb_ncm_put_le16(d->control_reply, 0u); /* NTB-16 */
+         reply = d->control_reply; n = 2u; ok = 1;
+     } else if (d->ncm_enabled && s[0] == 0x21 && s[1] == USB_NCM_REQ_SET_NTB_FORMAT &&
+-               index == 4u && length == 0u && value == 0u) {
++               index == ncm_c_if && length == 0u && value == 0u) {
+         ok = 1; /* NTB-16 accepted; NTB-32 stalls per bmNtbFormatsSupported=1 */
+     } else if (d->ncm_enabled && s[0] == 0xa1 && s[1] == USB_NCM_REQ_GET_NTB_INPUT_SIZE &&
+-               value == 0 && index == 4u && length >= 4u) {
++               value == 0 && index == ncm_c_if && length >= 4u) {
+         usb_ncm_put_le32(d->control_reply, d->ncm_ntb_in_size);
+         if (length >= 8u) {
+             usb_ncm_put_le16(d->control_reply + 4u, d->ncm_ntb_in_max_dgrams);
+@@ -998,40 +1215,40 @@
+         }
+         reply = d->control_reply; ok = 1;
+     } else if (d->ncm_enabled && s[0] == 0x21 && s[1] == USB_NCM_REQ_SET_NTB_INPUT_SIZE &&
+-               value == 0 && index == 4u && (length == 4u || length == 8u)) {
++               value == 0 && index == ncm_c_if && (length == 4u || length == 8u)) {
+         d->control_out_op = CTRL_OUT_NCM_NTB_SIZE;
+         d->control_length = length; d->control_state = CTRL_OUT_WAIT; return 0;
+     } else if (d->ncm_enabled && s[0] == 0xa1 && s[1] == USB_NCM_REQ_GET_MAX_DGRAM_SIZE &&
+-               value == 0 && index == 4u && length >= 2u) {
++               value == 0 && index == ncm_c_if && length >= 2u) {
+         usb_ncm_put_le16(d->control_reply, d->ncm_max_datagram);
+         reply = d->control_reply; n = 2u; ok = 1;
+     } else if (d->ncm_enabled && s[0] == 0x21 && s[1] == USB_NCM_REQ_SET_MAX_DGRAM_SIZE &&
+-               value == 0 && index == 4u && length == 2u) {
++               value == 0 && index == ncm_c_if && length == 2u) {
+         d->control_out_op = CTRL_OUT_NCM_MAX_DGRAM;
+         d->control_length = 2u; d->control_state = CTRL_OUT_WAIT; return 0;
+     } else if (d->ncm_enabled && s[0] == 0xa1 && s[1] == USB_NCM_REQ_GET_CRC_MODE &&
+-               value == 0 && index == 4u && length >= 2u) {
++               value == 0 && index == ncm_c_if && length >= 2u) {
+         usb_ncm_put_le16(d->control_reply, 0u); /* CRC not appended */
+         reply = d->control_reply; n = 2u; ok = 1;
+     } else if (d->ncm_enabled && s[0] == 0x21 && s[1] == USB_NCM_REQ_SET_CRC_MODE &&
+-               index == 4u && length == 0u && value == 0u) {
++               index == ncm_c_if && length == 0u && value == 0u) {
+         ok = 1;
+     } else if (d->ncm_enabled && s[0] == 0x21 && s[1] == USB_NCM_REQ_SET_ETH_PKT_FILTER &&
+-               index == 4u && length == 0u) {
++               index == ncm_c_if && length == 0u) {
+         d->ncm_pkt_filter = value;
+         if (d->ncm_alt == 1u && !d->active[EP_NCM_NOTIFY] && d->ncm_notify_stage == 0u) {
+             d->ncm_notify_stage = 1u;
+         }
+         ok = 1;
+     } else if (d->ncm_enabled && s[0] == 0x21 && s[1] == USB_NCM_REQ_SET_ETH_MCAST &&
+-               index == 4u) {
++               index == ncm_c_if) {
+         if (length == 0u) {
+             ok = 1;
+         } else if (length <= 64u) {
+             d->control_out_op = CTRL_OUT_NCM_MCAST;
+             d->control_length = length; d->control_state = CTRL_OUT_WAIT; return 0;
+         }
+-    } else if (d->mtp_enabled && (s[0] == 0xc0u || s[0] == 0xc1u) &&
++    } else if (!d->apple_mode && d->mtp_enabled && (s[0] == 0xc0u || s[0] == 0xc1u) &&
+                s[1] == USB_MTP_MS_VENDOR_CODE && length > 0u) {
+         if (index == USB_MTP_MS_WINDEX_COMPAT_ID && value == 0u) {
+             n = usb_mtp_build_ms_compat_id(d->control_reply, USB_MTP_IF_NUM);
+@@ -1042,13 +1259,13 @@
+             reply = d->control_reply; ok = 1;
+         }
+     } else if (d->mtp_enabled && s[0] == 0x21u && s[1] == USB_MTP_REQ_CANCEL &&
+-               value == 0u && index == USB_MTP_IF_NUM && length == USB_MTP_CANCEL_REQ_BYTES) {
++               value == 0u && index == mtp_if && length == USB_MTP_CANCEL_REQ_BYTES) {
+         d->control_out_op = CTRL_OUT_MTP_CANCEL;
+         d->control_length = USB_MTP_CANCEL_REQ_BYTES;
+         d->control_state = CTRL_OUT_WAIT;
+         return 0;
+     } else if (d->mtp_enabled && s[0] == 0x21u && s[1] == USB_MTP_REQ_DEVICE_RESET &&
+-               value == 0u && index == USB_MTP_IF_NUM && length == 0u) {
++               value == 0u && index == mtp_if && length == 0u) {
+         /* USB Still Image 1.0 sec 5.2.2: abort transfers AND reset EP14/15/17 DATA0 toggle. */
+         mtp_reset_endpoints(d);
+         d->mtp_generation++;
+@@ -1056,16 +1273,11 @@
+         d->mtp_status_code = USB_MTP_DEV_STATUS_OK;
+         ok = 1;
+     } else if (d->mtp_enabled && s[0] == 0xa1u && s[1] == USB_MTP_REQ_GET_DEVICE_STATUS &&
+-               value == 0u && index == USB_MTP_IF_NUM && length >= USB_MTP_DEV_STATUS_BYTES) {
++               value == 0u && index == mtp_if && length >= USB_MTP_DEV_STATUS_BYTES) {
+         n = usb_mtp_build_device_status(d->control_reply, d->mtp_status_code);
+         reply = d->control_reply; ok = 1;
+     } else if (s[0] == 2 && s[1] == 1 && value == 0 && length == 0 &&
+-               (index == 0x81 || index == 2 || index == 0x82 ||
+-                index == 0x83 || index == 4 || index == 0x84 ||
+-                (d->ncm_enabled && (index == 0x85 || index == 6 || index == 0x86)) ||
+-                (d->mtp_enabled && (index == USB_MTP_EP_OUT_ADDR ||
+-                                    index == USB_MTP_EP_IN_ADDR ||
+-                                    index == USB_MTP_EP_INTR_ADDR)))) {
++               ep_addr_allowed(d, index, 0)) {
+         unsigned ep = ((index & 15u) << 1) | ((index >> 7) & 1u);
+         /* End any active TRB before CLEARSTALL so a halted Bulk EP never wedges. */
+         if (ep < EP_COUNT && d->active[ep]) {
+@@ -1075,12 +1287,22 @@
+         if (ep == EP_MTP_IN) { d->mtp_in_length = 0u; d->mtp_zlp_pending = 0u; }
+         else if (ep == EP_MTP_OUT) { d->mtp_rx_pending = 0u; d->mtp_rx_len = 0u; }
+         else if (ep == EP_MTP_INTR) { d->mtp_intr_pending = 0u; d->mtp_intr_len = 0u; }
+-        else if (ep == EP_DATA_IN) { d->data_in_length = 0u; d->data_zlp_pending = 0u; d->data_tx_err_streak = 0u; }
+-        else if (ep == EP_DATA_OUT) { d->data_rx_err_streak = 0u; }
++        else if (ep == EP_DATA_IN) {
++            if (d->apple_mode) { d->mux_in_length = 0u; d->mux_zlp_pending = 0u; }
++            else { d->data_in_length = 0u; d->data_zlp_pending = 0u; d->data_tx_err_streak = 0u; }
++        } else if (ep == EP_DATA_OUT) {
++            if (d->apple_mode) { d->mux_rx_pending = 0u; d->mux_rx_len = 0u; }
++            else { d->data_rx_err_streak = 0u; }
++        }
+         else if (ep == EP_IN) { d->in_length = 0u; d->zlp_pending = 0u; }
+         if (ep >= EP_MTP_OUT) {
+             if (ep_command(d, ep, DWC3_DEPCMD_CLEARSTALL, 0, 0, 0) != 0) {
+                 d->mtp_drops++;
++            }
++            ok = 1;
++        } else if (d->apple_mode && (ep == EP_MUX_IN || ep == EP_MUX_OUT)) {
++            if (ep_command(d, ep, DWC3_DEPCMD_CLEARSTALL, 0, 0, 0) != 0) {
++                d->mux_drops++;
+             }
+             ok = 1;
+         } else if (ep >= EP_NCM_NOTIFY) {
+@@ -1207,53 +1429,70 @@
+ {
+     uint32_t n;
+     if (!d->configured) return 0;
+-    /* Port 0 (Console + SXNU1): unchanged behavior, 8B linear ring copy */
+-    if (!d->active[EP_OUT] && transfer(d, EP_OUT, DWC3_TRBCTL_NORMAL, EP_BUFFER_BYTES)) return -4;
+-    if (d->dtr && !d->active[EP_IN]) {
+-        n = d->tx_used < EP_BUFFER_BYTES ? d->tx_used : EP_BUFFER_BYTES;
+-        if (n || d->zlp_pending) {
+-            if (n) {
+-                uint8_t *dst = buffer(d, EP_IN);
+-                uint32_t first = TX_BYTES - d->tx_tail;
++    if (!d->apple_mode) {
++        /* Port 0 (Console + SXNU1): unchanged behavior, 8B linear ring copy */
++        if (!d->active[EP_OUT] && transfer(d, EP_OUT, DWC3_TRBCTL_NORMAL, EP_BUFFER_BYTES)) return -4;
++        if (d->dtr && !d->active[EP_IN]) {
++            n = d->tx_used < EP_BUFFER_BYTES ? d->tx_used : EP_BUFFER_BYTES;
++            if (n || d->zlp_pending) {
++                if (n) {
++                    uint8_t *dst = buffer(d, EP_IN);
++                    uint32_t first = TX_BYTES - d->tx_tail;
++                    if (first > n) first = n;
++                    copy(dst, d->tx + d->tx_tail, first);
++                    if (n > first) copy(dst + first, d->tx, n - first);
++                }
++                if (transfer(d, EP_IN, DWC3_TRBCTL_NORMAL, n)) return -4;
++                d->in_length = n;
++            }
++        }
++        /* Port 1 (High-Speed Data): arm 32 KiB bulk-OUT only when >= 32 KiB ring space free (HW NAK flow control!).
++         * Bound consecutive STARTTRANSFER failures so a faulted EP8 can never burn COMMAND_POLLS or starve COM6. */
++        if (!d->active[EP_DATA_OUT] && d->data_rx_err_streak < DWC3_DATA_ERR_STREAK_MAX &&
++            (DWC3_DATA_RX_BYTES - d->data_rx_used) >= DATA_EP_BYTES) {
++            if (transfer(d, EP_DATA_OUT, DWC3_TRBCTL_NORMAL, DATA_EP_BYTES)) {
++                d->data_rx_errors++;
++                d->data_rx_err_streak++;
++            }
++        }
++        /* Port 1 bulk-IN: 4 KiB paced chunks in HS (protects Win11 usbser.sys ContinuousReader from
++         * silent 1024 B CE_RXOVER drops), full 32 KiB chunks in SuperSpeed, with bounded fault backoff. */
++        if (d->data_dtr && !d->active[EP_DATA_IN] && d->data_tx_err_streak < DWC3_DATA_ERR_STREAK_MAX) {
++            uint32_t max_trb = d->super_speed ? DATA_EP_BYTES : DATA_IN_HS_BYTES;
++            n = d->data_tx_used < max_trb ? d->data_tx_used : max_trb;
++            if (n || d->data_zlp_pending) {
++                uint8_t *dst = buffer(d, EP_DATA_IN);
++                uint32_t first = DWC3_DATA_TX_BYTES - d->data_tx_tail;
+                 if (first > n) first = n;
+-                copy(dst, d->tx + d->tx_tail, first);
+-                if (n > first) copy(dst + first, d->tx, n - first);
+-            }
+-            if (transfer(d, EP_IN, DWC3_TRBCTL_NORMAL, n)) return -4;
+-            d->in_length = n;
+-        }
+-    }
+-    /* Port 1 (High-Speed Data): arm 32 KiB bulk-OUT only when >= 32 KiB ring space free (HW NAK flow control!).
+-     * Bound consecutive STARTTRANSFER failures so a faulted EP8 can never burn COMMAND_POLLS or starve COM6. */
+-    if (!d->active[EP_DATA_OUT] && d->data_rx_err_streak < DWC3_DATA_ERR_STREAK_MAX &&
+-        (DWC3_DATA_RX_BYTES - d->data_rx_used) >= DATA_EP_BYTES) {
+-        if (transfer(d, EP_DATA_OUT, DWC3_TRBCTL_NORMAL, DATA_EP_BYTES)) {
+-            d->data_rx_errors++;
+-            d->data_rx_err_streak++;
+-        }
+-    }
+-    /* Port 1 bulk-IN: 4 KiB paced chunks in HS (protects Win11 usbser.sys ContinuousReader from
+-     * silent 1024 B CE_RXOVER drops), full 32 KiB chunks in SuperSpeed, with bounded fault backoff. */
+-    if (d->data_dtr && !d->active[EP_DATA_IN] && d->data_tx_err_streak < DWC3_DATA_ERR_STREAK_MAX) {
+-        uint32_t max_trb = d->super_speed ? DATA_EP_BYTES : DATA_IN_HS_BYTES;
+-        n = d->data_tx_used < max_trb ? d->data_tx_used : max_trb;
+-        if (n || d->data_zlp_pending) {
+-            uint8_t *dst = buffer(d, EP_DATA_IN);
+-            uint32_t first = DWC3_DATA_TX_BYTES - d->data_tx_tail;
+-            if (first > n) first = n;
+-            if (first) copy(dst, d->data_tx + d->data_tx_tail, first);
+-            if (n > first) copy(dst + first, d->data_tx, n - first);
+-            if (transfer(d, EP_DATA_IN, DWC3_TRBCTL_NORMAL, n)) {
+-                d->data_tx_errors++;
+-                if (++d->data_tx_err_streak >= DWC3_DATA_ERR_STREAK_MAX) {
+-                    /* Persistent HW failure after bounded retries: drain stuck TX ring & ZLP
+-                     * so dwc3_data_tx_can_submit() returns 0 and never livelocks irq_arm(). */
+-                    d->data_tx_head = d->data_tx_tail = d->data_tx_used = 0u;
++                if (first) copy(dst, d->data_tx + d->data_tx_tail, first);
++                if (n > first) copy(dst + first, d->data_tx, n - first);
++                if (transfer(d, EP_DATA_IN, DWC3_TRBCTL_NORMAL, n)) {
++                    d->data_tx_errors++;
++                    if (++d->data_tx_err_streak >= DWC3_DATA_ERR_STREAK_MAX) {
++                        /* Persistent HW failure after bounded retries: drain stuck TX ring & ZLP
++                         * so dwc3_data_tx_can_submit() returns 0 and never livelocks irq_arm(). */
++                        d->data_tx_head = d->data_tx_tail = d->data_tx_used = 0u;
++                        d->data_zlp_pending = 0u;
++                    }
++                } else {
++                    d->data_in_length = n;
+                     d->data_zlp_pending = 0u;
+                 }
++            }
++        }
++    } else if (d->mux_enabled && d->control_state == CTRL_SETUP) {
++        /* Apple USBMux interface (0xFF/0xFE/0x02): 32 KiB Bulk OUT/IN + explicit ZLP on EP8/EP9. */
++        if (!d->active[EP_MUX_OUT] && !d->mux_rx_pending) {
++            if (transfer(d, EP_MUX_OUT, DWC3_TRBCTL_NORMAL, DATA_EP_BYTES)) {
++                d->mux_drops++;
++            }
++        }
++        if (d->mux_zlp_pending && !d->active[EP_MUX_IN]) {
++            if (transfer(d, EP_MUX_IN, DWC3_TRBCTL_NORMAL, 0u) == 0) {
++                d->mux_in_length = 0u;
++                d->mux_zlp_pending = 0u;
+             } else {
+-                d->data_in_length = n;
+-                d->data_zlp_pending = 0u;
++                d->mux_drops++;
+             }
+         }
+     }
+@@ -1265,13 +1504,13 @@
+             uint32_t speed = current_ncm_speed_bps(d);
+             uint32_t nlen = 0u;
+             if (d->ncm_notify_stage == 1u) {
+-                usb_ncm_build_notif_speed(buffer(d, EP_NCM_NOTIFY), 4u, speed, speed);
++                usb_ncm_build_notif_speed(buffer(d, EP_NCM_NOTIFY), (uint16_t)ncm_comm_if(d), speed, speed);
+                 nlen = USB_NCM_NOTIF_SPEED_BYTES;
+             } else if (d->ncm_notify_stage == 2u) {
+-                usb_ncm_build_notif_conn(buffer(d, EP_NCM_NOTIFY), 4u, 1);
++                usb_ncm_build_notif_conn(buffer(d, EP_NCM_NOTIFY), (uint16_t)ncm_comm_if(d), 1);
+                 nlen = USB_NCM_NOTIF_CONN_BYTES;
+             } else if (d->ncm_notify_stage == 3u) {
+-                usb_ncm_build_notif_conn(buffer(d, EP_NCM_NOTIFY), 4u, 0);
++                usb_ncm_build_notif_conn(buffer(d, EP_NCM_NOTIFY), (uint16_t)ncm_comm_if(d), 0);
+                 nlen = USB_NCM_NOTIF_CONN_BYTES;
+             }
+             if (nlen && transfer(d, EP_NCM_NOTIFY, DWC3_TRBCTL_NORMAL, nlen)) {
+@@ -1344,6 +1583,12 @@
+              * pre-enumeration USB reset chatter during initial host attach). */
+             if (was_configured) {
+                 d->mtp_resets++;
++            }
++        }
++        if (d->apple_mode) {
++            mux_state_reset(d);
++            if (was_configured) {
++                d->mux_resets++;
+             }
+         }
+         /* End ALL active endpoints (including EP0 CTRL_SETUP / CTRL_STATUS) best-effort without
+@@ -1400,11 +1645,19 @@
+             return -6;
+         }
+         if (configure_ep(d, 0, DWC3_DEPCMD_TYPE_CONTROL, ep0_mps, 1) ||
+-            configure_ep(d, 1, DWC3_DEPCMD_TYPE_CONTROL, ep0_mps, 1) ||
+-            configure_ep(d, EP_IN, DWC3_DEPCMD_TYPE_BULK, d->packet_size, 1) ||
+-            configure_ep(d, EP_OUT, DWC3_DEPCMD_TYPE_BULK, d->packet_size, 1) ||
+-            configure_ep(d, EP_DATA_IN, DWC3_DEPCMD_TYPE_BULK, d->packet_size, 1) ||
+-            configure_ep(d, EP_DATA_OUT, DWC3_DEPCMD_TYPE_BULK, d->packet_size, 1)) return -4;
++            configure_ep(d, 1, DWC3_DEPCMD_TYPE_CONTROL, ep0_mps, 1)) return -4;
++        if (d->apple_mode) {
++            if (d->mux_enabled &&
++                (configure_ep(d, EP_MUX_IN, DWC3_DEPCMD_TYPE_BULK, d->packet_size, 1) ||
++                 configure_ep(d, EP_MUX_OUT, DWC3_DEPCMD_TYPE_BULK, d->packet_size, 1))) {
++                return -4;
++            }
++        } else {
++            if (configure_ep(d, EP_IN, DWC3_DEPCMD_TYPE_BULK, d->packet_size, 1) ||
++                configure_ep(d, EP_OUT, DWC3_DEPCMD_TYPE_BULK, d->packet_size, 1) ||
++                configure_ep(d, EP_DATA_IN, DWC3_DEPCMD_TYPE_BULK, d->packet_size, 1) ||
++                configure_ep(d, EP_DATA_OUT, DWC3_DEPCMD_TYPE_BULK, d->packet_size, 1)) return -4;
++        }
+         if (d->ncm_enabled) {
+             if (configure_ep(d, EP_NCM_NOTIFY, DWC3_DEPCMD_TYPE_INTR, 64, 1) ||
+                 configure_ep(d, EP_NCM_IN, DWC3_DEPCMD_TYPE_BULK, d->packet_size, 1) ||
+@@ -1474,6 +1727,10 @@
+             if (ep == EP_NCM_IN) { d->ncm_in_length = 0u; d->ncm_tx_errors++; return 0; }
+             if (ep >= EP_NCM_NOTIFY) { d->ncm_rx_errors++; return 0; }
+             if (ep == EP_DATA_IN) {
++                if (d->apple_mode) {
++                    d->mux_in_length = 0u; d->mux_zlp_pending = 0u; d->mux_drops++;
++                    return 0;
++                }
+                 d->data_in_length = 0u; d->data_zlp_pending = 0u; d->data_tx_errors++;
+                 if (d->data_tx_err_streak < DWC3_DATA_ERR_STREAK_MAX &&
+                     ++d->data_tx_err_streak >= DWC3_DATA_ERR_STREAK_MAX) {
+@@ -1482,6 +1739,10 @@
+                 return 0;
+             }
+             if (ep == EP_DATA_OUT) {
++                if (d->apple_mode) {
++                    d->mux_drops++;
++                    return 0;
++                }
+                 d->data_rx_errors++;
+                 if (d->data_rx_err_streak < DWC3_DATA_ERR_STREAK_MAX) d->data_rx_err_streak++;
+                 return 0;
+@@ -1498,6 +1759,10 @@
+             if (ep == EP_NCM_IN) { d->ncm_in_length = 0u; d->ncm_tx_errors++; return 0; }
+             if (ep >= EP_NCM_NOTIFY) { d->ncm_rx_errors++; return 0; }
+             if (ep == EP_DATA_IN) {
++                if (d->apple_mode) {
++                    d->mux_in_length = 0u; d->mux_zlp_pending = 0u; d->mux_drops++;
++                    return 0;
++                }
+                 d->data_in_length = 0u; d->data_zlp_pending = 0u; d->data_tx_errors++;
+                 if (d->data_tx_err_streak < DWC3_DATA_ERR_STREAK_MAX &&
+                     ++d->data_tx_err_streak >= DWC3_DATA_ERR_STREAK_MAX) {
+@@ -1506,6 +1771,10 @@
+                 return 0;
+             }
+             if (ep == EP_DATA_OUT) {
++                if (d->apple_mode) {
++                    d->mux_drops++;
++                    return 0;
++                }
+                 d->data_rx_errors++;
+                 if (d->data_rx_err_streak < DWC3_DATA_ERR_STREAK_MAX) d->data_rx_err_streak++;
+                 return 0;
+@@ -1528,6 +1797,19 @@
+             d->zlp_pending = d->in_length != 0 && residual == 0 &&
+                              (d->in_length % d->packet_size) == 0;
+         } else if (ep == EP_DATA_OUT) {
++            if (d->apple_mode) {
++                if (residual > DATA_EP_BYTES) { d->mux_drops++; return 0; }
++                uint32_t got = DATA_EP_BYTES - residual;
++                if (got && d->configured) {
++                    uint32_t sbytes = (got + 63u) & ~63u;
++                    if (sbytes > DATA_EP_BYTES) sbytes = DATA_EP_BYTES;
++                    sync(d, buffer(d, EP_MUX_OUT), sbytes, DWC3_FROM_DEVICE);
++                    d->mux_rx_len = got;
++                    d->mux_rx_pending = 1u;
++                    d->mux_rx_bytes += got;
++                }
++                return 0;
++            }
+             if (residual > DATA_EP_BYTES) {
+                 d->data_rx_errors++;
+                 if (d->data_rx_err_streak < DWC3_DATA_ERR_STREAK_MAX) d->data_rx_err_streak++;
+@@ -1543,6 +1825,16 @@
+                 d->data_rx_bytes += got;
+             }
+         } else if (ep == EP_DATA_IN) {
++            if (d->apple_mode) {
++                if (residual > d->mux_in_length) {
++                    d->mux_drops++;
++                    d->mux_in_length = 0u;
++                    return 0;
++                }
++                d->mux_tx_bytes += (d->mux_in_length - residual);
++                d->mux_in_length = 0u;
++                return 0;
++            }
+             if (residual > d->data_in_length) {
+                 d->data_tx_errors++;
+                 d->data_in_length = 0u;
+@@ -1655,11 +1947,21 @@
+         dma_device > UINT64_MAX - DWC3_DMA_BYTES || dma_bytes < DWC3_DMA_BYTES)
+         return -1;
+     if (!identity || !identity->vid || !identity->pid ||
+-        !(manufacturer_chars = identity_chars(identity->manufacturer)) ||
+-        !(product_chars = identity_chars(identity->product)) ||
+-        !(serial_chars = identity_chars(identity->serial))) return -1;
++        !(manufacturer_chars = identity_chars_max(identity->manufacturer, 31u)) ||
++        !(product_chars = identity_chars_max(identity->product, 31u)) ||
++        !(serial_chars = identity_chars_max(identity->serial, 44u))) return -1;
+     zero(d, sizeof(*d)); copy(&d->io, platform, sizeof(*platform));
+-    copy(d->device_descriptor, device_descriptor, sizeof(device_descriptor));
++    if (init_flags & DWC3_INIT_FLAG_APPLE_MODE) {
++        d->apple_mode = 1u;
++        d->mux_enabled = 1u;
++        if (init_flags & DWC3_INIT_FLAG_APPLE_NCM) {
++            init_flags &= ~(DWC3_INIT_FLAG_NO_NCM | DWC3_INIT_FLAG_SUPERSPEED);
++        } else {
++            init_flags = (init_flags | DWC3_INIT_FLAG_NO_NCM) & ~DWC3_INIT_FLAG_SUPERSPEED;
++        }
++    }
++    copy(d->device_descriptor, d->apple_mode ? device_descriptor_apple : device_descriptor,
++         sizeof(device_descriptor));
+     d->device_descriptor[8] = (uint8_t)identity->vid;
+     d->device_descriptor[9] = (uint8_t)(identity->vid >> 8);
+     d->device_descriptor[10] = (uint8_t)identity->pid;
+@@ -1670,6 +1972,8 @@
+     string_descriptor(d->ncm_mac_string, USB_NCM_HOST_MAC_HEX, 12u);
+     copy(d->ncm_host_mac, default_host_mac, 6u);
+     string_descriptor(d->mtp_if_string, "MTP", 3u);
++    string_descriptor(d->apple_ptp_string, "PTP", 3u);
++    string_descriptor(d->apple_mux_string, "Apple Mobile Device", 19u);
+     (void)usb_mtp_build_ms_os_string(d->mtp_ms_os_string);
+     d->dma_cpu = dma_cpu; d->dma_device = dma_device;
+     d->packet_size = 512;
+@@ -1709,10 +2013,16 @@
+     (void)init_flags;
+     d->ncm_disable_reason = 6u;
+ #endif
++    if (d->apple_mode && d->ncm_enabled) {
++        d->device_descriptor[4] = 0xefu;
++        d->device_descriptor[5] = 0x02u;
++        d->device_descriptor[6] = 0x01u;
++    }
+ #if DWC3_ENABLE_MTP
+-    /* Require NCM active too so composite bInterfaceNumber 0..6 stays strictly contiguous. */
++    /* Require NCM active (in debug mode) or Apple Mode so bInterfaceNumber stays contiguous. */
+     if (!(init_flags & DWC3_INIT_FLAG_NO_MTP)) {
+-        if (d->ncm_enabled && total_eps >= EP_COUNT && in_eps >= 9u && total_eps - in_eps >= 8u) {
++        if ((d->ncm_enabled || d->apple_mode) && total_eps >= EP_COUNT &&
++            in_eps >= 9u && total_eps - in_eps >= 8u) {
+             d->mtp_enabled = 1u;
+         } else {
+             d->mtp_disable_reason = 1u;
+@@ -1884,7 +2194,7 @@
+             }
+         }
+     }
+-    if (!d->ncm_enabled && d->mtp_enabled) {
++    if (!d->ncm_enabled && !d->apple_mode && d->mtp_enabled) {
+         d->mtp_enabled = 0u;
+         d->mtp_disable_reason = 1u;
+     }
+@@ -2399,6 +2709,94 @@
+     out->drops = d->mtp_drops;
+ }
+ 
++int dwc3_apple_mode(const struct dwc3 *d) { return d && d->initialized && d->apple_mode; }
++int dwc3_mux_enabled(const struct dwc3 *d) { return d && d->initialized && d->apple_mode && d->mux_enabled; }
++int dwc3_mux_active(const struct dwc3 *d)
++{
++    return d && d->running && !d->failed && d->configured && d->apple_mode && d->mux_enabled;
++}
++uint32_t dwc3_mux_max_packet(const struct dwc3 *d)
++{
++    if (!d || !d->initialized) return 512u;
++    return d->packet_size ? d->packet_size : 512u;
++}
++uint32_t dwc3_mux_generation(const struct dwc3 *d) { return d ? d->mux_generation : 0u; }
++int dwc3_mux_rx_ready(const struct dwc3 *d)
++{
++    return dwc3_mux_active(d) && d->mux_rx_pending && d->mux_rx_len > 0u;
++}
++const uint8_t *dwc3_mux_rx_peek(const struct dwc3 *d, uint32_t *len_out)
++{
++    if (len_out) *len_out = 0u;
++    if (!dwc3_mux_rx_ready(d)) return 0;
++    if (len_out) *len_out = d->mux_rx_len;
++    return d->dma_cpu + DATA_OUT_OFFSET;
++}
++void dwc3_mux_rx_consume(struct dwc3 *d)
++{
++    if (!d || !d->initialized) return;
++    d->mux_rx_pending = 0u;
++    d->mux_rx_len = 0u;
++}
++int dwc3_mux_tx_can_submit(const struct dwc3 *d)
++{
++    return dwc3_mux_active(d) && d->control_state == CTRL_SETUP &&
++           !d->active[EP_MUX_IN] && !d->mux_zlp_pending;
++}
++int dwc3_mux_tx_idle(const struct dwc3 *d)
++{
++    if (!d || !d->initialized) return 1;
++    return !d->active[EP_MUX_IN] && !d->mux_zlp_pending;
++}
++uint8_t *dwc3_mux_tx_buffer(struct dwc3 *d, uint32_t *cap_out)
++{
++    if (cap_out) *cap_out = 0u;
++    if (!dwc3_mux_tx_can_submit(d)) return 0;
++    if (cap_out) *cap_out = DATA_EP_BYTES;
++    return d->dma_cpu + DATA_IN_OFFSET;
++}
++int dwc3_mux_tx_commit(struct dwc3 *d, uint32_t bytes)
++{
++    if (!dwc3_mux_tx_can_submit(d)) return -1;
++    if (bytes == 0u || bytes > DATA_EP_BYTES) return -2;
++    if (transfer(d, EP_MUX_IN, DWC3_TRBCTL_NORMAL, bytes)) {
++        d->mux_drops++;
++        return -4;
++    }
++    d->mux_in_length = bytes;
++    return 0;
++}
++int dwc3_mux_tx_queue_zlp(struct dwc3 *d)
++{
++    if (!dwc3_mux_active(d)) return -1;
++    if (!d->active[EP_MUX_IN] && d->control_state == CTRL_SETUP) {
++        if (transfer(d, EP_MUX_IN, DWC3_TRBCTL_NORMAL, 0u)) {
++            d->mux_drops++;
++            return -4;
++        }
++        d->mux_in_length = 0u;
++        d->mux_zlp_pending = 0u;
++        return 0;
++    }
++    d->mux_zlp_pending = 1u;
++    return 0;
++}
++void dwc3_mux_get_stats(const struct dwc3 *d, struct dwc3_mux_stats *out)
++{
++    if (!out) return;
++    zero(out, sizeof(*out));
++    if (!d || !d->initialized) return;
++    out->apple_mode = d->apple_mode;
++    out->enabled = (d->apple_mode && d->mux_enabled) ? 1u : 0u;
++    out->active = dwc3_mux_active(d) ? 1u : 0u;
++    out->max_packet = dwc3_mux_max_packet(d);
++    out->generation = d->mux_generation;
++    out->rx_bytes = d->mux_rx_bytes;
++    out->tx_bytes = d->mux_tx_bytes;
++    out->resets = d->mux_resets;
++    out->drops = d->mux_drops;
++}
++
+ int dwc3_ready(const struct dwc3 *d) { return d && d->running && !d->failed && d->configured && d->dtr; }
+ size_t dwc3_queued(const struct dwc3 *d) { return d ? d->tx_used : 0; }
+ uint64_t dwc3_dropped(const struct dwc3 *d) { return d ? d->dropped : 0; }
+@@ -2439,13 +2837,14 @@
+     data_rings_reset(d);
+     ncm_state_reset(d);
+     mtp_state_reset(d);
++    mux_state_reset(d);
+     wr(d, DWC3_GEVNTSIZ(0), EVENT_BYTES | (1u << 31));
+     for (ep = 0; ep < EP_COUNT; ep++) {
+         if (ep_unused(d, ep)) continue;
+         if (ep < 2 && d->control_state != CTRL_IN_ACTIVE && d->control_state != CTRL_OUT_ACTIVE)
+             continue;
+         if (end_transfer(d, ep)) {
+-            if (ep >= EP_NCM_NOTIFY) {
++            if (ep >= EP_NCM_NOTIFY || d->apple_mode) {
+                 d->active[ep] = 0;
+                 continue;
+             }
+@@ -2485,6 +2884,7 @@
+     uint8_t was_running;
+     uint32_t mdbytes, min_bulk_ss;
+     if (!d || !d->initialized || d->failed) return -1;
++    if (d->apple_mode && want) return -2;
+     if (d->ss_capable == want) return 0;
+     mdbytes = d->init_diag.mdbytes;
+     if (mdbytes < 4u || mdbytes > 64u) mdbytes = 8u;
+diff --git a/usb/Dwc3.h b/usb/Dwc3.h
+--- a/usb/Dwc3.h
++++ b/usb/Dwc3.h
+@@ -50,6 +50,8 @@
+ #define DWC3_INIT_FLAG_NO_NCM     (1u << 0)
+ #define DWC3_INIT_FLAG_NO_MTP     (1u << 1)
+ #define DWC3_INIT_FLAG_SUPERSPEED (1u << 2)
++#define DWC3_INIT_FLAG_APPLE_MODE (1u << 3)
++#define DWC3_INIT_FLAG_APPLE_NCM  (1u << 4)
+ 
+ struct dwc3_init_diag {
+     uint32_t snpsid;
+@@ -218,4 +220,31 @@
+ int dwc3_superspeed_active(const struct dwc3 *dev);
+ uint32_t dwc3_link_speed_mbps(const struct dwc3 *dev);
+ int dwc3_set_superspeed_mode(struct dwc3 *dev, int enable);
++
++/* Apple USB Device Mode (0x05AC:0x12A8): IF 0 PTP (06/01/01) + IF 1 USBMux (FF/FE/02). */
++struct dwc3_mux_stats {
++    uint32_t apple_mode;
++    uint32_t enabled;
++    uint32_t active;
++    uint32_t max_packet;
++    uint32_t generation;
++    uint64_t rx_bytes;
++    uint64_t tx_bytes;
++    uint64_t resets;
++    uint64_t drops;
++};
++int dwc3_apple_mode(const struct dwc3 *dev);
++int dwc3_mux_enabled(const struct dwc3 *dev);
++int dwc3_mux_active(const struct dwc3 *dev);
++uint32_t dwc3_mux_max_packet(const struct dwc3 *dev);
++uint32_t dwc3_mux_generation(const struct dwc3 *dev);
++int dwc3_mux_rx_ready(const struct dwc3 *dev);
++const uint8_t *dwc3_mux_rx_peek(const struct dwc3 *dev, uint32_t *len_out);
++void dwc3_mux_rx_consume(struct dwc3 *dev);
++int dwc3_mux_tx_can_submit(const struct dwc3 *dev);
++int dwc3_mux_tx_idle(const struct dwc3 *dev);
++uint8_t *dwc3_mux_tx_buffer(struct dwc3 *dev, uint32_t *cap_out);
++int dwc3_mux_tx_commit(struct dwc3 *dev, uint32_t bytes);
++int dwc3_mux_tx_queue_zlp(struct dwc3 *dev);
++void dwc3_mux_get_stats(const struct dwc3 *dev, struct dwc3_mux_stats *out);
+ #endif
