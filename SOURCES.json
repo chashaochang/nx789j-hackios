@@ -6,7 +6,8 @@
       "source": "split/AI_GUIDE.md"
     },
     "CHANGELOG.md": {
-      "sha256": "19e965bde24280102e35a99a9df18577ab903e119e5e6a2111cafa983feda58b",
+      "before_edit_sha256": "19e965bde24280102e35a99a9df18577ab903e119e5e6a2111cafa983feda58b",
+      "sha256": "0506f2f057408aff8bd948213a0754bc5caffde760eacdf9ea1e245c11a92c29",
       "source": "development/CHANGELOG.md"
     },
     "DISCLAIMER.md": {
@@ -68,17 +69,17 @@
       "source": "split/rights/main/NOTICE.md"
     },
     "NativeMetal.lock": {
-      "sha256": "106cdd37f3b809a31f95b6013d4dee84a4d9b3f86966eb4766de2fdeee84dbdb",
+      "sha256": "70f8aea126abb684a63042f7e5e50bc6a96d6a3ecbf154d74331e43b2ecfc1b3",
       "source": "NativeMetal main"
     },
     "README.md": {
-      "before_edit_sha256": "ff6c638e0f6d3dfeca671a4e204080ba59942d03118a678e55d697cd8b3b426e",
-      "sha256": "f2b74bff62d8ec81fe2395a14951360d47be14befe59e9d6f71d3e8341fc41a8",
+      "before_edit_sha256": "f2b74bff62d8ec81fe2395a14951360d47be14befe59e9d6f71d3e8341fc41a8",
+      "sha256": "835deaddba45f864e5236ef14c4649e1d0ef4732df17e9ce983c0cdd71bf7e59",
       "source": "development/README.md"
     },
     "README_EN.md": {
-      "before_edit_sha256": "7b618a87b7d5facbadbc86e3db9552d19f5055e6aadc4903f557738d6cb9a6d4",
-      "sha256": "436d2d83eb208c03efc7a7c1e51442db20b007978ce469f3761547e2ce6e6e15",
+      "before_edit_sha256": "436d2d83eb208c03efc7a7c1e51442db20b007978ce469f3761547e2ce6e6e15",
+      "sha256": "6923e2ea587f8ef5b2f2a2f1c08393f7d2f0c7f3054c1d14f0dbb1d6edc1a957",
       "source": "development/README_EN.md"
     },
     "docs/BUILD_AND_DEPENDENCIES.md": {
@@ -163,10 +164,6 @@
     "docs/assets/showcase/19_reminders.jpg": {
       "sha256": "f42e785f1d269a6a39f5c25db668770f63f7d8210069c359e370edaafbea301a",
       "source": "development/docs/assets/showcase/19_reminders.jpg"
-    },
-    "docs/assets/showcase/20_screentime.jpg": {
-      "sha256": "e78b7b6cf082edb2f538c81b177a3c0a0396066b86a2d79af71a033e588432ef",
-      "source": "development/docs/assets/showcase/20_screentime.jpg"
     },
     "docs/assets/showcase/21_appstore_today.jpg": {
       "sha256": "f6fd1dcd33916f6dad29f3b638c2d7fe3c682edb81e94f965da17f6e24c27783",

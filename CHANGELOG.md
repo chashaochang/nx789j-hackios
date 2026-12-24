@@ -24,6 +24,7 @@
 - **[移植] 上游 `UniXNU/NativeMetal` PR #80/#81/#84/#87/#88 Gen 无关修复**：摘取 open pass 提交保护、`ResourceLeaseSet::recent` `16 -> 64` 槽快速缓存、CoreImage HDR 超长函数名（`>255 B`）与 `-[NMV2Texture gpuHandle]` Tier-2 bindless 槽位等 8 文件修复。
 - **[优化] 大厅发烫与旋转负载（纯用户态）**：结合 `NativeMetal` 旋转表面优化与红魔四档功耗上限，《王者荣耀》大厅功耗 **`5.55–5.88 W -> 4.33–4.62 W`（风扇关）**，SoC **`71°C -> 54.2°C`**，`backboardd` dispatch **`122 -> 60/s`（`-50%`）**。
 - **[新增] `MTLB` 兼容升级器与 GPU 重放核验**：支持从锁定基线与补丁重放 46 个 NativeMetal 文件、22 个 Mesa 改动与 2 个由 LLVM IR 生成的着色器头（历史路径重放 403/403 对象与现役二进制逐字节一致；无历史映射的空白脚本构建 `8fd8e619...` 与现役 `a5864d58...` 导出/导入/依赖一致，字节哈希差异与真机等价性仍在核对中）。
+- **[新增] 旧版 Metal AIR 位码实时升级层（`RedwoodMtlbCompat`）**：经 `LC_LOAD_WEAK_DYLIB` 自动挂载至 `RedwoodMetal`，在内存中把旧版 LLVM 3.5 / MTLB v2.1–v2.2 位码无损升级为 LLVM 5.0+ 并重算 `MDSZ`/`OFFT`/SHA-256 `HASH`，解决红果短剧等旧引擎 App 黑屏有声问题，零修改第三方 App。源码见 [`userland/mtlb-compat/`](userland/mtlb-compat/)。
 
 ---
 
@@ -39,8 +40,11 @@
   - 修复 `gamespace_ui.conf` 属主（`mobile:wheel 0644`），保障 SpringBoard UID 501 正常读写防误触开关。
 - **[新增] 机身三区 RGB 矩阵灯内核驱动（w15_rgb）**：驱动 Awinic **`AW22127 @ qupv3_hub_i2c3/0x6a`**（`chip=0x27 rev=0x76`，`GPIO 173` eGPIO 复位，严禁触碰 `GPIO 7` `CAM_RESET4`），通过 `redwood_i2c3_lock` 与双 `AW88261` 功放互斥共享总线；提供 Flash ROM 寄存器写白名单、6 种灯效、3 分区掩码、默认待机关闭、息屏自动暂停及关机安全拉低；配套 `RedwoodRGBModule` 控制中心模块与 `rw-rgb` / `rw-rgbctl`。
 - **[新增] 涡轮风扇控制中心模块与联动**：`cc_fan` 原生控制中心插件（手动调速、智能温控、开关联动）及 `w21_power` 息屏自动停转节能支持。
+- **[新增] 控制中心性能模式与 USB 模式模块**：`RedwoodPerfModule`（性能档位切换，源码见 [`plugins/cc-perf/`](plugins/cc-perf/)）与 `RedwoodUSBModeModule`（Apple USB Mode 0/1 切换），均零 `PrivateFrameworks` 静态链接、零空载轮询。
+- **[新增] 红魔实体按键边缘动效与右侧音量 HUD（`RedwoodButtonBezel`）**：将右侧音量键和圆形电源键的屏幕边缘按压动画精准对齐红魔 10 Pro 机身位置（电源键液滴由 `140 pt` 缩至 `46 pt`），并把竖屏音量条 HUD 镜像移到右侧，支持配置文件热重载。源码见 [`plugins/btn-bezel/`](plugins/btn-bezel/)。
+- **[新增] 原生锁屏壁纸画廊解锁（`RedwoodPosterGallery`）**：解锁 12 个系统壁纸扩展（79 项画廊缓存），补全 `ExtragalacticPoster` 注入配置。源码见 [`userland/poster-gallery-unlock/`](userland/poster-gallery-unlock/)。
 - **[优化] 显示圆角对齐（DisplayAlign）**：`display_align.conf` 支持启动热改，源码与现役默认圆角统一为 **`14.0 pt`**，修复 `MobileGestalt` 屏幕类别识别。
-- **[修复] 125 Hz 触控与 120 帧游戏流畅度**：联合 `w11`（GPU `intid 332` fence IRQ 唤醒 + `120 ms` 触控预热）与 `w21_power`（`redwood_touch_boost_last` + `hw.nx789j_touch_hold_decay=1`、`dadagpu_active_floor=5` 可写 `__DATA` 活跃档位），消除高帧移动操作时的一顿一顿感；《王者荣耀》实测 `FPS 120 / 10ms` 稳定。
+- **[修复] 游戏触控三修与 120 帧流畅度**：收窄横屏边缘手势判定阈值（`34->16 pt` / `16->8 pt` / `16->10 pt`）防左侧拖拽撞墙；`GT9916` 亮屏空闲轮询压至 `4–6 ms`（`0` leeway）防吞轻点；`libredwood26_bot34.dylib` 补 125 Hz 静止按住保活心跳并联合 `w11`（GPU `intid 332` fence IRQ 唤醒 + `120 ms` 触控预热）与 `w21_power`（`redwood_touch_boost_last` + `hw.nx789j_touch_hold_decay=1`、`dadagpu_active_floor=5` 可写 `__DATA` 活跃档位），消除高帧移动操作时的一顿一顿感；《王者荣耀》实测 `FPS 120 / 10ms` 稳定。
 
 ---
 
@@ -51,7 +55,11 @@
 - **[新增] 全局类安卓侧滑返回（EdgeBack）**：
   - 内核触控拦截状态机（`redwood_edgeback.c` / `redwood_edgeback_core.h`，含 480 Hz 波形与 100k 配对 Fuzz）。
   - SpringBoard 液态玻璃边缘指示器（`RedwoodEdgeBack.m`）及「设置 → 侧滑返回」可视化调参面板。
-  - **全应用通配注入**（`w19_final` 新增 `kern.exec_inject_wildcard=1`，支持 `@app:<prefix>` 与 `!pattern`）：无需逐个应用手动添加，智能区分首页/子页（首页丢弃误触按压事件、子页保留原生右滑），修复 `WKWebView` `_page == NULL` 初始化崩溃。
+  - **全应用通配注入**（`w19_final` 新增 `kern.exec_inject_wildcard=1`，支持 `@app:<prefix>` 与 `!pattern`）：无需逐个应用手动添加，智能区分首页/子页（首页直接丢弃 `-[UIWindow sendEvent:]` 与延时识别器合成触摸，防微信首页列表行灰块高亮闪现和误点进子页；子页保留原生右滑），修复 `WKWebView` `_page == NULL`（`405.333 pt -> 406 pt`）初始化空指针闪退与相册侧滑切换图片问题。
+- **[新增] Siri 全链路打通与语音听写**：`RedwoodSiriAuth` 反汇编确认 23G90 V1 会话对空数据签名后改为 `rw_sap_v200_sign(..., NULL, 0u, ...)`，稳定通过 `guzzoni.apple.com` 认证；剥离 `xpc-sink` 放行 `com.apple.sirittsd` 完成语音合成与首选语音回复；补齐 23G90 原厂 `SiriSignals` CoreML 模型（`AudioMegamodel.mlmodelc` / `AudioMegamodelHA.mlmodelc`）修复播音乐闪退；保持「嘿 Siri」与系统听写可用，配合 `Spotlight` Siri 建议图标修复和 `biomed`/`coreduetd`/`duetexpertd` 接入。
+- **[新增] 12 GiB 机型可用内存解锁与第三方容器豁免**：Loader `MAX_MEM_SIZE` 与 XNU `BOOTSTRAP_TABLE_SIZE`（`20 -> 36` 页）将实机可用内存由 `7.75 GiB` 提升至 `9.00 GiB`；为第三方 App 容器豁免 `PINNED_SOFT` / `EXC_GUARD` 端口崩退（`IPC_POLICY_ENHANCED_V1`）。
+- **[修复] App Store 图标圆角与屏幕分类**：`RedwoodAppStoreCornerFix` 修复 `AppStoreKit.ArtworkView` 不裁剪方形 `.heic` 图标导致的直角溢出（源码见 [`plugins/appstore-corner-fix/`](plugins/appstore-corner-fix/)）；`rw-patch-mg-screenclass` 将 `main-screen-class` 由 `-1` 修补为 `+36` 改善 `OnBoardingKit` 排版（源码见 [`plugins/mg-screenclass-fix/`](plugins/mg-screenclass-fix/)）。
+- **[修复] Apple 账户冷启弹窗、国区 iCloud PCS 401 风暴与媒体应用连接**：`com.redwood.anisetted.plist` 改 `RunAtLoad=true`、扩展 loopback 重试并禁止回退禁用原生 `adid`（消除「更新 Apple 账户设置」弹窗），补齐 `*.icloud.com.cn` 与 `com.apple.sbd` / `ProtectedCloudKeySyncing` 对齐根治每 50 秒 401 风暴，恢复 Apple Music / TV / 播客 / 图书连接；补全 `HarmonyOS_PingFangUI_v2` 字体解决系统中文繁体/生僻字方块缺字。
 - **[修复] 100% 原生 Apple 系统内置页面**：
   - **电池健康**（`RedwoodBatteryHealth.dylib`）：完全保留苹果原厂 `BatteryUIResourceClass` UI 与本地化文案，仅喂入真实硬件数值（健康度、最大容量、循环计数），零自编行、零开发者术语页脚。
   - **开发者模式**（`libredwood26_settings.dylib` + `w20a` `itemX5`）：内核原生导出 `security.mac.amfi.developer_mode_{status,resolved}=1`，设置层改挂 `-[UIDevice sf_isDeveloperModeEnabled]`，修复 arm64e PAC 双签与 `dyld` 锁死锁，详情页与外层状态一致。
@@ -85,14 +93,18 @@
 - **[新增] VP9 Profile 0 / 2 硬件解码（w13_vp9）**：对齐主线 `qcom/iris` VPU3x 参数，支持 8-bit `420v` 与 10-bit P010 `x420`；经 `VTRegisterSupplementalVideoDecoderIfAvailable('vp09')` 打通原生 VideoToolbox，真机 `82/82` 帧平均 `~1.0 ms/f`，`faults=0`。
 - **[新增] AV1 Main 硬件解码（w14_av1）**：补齐 `iris_hfi_dec_session_open()` AV1 默认参数（解决 Level 2.0 枚举值 `0` 跳过 `HFI_CMD_SETTINGS_CHANGE` 死等缺陷），支持 **8-bit / 10-bit P010 / Film Grain / MP4 `av1C`**，**免 supplemental 注册**（`VTIsHardwareDecodeSupported('av01')=1`），真机 `1.127–1.133 ms/f`，`faults=0`，H.264/HEVC 5/5 零回归。
 - **[修复] 多层 HEVC-with-Alpha 过滤（`itemL2`）**：借鉴 `Fcaing/hakios-pkr110-ios26`，在 `iris_dec_hvcc_format_supported()` 中拒绝 `nuh_layer_id != 0` 与 `PREFIX_SEI 0xa5` 并回退苹果软解 `HEVCBridge`，防止硬解报错。
-- **[优化] `MiniM2Scaler` 纯整数快路径（w18_m2fast）**：新增零逐像素虚调用的纯整数 `BGRA/RGBA -> 420f/420v` 快路径（覆盖 1:1 / 缩放 / 8 向 D4 旋转翻转）与 `MiniIOSurfaceFlushMappedPixels()` 复用映射 VA；132 组测试逐像素零差异，宿主 ASan+UBSan `1216×2688 -> 1218×2688` 提速 **`5.38x`**（`102.14 -> 18.98 ms`）。
+- **[优化] `MiniM2Scaler` 纯整数快路径（w18_m2fast）**：新增零逐像素虚调用的纯整数 `BGRA/RGBA -> 420f/420v` 快路径（覆盖 1:1 / 缩放 / 8 向 D4 旋转翻转）与 `MiniIOSurfaceFlushMappedPixels()` 复用映射 VA；132 组测试逐像素零差异，宿主 ASan+UBSan `1216×2688 -> 1218×2688` 提速 **`5.38x`**（`102.14 -> 18.98 ms`），修复录屏卡在 `~14.6 fps`。
+- **[修复] 录屏/视频导出卡 0% 死锁（w18_asyncq）**：`iris_vt_decoder.c` 将固定 32 槽异步队列扩为动态 `32 -> 512` 槽且失败必发 emit 防止 `inFlightFrames` 永久死锁；修正 `libredwood-torch26.dylib` 指向 `/var/jb/usr/lib/libredwood-vt.dylib`，不再被只读旧库遮蔽。
+- **[修复] 8-bit SDR `'420v'` 录像色域钳位**：原生 `'420f'` 拍照继续保留 `Display P3`，降级为 `'420v'` 的 8-bit 录像改为钳位 `BT.709/sRGB`，修复 `BWPreviewStitcherNode` 报 `-12780` 导致录像卡死。
 - **[修复] 相机 Stock-First 主链与录音防崩（P3-11 / `itemL3`）**：坚持原厂 `.so` 优先原则（仓内不分发红魔原厂 `.so` 闭源库），修复 `cam3ad` `rewinddir`（恢复原厂 MFNR）、AWB `0x66c` ABI 自检测与 `ov50e40_eeprom_lsc.bin` 缓存重试，`Camera.app` 1x / 0.5x / 前置 UDC 全通；新增 `RedwoodAudioRemixFix` 防护 `VoiceMemos` / `Camera` `AudioRemixSubscriber` `activate` 重入崩溃。
 
 ---
 
 ## 六、无线网络、蓝牙/AirPods、蜂窝 5G、音频与传感器
 
-- **[新增] Wi-Fi 7（WCN7860 / `ath12k`）增强**：基于上游 `v76` 4096-QAM / `802.1X` 企业网 / SoftAP 热点，合入 `w20a` QRTR `64 -> 256` 槽扩容（`itemL4`）与 `w20c-2`/`w20d` **160 MHz 信道宽度解析修复**（`hw.nx789j_wifi_maxbw`，默认 `80`，支持运行时切 `160`）。
+- **[新增] Wi-Fi 7（WCN7860 / `ath12k`）增强**：基于上游 `v76` 4096-QAM / VHT MCS 10–13 限幅、`802.1X` WPA2/WPA3 企业网、SoftAP 热点、2.4G Wi-Fi / BLE 扫描共存降频，合入 `w20a` QRTR `64 -> 256` 槽扩容（`itemL4`）与 `w20c-2`/`w20d` **160 MHz 信道宽度解析修复**（`hw.nx789j_wifi_maxbw`，默认 `80`，支持运行时切 `160`）。
+- **[新增] SIM 卡热插拔与 5G-A 信号格防掉空**：新增 `bb_uim_prov=1`（拔卡复位、热插自动发 `UIM 0x0038` 激活为 `READY`）与 `bb_block_resets=1` 拦截 `CommCenter` 误重置导致的 `pdp_ip0` 掉线和信号格归零。
+- **[新增] 多采样率麦克风 HAL（`16/24/48 kHz`）**：`userland/audio_plugin.c` 为 `OBJECT_CODEC` / `OBJECT_CODEC_INPUT` 开放 `16000 / 24000 / 48000 Hz` 定点降采样与时戳缩放（扬声器/听筒严格保持 `48 kHz`），支撑系统听写与「嘿 Siri」。
 - **[实验] `awdl0` / AirDrop 协议栈（`w20c-3` + `w20d`）**：移植 `OneiOS` / `ios-on-switch-lmao` / `ios-hyper` AWDL 引擎（9 份 C + `RedwoodAWDL.cpp`），经 `REDWOOD_OBJECTS -Wl,-force_load` 入链（零改 `conf/files`）；`w20d` 补入 `ath12k.o` 强导出 `_nw_wifi_awdl_{enable,tx,set_events}`。默认 `awdl=0` 零回归已验，待专项实测 `awdl=1`；**注**：相关 2 份 `nw_awdl` 候选输入目前在开发仓保留为未跟踪文件，已按哈希锁定于审查候选仓。
 - **[新增] 蓝牙扫描转译、AirPods 弹窗与感知马达（`w20b` / `itemL1` / `w20d`）**：
   - `hw.nx789j_bt_le_scan_vsc`（源码默认 `0`，真机持久化 `1`）：BT HCI `0xFE29 -> 0x2042` 扫描转译与广播地址时序修复（`rx 16565->19636 / lost=0 / hwe=0`）。
@@ -106,7 +118,8 @@
 
 ## 七、USB Apple 模式、分区几何、防变砖与双系统工具链
 
-- **[新增] Apple USB Mode 1 / NCM / CoreDevice 对齐（`itemX1`–`itemX5`）**：同步 `usbcdc/`（`0x05AC:0x12A8` 与 Apple NCM）和 `RedwoodUSBMux.cpp` / `redwood_usbmuxd.c`（线级重同步、过滤 `O_EVTONLY` 防 `EBUSY` 抢占）；`libredwood26_lockdown.dylib` 支持多守护分流与 `BoardId 0x0C`（`iPhone18,1 / V53AP`）对齐；`rw-ddi-mounter` 支持流式 UDIF `.dmg` + 只读 APFS/decmpfs 解包；`rw-usb-ncm-ipv6` 挂载 `en1` 链路本地 IPv6；`rw-otgctl` 与 `rw-e2e-preflight` 提供预检工具。
+- **[新增] 双向一键系统切换 App（Android 17 <-> iOS 26.6.2）**：安卓侧 `SwitchToIos.apk`（桌面入口 + 下拉快捷磁贴）与 `nx_clamp_slot_a` 强制校验 `/sys/block/<disk>/device -> /0:0:0:4` 锁 LUN 4 后直进 iOS；iOS 侧 `SwitchToAndroid.app` + `nx-reboot-android` 一键回落 `boot_b` DualBoot v10。源码见 [`userland/switch-os/`](userland/switch-os/)。
+- **[新增] Apple USB Mode 1 / NCM / CoreDevice 对齐（`itemX1`–`itemX5`）**：同步 `usbcdc/`（`0x05AC:0x12A8` 与 Apple NCM）和 `RedwoodUSBMux.cpp` / `redwood_usbmuxd.c`（线级重同步、过滤 `O_EVTONLY` 防 `EBUSY` 抢占）及 USB 自动软重连（`usb_auto_reattach=1`）；`libredwood26_lockdown.dylib` 支持多守护分流与 `BoardId 0x0C`（`iPhone18,1 / V53AP`）对齐；`rw-ddi-mounter` 支持流式 UDIF `.dmg` + 只读 APFS/decmpfs 解包；`rw-usb-ncm-ipv6` 挂载 `en1` 链路本地 IPv6；`rw-otgctl` 与 `rw-e2e-preflight` 提供预检工具；补齐 `MinimalAppleACM` 对齐（`GET_ENV(69)` / `dataType=13/14` / v2 `HKDF-SHA256` + `AES-256-GCM`）。
 - **[新增] 动态分区几何配置器（`configure_unixnu_geometry.py`）**：支持 `512 GB`（`32 GiB`）/`256 GB`（`114 GiB`）/`1 TB` 等任意合法 `start_lba`、`size_gib` 与 `unique_guid`（含可选 `--ram-gib {8,12}`），原子同步修改 5 处位置并带越界/对齐/SCSI10 校验。**默认跟踪源码仍保留上游 32 GiB 布局**，数据卷风险与 `100 GiB` 守卫模拟见 [`docs/community/STORAGE.md`](docs/community/STORAGE.md)。
 - **[加固] 防变砖刷机脚本**：动态校验物理 `LUN 4`（`/sys/block/<disk>/device -> /0:0:0:4`）防护 Android 17 `sde`/`sdf` 异步漂移，严禁写入 `LUN 5` 与 `boot_b`/`vendor_boot_b`；移除上游硬编码哈希回退，强制用户 `--backup-dir`；新增 `flash_hkfont01.py` 跨 `20 GiB` 重叠保护与 `tools/open_release/` 动态 GPT/合规扫描工具链。
 - **[修复] 开源安全与可复现审查（W21b）**：完成全量源码与 `NativeMetal` 分仓审查工具、100 GiB 稀疏文件偏移/短读守卫测试（GCC/Clang 各 40/40）、用户态构建脚本环境变量参数化、`ldid -S` 实签校验与 `otool -L` 零 `PrivateFrameworks` 审计。
@@ -116,5 +129,6 @@
 ## 八、功耗与温控优化波次（`w16` / `w19` / `w21`，严守 `pmic_wr=0`）
 
 - **`w16_power`（保留「嘿 Siri」）**：`redwood_adsp.c` 将 `link_thread` 退避扩展至 20 ms `OP_READ`/`OP_READ_DONE`（亮屏 `4 ms` / 息屏 `6 ms`，`leeway=0 us`），`short=0 bad=0`（12,132 周期）；`hakios_dada_audio.c` 允许麦克风监听且 `!aec_active` 时安全休眠静默播放 `feeder()`；`hakios_dada_wifi.c` 纯 beacon 帧不重置闲置计数并加速退避。亮屏静止 `busy0` **`49% -> 35%–36%`**、`psci_c4` **`2,643 -> 1,655/s`**。
-- **`w21_power`（现役内核）**：新增 `redwood_touch_boost_last` + `hw.nx789j_touch_hold_decay=1`、可写 `__DATA` `gpu_active_floor_rt`（`hw.nx789j_gpu_active_floor=5`）、`<=60 Hz` QSH 重采样 + `100 ms` 批量上报与息屏自动风扇暂停；配套 `libredwood26_sensors.dylib` 低频加速度计 `40 ms` 批量排空与 90% 周期抽稀；保持 `fan_policy=0`（日常静音），仅在游戏空间按需开启 `fan_policy=2`。
+- **`w21_power`（现役内核）**：新增 `redwood_touch_boost_last` + `hw.nx789j_touch_hold_decay=1`、可写 `__DATA` `gpu_active_floor_rt`（`hw.nx789j_gpu_active_floor=5`）、`<=60 Hz` QSH 重采样 + `100 ms` 批量上报与息屏自动风扇暂停；配套 `libredwood26_sensors.dylib` 低频加速度计 `40 ms` 批量排空与 90% 周期抽稀；保持 `fan_policy=0`（日常静音），仅在游戏空间按需开启 `fan_policy=2`。真机《王者荣耀》同场景 3 秒按住摇杆 A/B：`perf_khz` `1,785.6 -> 748.8 MHz`（`-58%`）、`prime_khz` `2,246.4 -> 1,017.6 MHz`（`-55%`）、`gpu_mhz` `660–734 -> 443 MHz`（`-33%`）、`wfiskip` `+12,978 -> +8,211`（`-36.7%`）、`psci_c4` `+15,166 -> +18,971`（`+25.1%`）、净功耗增量 `+561 -> +158 mW`。
+- **[已知问题] 大型 3D 游戏耗电依然严重**：实测《王者荣耀》120 帧玩 10–12 分钟掉电约 10%（高负载整机约 4–5+ W），主要受 Metal -> Vulkan 实时转译开销、开源驱动缺少高通闭源 IFPC 帧间断电以及游戏内风扇持续运行叠加影响，仍待后续深入优化。
 - **硬件安全底线**：全波次严守 `pmic_wr=0`（零写入 PMIC `0x1ee`/`s7i`），所有新增/修改内核对象均为 `FP_ARITH=0`、`0 ___udivti3`、`-Werror` 零警告。

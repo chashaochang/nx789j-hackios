@@ -1,16 +1,23 @@
 # NX789J · 红魔 10 Pro iOS 26.6.2
 
+![Device](https://img.shields.io/badge/Device-RedMagic%2010%20Pro%20(NX789J)-E11D48?style=flat-square)
+![SoC](https://img.shields.io/badge/SoC-SM8750%20%7C%20Adreno%20830-0EA5E9?style=flat-square)
+![iOS](https://img.shields.io/badge/iOS-26.6.2%20(23G90)-111827?style=flat-square)
+![XNU](https://img.shields.io/badge/XNU-12377.121.6%20(arm64e)-4F46E5?style=flat-square)
+
 红魔 10 Pro（`NX789J` / SM8750 / Adreno 830）上跑 iOS 26.6.2（`23G90`）的自用改动汇总。
 
-[English](README_EN.md) · [实机截图](#实机截图) · [相对上游改了什么](#相对上游改了什么) · [当前可用情况](#当前可用情况) · [更新日志](CHANGELOG.md) · [离线测试](#离线测试和注意事项) · [上手指南](AI_GUIDE.md) · [上游和致谢](#上游和致谢) · [许可说明](NOTICE.md)
+[English](README_EN.md) · [实机截图](#实机截图) · [相对上游改了什么](#相对上游改了什么) · [当前可用情况](#当前可用情况) · [存在的问题](#目前存在的问题) · [更新日志](CHANGELOG.md) · [离线测试](#离线测试和注意事项) · [上手指南](AI_GUIDE.md) · [上游和致谢](#上游和致谢) · [许可说明](NOTICE.md)
 
 基于 [GIT-LINCC/nx789j-hakios-ios26](https://github.com/GIT-LINCC/nx789j-hakios-ios26)（`v76`）继续往日常可用的方向改，GPU 部分单独放在 [chashaochang/NativeMetal-Adreno830](https://github.com/chashaochang/NativeMetal-Adreno830)（基于 [UniXNU/NativeMetal](https://github.com/UniXNU/NativeMetal) 和 Mesa）。
 
 这仓只放源码、补丁和离线测试脚本，不带 IPSW、SDK、固件、原厂相机 `.so` 或可以直接刷的镜像。上游作者和参考项目放在文末的[上游和致谢](#上游和致谢)里。
 
+> **声明（先叠个甲）**：本仓新增和修改的代码、脚本几乎全部由 AI 辅助生成，作者本人对内核与底层原理并不懂，只是自己折腾着玩。编译或刷机前，**请务必自行审查代码安全性，或者交给 AI 通读确认没问题再动手**；涉及分区、内核和系统刷写随时有变砖、丢数据甚至烧硬件的风险，**一切后果自负**。另见 [`DISCLAIMER.md`](DISCLAIMER.md)。
+
 ## 实机截图
 
-22 张都是从真机直接截的（`nm-grab-screen`），总大小约 1.27 MB，只把定位、游戏区服、昵称和头像打了个码。
+21 张都是从真机直接截的（`nm-grab-screen`），总大小约 1.22 MB，只把定位、游戏区服、昵称和头像打了个码。
 
 ### 桌面和控制中心
 
@@ -55,13 +62,12 @@
   </tr>
 </table>
 
-### 搜索、提醒事项和屏幕时间
+### 搜索和提醒事项
 
 <table>
   <tr>
-    <td align="center" width="33%"><img src="docs/assets/showcase/04_spotlight_siri.jpg" width="250" alt="Spotlight"/><br/><sub>Spotlight 和 Siri 建议</sub></td>
-    <td align="center" width="33%"><img src="docs/assets/showcase/19_reminders.jpg" width="250" alt="提醒事项"/><br/><sub>提醒事项（remindd）</sub></td>
-    <td align="center" width="33%"><img src="docs/assets/showcase/20_screentime.jpg" width="250" alt="屏幕时间"/><br/><sub>屏幕时间（ScreenTimeAgent）</sub></td>
+    <td align="center" width="50%"><img src="docs/assets/showcase/04_spotlight_siri.jpg" width="250" alt="Spotlight"/><br/><sub>Spotlight 和 Siri 建议</sub></td>
+    <td align="center" width="50%"><img src="docs/assets/showcase/19_reminders.jpg" width="250" alt="提醒事项"/><br/><sub>提醒事项（remindd）</sub></td>
   </tr>
 </table>
 
@@ -85,28 +91,44 @@
   </tr>
 </table>
 
+屏幕使用时间统计图、Siri 对话、相机和一键切系统等截图后续陆续补齐。
+
 ## 相对上游改了什么
 
 基线是 `GIT-LINCC/nx789j-hakios-ios26` `v76`、`UniXNU/NativeMetal` `9ab2d5a`、`Mesa` `85fda3b`。逐条记录在 [`CHANGELOG.md`](CHANGELOG.md)。
 
 | 部分 | 主要改动 | 源码 |
 | --- | --- | --- |
-| 图形 / Metal V2 | A830 Phase C、Compute YCbCr；修横屏控制中心串色（`mean_diff 23.34 -> 0.46`）和相册视频角标白块；Ring-1 瓦片上限（抢占降 58%）；`IOSurface` 免锁导入（切最近任务 `88.4 -> 110.2 fps`）；GMEM 双命中晋升；合入 PR #80/#81/#84/#87/#88 的通用修复 | [`docs/BUILD_AND_DEPENDENCIES.md`](docs/BUILD_AND_DEPENDENCIES.md) · [NativeMetal-Adreno830](https://github.com/chashaochang/NativeMetal-Adreno830) |
-| 战控、风扇、RGB | `RedMagicControl.app` 4 档模式、v13 双翼游戏空间悬浮条、灵动岛防误触、`AW22127` 三区 RGB 驱动与控制中心模块、风扇联动、`DisplayAlign` 14 pt 圆角 | [`userland/redmagic_control/`](userland/redmagic_control/) · [`userland/display_align/`](userland/display_align/) · [`userland/cc_fan/`](userland/cc_fan/) · [`userland/cc_rgb/`](userland/cc_rgb/) |
-| 侧滑和原生设置 | 全局通配侧滑返回（`kern.exec_inject_wildcard=1`）、原生电池健康/开发者模式/储存空间 v2、企业证书免重启信任、提醒事项/屏幕时间/Spotlight、切外区账号清缓存、Choicy/ElleKit 排序 | [`userland/edgeback/`](userland/edgeback/) · [`userland/gap10/`](userland/gap10/) · [`scripts/userland/build_settings_fix_t113.py`](scripts/userland/build_settings_fix_t113.py) |
-| 显示和护眼 | `w12` 暗屏唤醒交接、`w17` `MiniIOSurface` 大图分页、原彩显示 ALS 色温、SM8750 DPU 12.0 DSPP PCC 夜览矩阵 | [`patches/xnu-12377/`](patches/xnu-12377/) · [`patches/xnu-12377/ios-hyper-nightshift-sm8750-pcc-cand.patch`](patches/xnu-12377/ios-hyper-nightshift-sm8750-pcc-cand.patch) |
-| 视频和相机 | Iris VPU v3.5 **VP9 P0/P2** 和 **AV1 Main**（8/10-bit P010、Film Grain、`av1C`）硬解、多层 HEVC-Alpha 回退软解、`MiniM2Scaler` 整数快路径（提速 5.38x）、相机走原厂 `.so` 主链、`AudioRemixSubscriber` 防崩 | [`userland/iris_vt_decoder.c`](userland/iris_vt_decoder.c) · [`userland/cam3ad/`](userland/cam3ad/) |
-| 无线、音频、传感器 | Wi-Fi 7 QRTR 256 槽和 160 MHz 解析、BT `0xFE29 -> 0x2042` 扫描转译、AirPods 弹窗、感知马达、修被动「嘿 Siri」误切通话模式、计步器、NFC 待机桥、GNSS 息屏静默，另有默认关闭的 `awdl0` 和双卡 5G 候选 | [`userland/audio_plugin.c`](userland/audio_plugin.c) · [`patches/xnu-12377/added/`](patches/xnu-12377/added/) |
-| USB、存储和防刷错 | Apple USB Mode 1/NCM/usbmuxd 对齐、`rw-ddi-mounter`、`en1` IPv6 链路本地、任意容量分区配置器（32 GiB / 114 GiB）、按 `/0:0:0:4` 动态找 LUN 4、100 GiB 守卫模拟和开源扫描脚本 | [`scripts/kernel/`](scripts/kernel/) · [`kernel/configure_unixnu_geometry.py`](kernel/configure_unixnu_geometry.py) · [`docs/community/STORAGE.md`](docs/community/STORAGE.md) |
-| 功耗和温控 | `w16_power`（ADSP 退避、静默 `feeder()` 休眠、Wi-Fi beacon 静默加速）和 `w21_power`（触控稳频衰减、`<=60 Hz` QSH 重采样、息屏停扇），保持 `pmic_wr=0`、嘿 Siri 和 120 帧 | [`patches/xnu-12377/added/bsd/dev/hakios_dada_cpu.c`](patches/xnu-12377/added/bsd/dev/hakios_dada_cpu.c) |
+| 图形 / Metal V2 | A830 Phase C、Compute YCbCr、横屏控制中心串色（`mean_diff 23.34 -> 0.46`）和相册视频角标白块修复、Ring-1 瓦片上限（抢占降 58%）、`IOSurface` 免锁导入（切最近任务 `88.4 -> 110.2 fps`）、GMEM 双命中晋升、PR #80/#81/#84/#87/#88 通用修复、`RedwoodMtlbCompat` 旧版 Metal AIR（LLVM 3.5 / MTLB v2.1–v2.2）内存实时升级层（修红果短剧等旧引擎 App 黑屏有声） | [`docs/BUILD_AND_DEPENDENCIES.md`](docs/BUILD_AND_DEPENDENCIES.md) · [`userland/mtlb-compat/`](userland/mtlb-compat/) · [NativeMetal-Adreno830](https://github.com/chashaochang/NativeMetal-Adreno830) |
+| Siri、听写与系统服务 | Siri 全链路打通（`RedwoodSiriAuth` 修 SAP v200 空数据签名过 `guzzoni` 认证、放行 `sirittsd` 语音合成与首选语音回复、补齐 `SiriSignals` CoreML 模型修播音乐闪退、打通「嘿 Siri」唤醒与系统语音听写、多采样率麦克风 HAL `16/24/48 kHz` 且修被动监听误切通话模式）；Spotlight Siri 建议图标修复；接入 `remindd`（提醒事项）、`ScreenTimeAgent`（屏幕时间）、`spotlight.IndexAgent`、`livetranscriptionui`（实时字幕）与 `biomed`/`coreduetd`/`duetexpertd`；补全 `HarmonyOS_PingFangUI_v2` 解决系统中文繁体/生僻字方块缺字 | [`userland/audio_plugin.c`](userland/audio_plugin.c) |
+| 战控、风扇、RGB、按键与壁纸 | `RedMagicControl.app` 官方 4 档策略、v13 双翼游戏空间悬浮条、游戏内禁灵动岛防误触、`AW22127` 三区 RGB 驱动、控制中心 4 个自研模块（风扇 / RGB / 性能模式 / USB 模式）、`RedwoodButtonBezel` 右侧音量与圆形电源键边缘按压动效及右侧音量条 HUD、`RedwoodPosterGallery` 解锁 12 个原生壁纸画廊（79 项）、`DisplayAlign` 14 pt 圆角与 `rw-patch-mg-screenclass` 屏幕分类修复 | [`userland/redmagic_control/`](userland/redmagic_control/) · [`userland/display_align/`](userland/display_align/) · [`userland/cc_fan/`](userland/cc_fan/) · [`userland/cc_rgb/`](userland/cc_rgb/) · [`plugins/cc-perf/`](plugins/cc-perf/) · [`plugins/btn-bezel/`](plugins/btn-bezel/) · [`userland/poster-gallery-unlock/`](userland/poster-gallery-unlock/) |
+| 侧滑、原生设置、账号与生态 | 全局通配侧滑返回（`kern.exec_inject_wildcard=1`，修微信首页防灰块闪现/误点、微信登录页 `WKWebView` 闪退、相册侧滑不切图）；原生 UI 电池健康 / 开发者模式 / `114 GiB` 储存空间 v2；`RedwoodAppStoreCornerFix` 修 App Store 方形图标连续圆角；企业证书免重启信任；Apple 账户冷启防回退 `adid` 弹窗、国区 `*.icloud.com.cn` 与 `ProtectedCloudStorage` 401 风暴修复、Apple Music/TV/播客/图书连接恢复、多账号/外区切区清缓存、短信横幅修复；Safari HFSX 下载修复、微信键盘 Jetsam 限额、相册保存权限守护、Choicy/ElleKit 排序 | [`userland/edgeback/`](userland/edgeback/) · [`userland/gap10/`](userland/gap10/) · [`plugins/appstore-corner-fix/`](plugins/appstore-corner-fix/) · [`scripts/userland/build_settings_fix_t113.py`](scripts/userland/build_settings_fix_t113.py) |
+| 显示、触控与内存 | 12 GiB 机型可用内存解锁（`7.75 -> 9.00 GiB`）+ 第三方容器 `PINNED_SOFT`/`EXC_GUARD` 豁免；`w12` 暗屏唤醒交接、`w17` `MiniIOSurface` 分页（突破 1.04–1.16 GB 限制，修 App Store 动图灰块和深滑黑屏）+ 1D 大宽表面；原彩显示 ALS 色温、SM8750 DPU 12.0 DSPP PCC 夜览矩阵；游戏触控三修（横屏边缘防误截、GT9916 4–6 ms 防吞轻点、`bot34` 125 Hz 静止按住保活心跳解决摇杆一顿一顿） | [`patches/xnu-12377/`](patches/xnu-12377/) · [`patches/xnu-12377/ios-hyper-nightshift-sm8750-pcc-cand.patch`](patches/xnu-12377/ios-hyper-nightshift-sm8750-pcc-cand.patch) |
+| 视频、录屏与相机 | Iris VPU v3.5 **VP9 P0/P2** 和 **AV1 Main**（8/10-bit P010、Film Grain、`av1C`）硬解、多层 HEVC-Alpha 回退软解；`w18_m2fast` `MiniM2Scaler` 整数快路径（提速 5.38x，修录屏卡 `14.6 fps`）；`w18_asyncq` 动态 32->512 槽队列（修视频导出/发录屏卡 0% 死锁）+ `RENAME_SECLUDE` 录屏入相册兜底；相机走原厂 `.so` 主链（1x / 0.5x / 前置 UDC、`rewinddir` 恢复 MFNR、AWB `0x66c` 自动探测、8-bit `'420v'` 录像色域防卡死）与 `AudioRemixSubscriber` 防崩 | [`userland/iris_vt_decoder.c`](userland/iris_vt_decoder.c) · [`userland/cam3ad/`](userland/cam3ad/) · [`patches/xnu-12377/added/iokit/Kernel/MiniM2Scaler.cpp`](patches/xnu-12377/added/iokit/Kernel/MiniM2Scaler.cpp) |
+| 无线、蜂窝、蓝牙与传感器 | Wi-Fi 7（4096-QAM / VHT 限幅、`802.1X` 企业网、SoftAP 热点、QRTR 256 槽、160 MHz 解析、2.4G/BLE 共存）；SIM 卡热插拔 UIM `0x0038` 自动激活与 `bb_block_resets=1` 5G-A 信号格防掉空；BT `0xFE29 -> 0x2042` 扫描转译、`BTServer`（AVRCP/LE/MAP/PBAP）、AirPods 弹窗、感知马达；计步器、NFC 待机桥、GNSS 息屏静默、`airplayd` 局域网探测；默认关闭的 `awdl0` 和双卡 5G 候选 | [`patches/xnu-12377/added/`](patches/xnu-12377/added/) |
+| 双系统切换、USB、存储与功耗 | 双向一键切系统 App（安卓 `SwitchToIos.apk` + 下拉磁贴按 `/0:0:0:4` 锁 LUN 4 直进 iOS、iOS `SwitchToAndroid.app` 一键回安卓）；Apple USB Mode 1/NCM/usbmuxd/`BoardId 0x0C`/`rw-ddi-mounter`/`en1` IPv6 与 USB 自动软重连；`MinimalAppleACM` 对齐；256 GB 对半扩容 `114 GiB` 动态配置器与防变砖守卫；`w16_power` + `w21_power`（ADSP 退避、静默 `feeder()` 休眠、触控稳频衰减、`<=60 Hz` QSH 批量、息屏停扇，严守 `pmic_wr=0`） | [`userland/switch-os/`](userland/switch-os/) · [`userland/lockdown_fix/`](userland/lockdown_fix/) · [`kernel/configure_unixnu_geometry.py`](kernel/configure_unixnu_geometry.py) · [`docs/community/STORAGE.md`](docs/community/STORAGE.md) |
+
+当前开源快照收录的是 `SOURCES.json` 里已审查过的核心模块；少量设备侧补丁（如 `RedwoodSiriAuth`、`boot_apply.sh`、`inject_store26` 等）目前先留在本地整理，待复核后再逐步补导。
 
 ## 当前可用情况
 
 | 状态 | 模块 |
 | --- | --- |
-| 正常使用 | 启动和双系统切换、Adreno 830 Metal V2、120 Hz 显示/原彩/夜览/唤醒交接、红魔战控/游戏空间 v13/风扇/三区 RGB、全局侧滑返回、Iris H.264/HEVC/VP9/AV1 硬解和 M2Scaler、原厂库相机主链、Wi-Fi 7（4096-QAM/802.1X/SoftAP/160 MHz）、蓝牙扫描和 AirPods 弹窗、单卡 5G/VoLTE、音频和嘿 Siri、传感器/计步/GNSS/NFC 待机桥、电池健康/开发者模式/114 GiB 储存空间、提醒事项/屏幕时间/Spotlight、局域网 `airplayd` 探测 |
+| 正常使用 | 启动和双向一键切系统、9 GiB 可用内存解锁、Adreno 830 Metal V2 和旧版 MTLB 兼容、120 Hz 显示/原彩/夜览/唤醒交接、红魔战控/游戏空间 v13/风扇/三区 RGB/控制中心 4 模块/侧键边缘动效/原生壁纸画廊、App Store 图标圆角、全局侧滑返回、Iris H.264/HEVC/VP9/AV1 硬解和 M2Scaler 录屏、原厂库相机主链、Wi-Fi 7（4096-QAM/802.1X/SoftAP/160 MHz）、蓝牙扫描和 AirPods 弹窗、单卡 5G-A/VoLTE 和 SIM 热插拔、Siri 全链路/「嘿 Siri」/语音听写、传感器/计步/GNSS/NFC 待机桥、电池健康/开发者模式/114 GiB 储存空间、提醒事项/屏幕时间/Spotlight、局域网 `airplayd` 探测 |
 | 实验功能（默认关） | `awdl0` / AirDrop（`awdl=0` 已验无回归，`awdl=1` 未测）、双卡 5G SA / 动态 DDS（`modem_dsds=0`）、USB Mode 1 接 Mac Xcode（Mode 0 已通）、UFS 原生 32 槽 DMA（`ufs_native=0`）、电池用量 `PerfPowerServices`（当前停用待查） |
 | 硬件不支持 | 屏下光学指纹（TrustZone 独占、无 SEP）、Face ID / Apple Pay / Secure Element / UWB / Thread / ANE、写 PMIC `0x1ee` 快充寄存器（始终 `pmic_wr=0`） |
+
+## 目前存在的问题
+
+- **大型 3D 游戏耗电严重（主要待解问题）**：实测《王者荣耀》120 帧玩 10–12 分钟掉电约 10%（高负载整机约 4–5+ W）。虽然 `w21_power`、`w21b` 音频和 `NativeMetal` 旋转优化已经把大厅温度从 `71°C` 降到 `54°C`、按住摇杆时 CPU/GPU 频率压低 33%–58%，但受 Metal → Vulkan 实时转译开销、开源驱动缺少高通闭源 IFPC 帧间断电以及游戏内风扇持续运行叠加，重度游戏续航仍明显不如原厂安卓。
+- **「电池用量」历史曲线暂未可用**：电池健康（最大容量和循环计数）已经原生显示正常，但电池用量依赖的 `PerfPowerServices` 在真机 `launchctl kickstart` 时偶发断连重启，目前用 `/var/jb/.powerlog_disabled` 停泊保护，待后续受控抓日志修复。
+- **代码已合入但真机未全验的实验项**：`awdl0` / AirDrop（仅验证 `awdl=0` 零回归，`awdl=1` 互传未测）；双卡 5G SA / 动态 DDS（默认关，尚未插双卡实测）；USB Mode 1 接 Mac Xcode 联调（访达与 USB 已识别，`devicectl`/Xcode 真机调试链路尚未完全打通，日常调试保持 `hw.nx789j_usb_mode=0`）；局域网 AirPlay 投屏（`airplayd` 已能发局域网探测包，未接电视测端到端投屏）；UFS 原生 32 槽 DMA（`ufs_native=0`，风险较高暂缓）。
+- **其他已知细节**：
+  - 《王者荣耀》横屏大厅左右留白是游戏包体对刘海屏的硬编码（系统已下发 `(0,0,0,0)` 全屏安全区），不改游戏包体无法强行抹平。
+  - `backboardd` 外部表面异步提交默认关闭（`extSurfaceEnabled=false`），等补齐 `finishExternalUpdate` drain 钩子后再评估开启，防偶发闪屏。
+  - 相机 1x / 0.5x / 前置 UDC 均走原厂 `.so` 正常出图，但微距、明亮场景同 RAW 逐段对账和 M4/OIS 细调尚未全部收尾。
+  - Linux 净环境编译的 `NativeAdrenoMetal` 与真机现役二进制符号/依赖完全一致，但因内含构建路径字符串导致哈希不同，真机等价性待补测。
+  - 硬件限制：屏下光学指纹（TrustZone 独占、无 SEP）、Face ID / Apple Pay / Secure Element / UWB / Thread / ANE、PMIC `0x1ee` 快充写操作（始终 `pmic_wr=0`），以及依赖原生 FairPlay 硬件密钥根的加密商店应用无法原生支持。
 
 ## 离线测试和注意事项
 

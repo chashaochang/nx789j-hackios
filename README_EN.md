@@ -1,16 +1,23 @@
 # NX789J · iOS 26.6.2 on RedMagic 10 Pro
 
+![Device](https://img.shields.io/badge/Device-RedMagic%2010%20Pro%20(NX789J)-E11D48?style=flat-square)
+![SoC](https://img.shields.io/badge/SoC-SM8750%20%7C%20Adreno%20830-0EA5E9?style=flat-square)
+![iOS](https://img.shields.io/badge/iOS-26.6.2%20(23G90)-111827?style=flat-square)
+![XNU](https://img.shields.io/badge/XNU-12377.121.6%20(arm64e)-4F46E5?style=flat-square)
+
 Personal tweaks and fixes for running iOS 26.6.2 (`23G90`) on Nubia RedMagic 10 Pro (`NX789J` / SM8750 / Adreno 830).
 
-[中文](README.md) · [Screenshots](#screenshots) · [Changes From Upstream](#changes-from-upstream) · [Status](#status) · [Changelog](CHANGELOG.md) · [Offline Tests](#offline-tests--notes) · [Guide](AI_GUIDE.md) · [Upstream & Credits](#upstream--credits) · [Notice](NOTICE.md)
+[中文](README.md) · [Screenshots](#screenshots) · [Changes From Upstream](#changes-from-upstream) · [Status](#status) · [Known Issues](#known-issues) · [Changelog](CHANGELOG.md) · [Offline Tests](#offline-tests--notes) · [Guide](AI_GUIDE.md) · [Upstream & Credits](#upstream--credits) · [Notice](NOTICE.md)
 
 Built on top of [GIT-LINCC/nx789j-hakios-ios26](https://github.com/GIT-LINCC/nx789j-hakios-ios26) (`v76`). GPU patches and build tooling live separately in [chashaochang/NativeMetal-Adreno830](https://github.com/chashaochang/NativeMetal-Adreno830) (based on [UniXNU/NativeMetal](https://github.com/UniXNU/NativeMetal) and Mesa).
 
 Only source code, patches, and offline host tests are kept here — no IPSW, SDK, firmware, stock camera `.so` blobs, or flashable images. Full upstream list is at the bottom under [Upstream & Credits](#upstream--credits).
 
+> **Disclaimer**: Almost all code, patches, and scripts added in this fork were generated with AI assistance — I am not a kernel or Apple internals developer, just tinkering on my own phone. **Audit the code yourself (or have an AI review it thoroughly) before building or flashing anything.** Partitioning, kernel patches, and flashing carry real risks of bricking your device or losing data — **proceed strictly at your own risk**. See also [`DISCLAIMER.md`](DISCLAIMER.md).
+
 ## Screenshots
 
-22 captures directly from the live phone (`nm-grab-screen`, ~1.27 MB total). Location, game server, nickname, and account avatar are masked.
+21 captures directly from the live phone (`nm-grab-screen`, ~1.22 MB total). Location, game server, nickname, and account avatar are masked.
 
 ### Desktop & Control Center
 
@@ -55,13 +62,12 @@ Only source code, patches, and offline host tests are kept here — no IPSW, SDK
   </tr>
 </table>
 
-### Search, Reminders & Screen Time
+### Search & Reminders
 
 <table>
   <tr>
-    <td align="center" width="33%"><img src="docs/assets/showcase/04_spotlight_siri.jpg" width="250" alt="Spotlight"/><br/><sub>Spotlight &amp; Siri suggestions</sub></td>
-    <td align="center" width="33%"><img src="docs/assets/showcase/19_reminders.jpg" width="250" alt="Reminders"/><br/><sub>Reminders (remindd)</sub></td>
-    <td align="center" width="33%"><img src="docs/assets/showcase/20_screentime.jpg" width="250" alt="Screen Time"/><br/><sub>Screen Time (ScreenTimeAgent)</sub></td>
+    <td align="center" width="50%"><img src="docs/assets/showcase/04_spotlight_siri.jpg" width="250" alt="Spotlight"/><br/><sub>Spotlight &amp; Siri suggestions</sub></td>
+    <td align="center" width="50%"><img src="docs/assets/showcase/19_reminders.jpg" width="250" alt="Reminders"/><br/><sub>Reminders (remindd)</sub></td>
   </tr>
 </table>
 
@@ -85,28 +91,44 @@ Only source code, patches, and offline host tests are kept here — no IPSW, SDK
   </tr>
 </table>
 
+Additional captures (populated Screen Time chart, Siri, Camera, OS switcher) will be added later.
+
 ## Changes From Upstream
 
 Baselines: `GIT-LINCC/nx789j-hakios-ios26` `v76`, `UniXNU/NativeMetal` `9ab2d5a`, `Mesa` `85fda3b`. Full log in [`CHANGELOG.md`](CHANGELOG.md).
 
 | Area | Main changes | Source |
 | --- | --- | --- |
-| Graphics / Metal V2 | A830 Phase C, compute YCbCr, landscape CC tint-bleed fix (`mean_diff 23.34 -> 0.46`), Photos video badge white-block fix, Ring-1 tile cap (`-58%` preemption), lock-free `IOSurface` import (`88.4 -> 110.2 fps`), GMEM 2-hit promotion, PR #80/#81/#84/#87/#88 backports | [`docs/BUILD_AND_DEPENDENCIES.md`](docs/BUILD_AND_DEPENDENCIES.md) · [NativeMetal-Adreno830](https://github.com/chashaochang/NativeMetal-Adreno830) |
-| Control, fan, RGB | `RedMagicControl.app` 4-tier profiles, v13 dual-wing Game Space overlay, Dynamic Island touch guard, `AW22127` 3-zone RGB driver & CC module, fan linkage, `DisplayAlign` 14 pt corner config | [`userland/redmagic_control/`](userland/redmagic_control/) · [`userland/display_align/`](userland/display_align/) · [`userland/cc_fan/`](userland/cc_fan/) · [`userland/cc_rgb/`](userland/cc_rgb/) |
-| Gestures & stock UI | Wildcard edge-back (`kern.exec_inject_wildcard=1`), stock Battery Health / Developer Mode / Storage v2 UI, restart-free enterprise trust, Reminders / Screen Time / Spotlight, cross-region account cache reset, Choicy/ElleKit ordering | [`userland/edgeback/`](userland/edgeback/) · [`userland/gap10/`](userland/gap10/) · [`scripts/userland/build_settings_fix_t113.py`](scripts/userland/build_settings_fix_t113.py) |
-| Display & wake | `w12` dark wake handover, `w17` pageable `MiniIOSurface`, True Tone ALS color engine, SM8750 DPU 12.0 DSPP PCC Night Shift matrix | [`patches/xnu-12377/`](patches/xnu-12377/) · [`patches/xnu-12377/ios-hyper-nightshift-sm8750-pcc-cand.patch`](patches/xnu-12377/ios-hyper-nightshift-sm8750-pcc-cand.patch) |
-| Video & camera | Iris VPU v3.5 **VP9 P0/P2** and **AV1 Main** (8/10-bit P010, Film Grain, `av1C`) HW decode, multilayer HEVC-Alpha SW fallback, `MiniM2Scaler` integer fast path (`5.38x`), Stock-First camera chain, `AudioRemixSubscriber` crash fix | [`userland/iris_vt_decoder.c`](userland/iris_vt_decoder.c) · [`userland/cam3ad/`](userland/cam3ad/) |
-| Wireless, audio, sensors | Wi-Fi 7 QRTR 256-slot & 160 MHz resolver, BT `0xFE29 -> 0x2042` scan fix, AirPods popups, perceptual haptics, passive Hey Siri audio fix, pedometer, NFC standby bridge, GNSS idle backoff, opt-in `awdl0` / dual-SIM 5G candidates | [`userland/audio_plugin.c`](userland/audio_plugin.c) · [`patches/xnu-12377/added/`](patches/xnu-12377/added/) |
-| USB, storage, safety | Apple USB Mode 1/NCM/usbmuxd alignment, `rw-ddi-mounter`, `en1` IPv6 link-local, dynamic geometry configurator (`32 GiB` / `114 GiB`), `/0:0:0:4` LUN 4 lookup, 100 GiB guard simulation & audit script | [`scripts/kernel/`](scripts/kernel/) · [`kernel/configure_unixnu_geometry.py`](kernel/configure_unixnu_geometry.py) · [`docs/community/STORAGE.md`](docs/community/STORAGE.md) |
-| Power & thermals | `w16_power` (ADSP backoff, silent `feeder()` sleep, Wi-Fi beacon quiet accel) and `w21_power` (touch floor decay, `<=60 Hz` QSH resampling, screen-off fan pause); keeps `pmic_wr=0`, Hey Siri, and 120 FPS | [`patches/xnu-12377/added/bsd/dev/hakios_dada_cpu.c`](patches/xnu-12377/added/bsd/dev/hakios_dada_cpu.c) |
+| Graphics / Metal V2 | A830 Phase C, compute YCbCr, landscape CC tint-bleed fix (`mean_diff 23.34 -> 0.46`), Photos video badge white-block fix, Ring-1 tile cap (`-58%` preemption), lock-free `IOSurface` import (`88.4 -> 110.2 fps`), GMEM 2-hit promotion, PR #80/#81/#84/#87/#88 backports, and `RedwoodMtlbCompat` live in-memory LLVM 3.5 / MTLB v2.1–v2.2 AIR upgrader (fixes black-screen-with-audio apps) | [`docs/BUILD_AND_DEPENDENCIES.md`](docs/BUILD_AND_DEPENDENCIES.md) · [`userland/mtlb-compat/`](userland/mtlb-compat/) · [NativeMetal-Adreno830](https://github.com/chashaochang/NativeMetal-Adreno830) |
+| Siri, Dictation & Services | Full Siri stack (`RedwoodSiriAuth` SAP v200 empty-data signature fix for `guzzoni`, `sirittsd` TTS & preferred voice reply, restored `SiriSignals` CoreML models fixing music-request crash, Hey Siri & dictation, `16/24/48 kHz` mic HAL fixing false voice-mode switch); Spotlight Siri suggestion icons; `remindd`, `ScreenTimeAgent`, `spotlight.IndexAgent`, `livetranscriptionui`, and `biomed`/`coreduetd`/`duetexpertd`; `HarmonyOS_PingFangUI_v2` fixing missing-glyph boxes in CJK text | [`userland/audio_plugin.c`](userland/audio_plugin.c) |
+| Control, Fan, RGB, Buttons & Wallpapers | `RedMagicControl.app` official 4-tier profiles, v13 dual-wing Game Space overlay, Dynamic Island touch guard, `AW22127` 3-zone RGB driver, 4 CC modules (fan / RGB / performance / USB mode), `RedwoodButtonBezel` right-side volume & circular power bezel animations plus right-aligned volume HUD, `RedwoodPosterGallery` unlocking 12 native wallpaper galleries (79 items), `DisplayAlign` 14 pt corner config, and `rw-patch-mg-screenclass` | [`userland/redmagic_control/`](userland/redmagic_control/) · [`userland/display_align/`](userland/display_align/) · [`userland/cc_fan/`](userland/cc_fan/) · [`userland/cc_rgb/`](userland/cc_rgb/) · [`plugins/cc-perf/`](plugins/cc-perf/) · [`plugins/btn-bezel/`](plugins/btn-bezel/) · [`userland/poster-gallery-unlock/`](userland/poster-gallery-unlock/) |
+| Gestures, Stock UI & Accounts | Wildcard edge-back (`kern.exec_inject_wildcard=1`, WeChat root highlight/mis-tap & `WKWebView` login crash fixes, Photos edge-back without paging); stock Battery Health / Developer Mode / `114 GiB` Storage v2 UI; `RedwoodAppStoreCornerFix` continuous icon corners; restart-free enterprise trust; Apple Account cold-boot `adid` prompt fix, `*.icloud.com.cn` & `ProtectedCloudStorage` 401-storm fix, Music/TV/Podcasts/Books connectivity, cross-region cache reset, SMS banner fix; Safari HFSX downloads, keyboard Jetsam limits, Photos save permissions, Choicy/ElleKit ordering | [`userland/edgeback/`](userland/edgeback/) · [`userland/gap10/`](userland/gap10/) · [`plugins/appstore-corner-fix/`](plugins/appstore-corner-fix/) · [`scripts/userland/build_settings_fix_t113.py`](scripts/userland/build_settings_fix_t113.py) |
+| Display, Touch & Memory | 12 GiB RAM unlock (`7.75 -> 9.00 GiB`) + 3rd-party container `PINNED_SOFT`/`EXC_GUARD` exemption; `w12` dark wake handover, `w17` pageable `MiniIOSurface` (breaks 1.04–1.16 GB limit, fixes App Store gray blocks & black scroll) + 1D wide surfaces; True Tone ALS color engine, SM8750 DPU 12.0 DSPP PCC Night Shift matrix; game touch triple-fix (narrow edge thresholds, GT9916 4–6 ms tap scan, `bot34` 125 Hz stationary hold heartbeat) | [`patches/xnu-12377/`](patches/xnu-12377/) · [`patches/xnu-12377/ios-hyper-nightshift-sm8750-pcc-cand.patch`](patches/xnu-12377/ios-hyper-nightshift-sm8750-pcc-cand.patch) |
+| Video, Recording & Camera | Iris VPU v3.5 **VP9 P0/P2** and **AV1 Main** (8/10-bit P010, Film Grain, `av1C`) HW decode, multilayer HEVC-Alpha SW fallback; `w18_m2fast` `MiniM2Scaler` integer fast path (`5.38x`, fixes `14.6 fps` screen recording); `w18_asyncq` growable `32 -> 512` queue (fixes export/video-send 0% deadlock) + `RENAME_SECLUDE` screen-record fallback; Stock-First camera chain (1x / 0.5x / UDC, `rewinddir` MFNR, AWB `0x66c` auto-probe, 8-bit `'420v'` BT.709 color-space fix) & `AudioRemixSubscriber` guard | [`userland/iris_vt_decoder.c`](userland/iris_vt_decoder.c) · [`userland/cam3ad/`](userland/cam3ad/) · [`patches/xnu-12377/added/iokit/Kernel/MiniM2Scaler.cpp`](patches/xnu-12377/added/iokit/Kernel/MiniM2Scaler.cpp) |
+| Wireless, Cellular, BT & Sensors | Wi-Fi 7 (4096-QAM / VHT clamps, `802.1X` Enterprise, SoftAP hotspot, QRTR 256-slot, 160 MHz resolver, 2.4G/BLE coexistence); SIM hot-plug UIM `0x0038` provisioning & `bb_block_resets=1` 5G-A bar retention; BT `0xFE29 -> 0x2042` scan fix, `BTServer` (AVRCP/LE/MAP/PBAP), AirPods popups, perceptual haptics; pedometer, NFC standby bridge, GNSS idle backoff, LAN `airplayd` probe; opt-in `awdl0` / dual-SIM 5G candidates | [`patches/xnu-12377/added/`](patches/xnu-12377/added/) |
+| OS Switcher, USB, Storage & Power | Two-way one-tap OS switcher (Android `SwitchToIos.apk` + QS tile locking LUN 4 via `/0:0:0:4`, iOS `SwitchToAndroid.app`); Apple USB Mode 1/NCM/usbmuxd/`BoardId 0x0C`/`rw-ddi-mounter`/`en1` IPv6 & auto-reattach; `MinimalAppleACM` alignment; dynamic `114 GiB` geometry configurator & anti-brick guards; `w16_power` + `w21_power` (ADSP backoff, silent `feeder()` park, touch floor decay, `<=60 Hz` QSH batching, screen-off fan pause; `pmic_wr=0`) | [`userland/switch-os/`](userland/switch-os/) · [`userland/lockdown_fix/`](userland/lockdown_fix/) · [`kernel/configure_unixnu_geometry.py`](kernel/configure_unixnu_geometry.py) · [`docs/community/STORAGE.md`](docs/community/STORAGE.md) |
+
+This open-source snapshot currently includes the audited core modules listed in `SOURCES.json`; a few device-side tweaks (such as `RedwoodSiriAuth`, `boot_apply.sh`, and `inject_store26`) are still being sorted out locally before export.
 
 ## Status
 
 | State | Subsystems |
 | --- | --- |
-| Working | Boot & dual-boot switch, Adreno 830 Metal V2, 120 Hz / True Tone / Night Shift / wake handover, RedMagic Control / Game Space v13 / fan / 3-zone RGB, global edge-back, Iris H.264/HEVC/VP9/AV1 HW decode & M2Scaler, Stock-First camera chain, Wi-Fi 7 (4096-QAM/802.1X/SoftAP/160 MHz), BT scan & AirPods popups, single-SIM 5G/VoLTE, audio & Hey Siri, sensors / pedometer / GNSS / NFC standby bridge, Battery Health / Developer Mode / 114 GiB Storage, Reminders / Screen Time / Spotlight, LAN `airplayd` probe |
+| Working | Boot & two-way OS switcher, 9 GiB usable RAM unlock, Adreno 830 Metal V2 & legacy MTLB compat, 120 Hz / True Tone / Night Shift / wake handover, RedMagic Control / Game Space v13 / fan / 3-zone RGB / 4 CC modules / side-button animations / native wallpaper gallery, App Store icon corners, global edge-back, Iris H.264/HEVC/VP9/AV1 HW decode & M2Scaler recording, Stock-First camera chain, Wi-Fi 7 (4096-QAM/802.1X/SoftAP/160 MHz), BT scan & AirPods popups, single-SIM 5G-A/VoLTE & SIM hot-plug, full Siri / Hey Siri / dictation, sensors / pedometer / GNSS / NFC standby bridge, Battery Health / Developer Mode / 114 GiB Storage, Reminders / Screen Time / Spotlight, LAN `airplayd` probe |
 | Experimental (off by default) | `awdl0` / AirDrop (`awdl=0` checked, `awdl=1` untested), dual-SIM 5G SA / dynamic DDS (`modem_dsds=0`), USB Mode 1 with Mac Xcode (Mode 0 verified), native 32-slot UFS DMA (`ufs_native=0`), Battery Usage `PerfPowerServices` (parked pending diagnosis) |
 | Unsupported | Under-display optical fingerprint (TrustZone + no SEP), Face ID / Apple Pay / Secure Element / UWB / Thread / ANE, PMIC `0x1ee` fast-charge writes (`pmic_wr=0`) |
+
+## Known Issues
+
+- **Heavy 3D gaming battery drain (main open issue)**: *Honor of Kings* at 120 FPS drains roughly **10% battery in 10–12 minutes** (~4–5+ W total draw under load). `w21_power`, `w21b` audio, and `NativeMetal` rotation optimizations cut lobby temperature from `71°C` to `54°C` and lowered held-stick CPU/GPU clocks by 33%–58%, but real-time Metal -> Vulkan translation overhead, missing proprietary Qualcomm IFPC inter-frame power collapse, and continuous gaming fan draw still leave gaming battery life far behind stock Android.
+- **Battery Usage history charts unavailable**: Battery Health (maximum capacity and cycle count) renders natively with real values, but Battery Usage's `PerfPowerServices` occasionally drops the connection / triggers a reboot during `launchctl kickstart`. It stays parked via `/var/jb/.powerlog_disabled` until controlled log capture can isolate the cause.
+- **Merged but not fully verified on hardware**: `awdl0` / AirDrop (only `awdl=0` zero-regression tested; `awdl=1` transfers untested); dual-SIM 5G SA / dynamic DDS (off by default, not yet tested with two SIMs); USB Mode 1 Mac Xcode debugging (Finder/USB enumerate, `devicectl`/Xcode debug tunnel not fully working; keep `hw.nx789j_usb_mode=0` for debugging); LAN AirPlay casting (`airplayd` sends LAN probes, end-to-end TV casting untested); native 32-slot UFS DMA (`ufs_native=0`, deferred due to risk).
+- **Other caveats**:
+  - Horizontal side margins in the *Honor of Kings* lobby come from the game's hardcoded notch safe-area config (iOS already reports `(0,0,0,0)` full-screen insets) and cannot be forced away without modifying the game binary.
+  - `backboardd` external-surface async commit stays off (`extSurfaceEnabled=false`) until a `finishExternalUpdate` drain hook is added to avoid intermittent flicker.
+  - Rear 1x, 0.5x, and front UDC capture via stock `.so` libraries, while macro mode, bright-scene same-RAW 5-stage diffs, and M4/OIS tuning remain unfinished.
+  - Clean Linux cross-builds of `NativeAdrenoMetal` match exported/imported symbols and dependencies of the live binary, but embedded build-directory strings cause different hashes; live parity testing is still pending.
+  - Hardware boundaries: under-display optical fingerprint (TrustZone + no SEP), Face ID / Apple Pay / Secure Element / UWB / Thread / ANE, PMIC `0x1ee` fast-charge writes (`pmic_wr=0`), and apps requiring a native FairPlay hardware key root cannot be supported natively.
 
 ## Offline Tests & Notes
 
