@@ -19,7 +19,7 @@
 
 ## 实机截图
 
-21 张都是从真机直接截的（`nm-grab-screen`），总大小约 1.22 MB，只把定位、游戏区服、昵称和头像打了个码。
+27 张都是从真机直接截的（`nm-grab-screen`），总大小约 1.64 MB，只把定位、游戏区服、昵称和头像打了个码。
 
 ### 桌面和控制中心
 
@@ -93,7 +93,27 @@
   </tr>
 </table>
 
-屏幕使用时间统计图、Siri 对话、相机和一键切系统等截图后续陆续补齐。
+### 屏幕时间、储存空间和侧滑返回
+
+<table>
+  <tr>
+    <td align="center" width="33%"><img src="docs/assets/showcase/23_screentime_usage.jpg" width="250" alt="屏幕使用时间"/><br/><sub>屏幕使用时间（多日统计图）</sub></td>
+    <td align="center" width="33%"><img src="docs/assets/showcase/24_storage_116gb.jpg" width="250" alt="iPhone 储存空间"/><br/><sub>储存空间（114 GiB 扩容卷）</sub></td>
+    <td align="center" width="33%"><img src="docs/assets/showcase/25_edgeback_settings.jpg" width="250" alt="侧滑返回设置"/><br/><sub>侧滑返回（设置项与防误触）</sub></td>
+  </tr>
+</table>
+
+### 壁纸画廊、图标自定义和一键切系统
+
+<table>
+  <tr>
+    <td align="center" width="33%"><img src="docs/assets/showcase/26_wallpaper_gallery.jpg" width="250" alt="原生壁纸画廊"/><br/><sub>原生壁纸画廊（添加新墙纸）</sub></td>
+    <td align="center" width="33%"><img src="docs/assets/showcase/27_customize_icons.jpg" width="250" alt="主屏自定义样式"/><br/><sub>主屏自定义样式（四枚天气预览）</sub></td>
+    <td align="center" width="33%"><img src="docs/assets/showcase/28_switch_to_android.jpg" width="250" alt="切回安卓 17"/><br/><sub>一键切回安卓 17</sub></td>
+  </tr>
+</table>
+
+Siri 对话和亮光场景相机取景器截图后续陆续补齐。
 
 ## 相对上游改了什么
 

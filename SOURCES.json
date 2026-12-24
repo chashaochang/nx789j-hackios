@@ -75,12 +75,12 @@
     },
     "README.md": {
       "before_edit_sha256": "835deaddba45f864e5236ef14c4649e1d0ef4732df17e9ce983c0cdd71bf7e59",
-      "sha256": "374a09d83283f3851c6ca89ccd82a6f7959a84b9348dbfcfa216620993b0abf3",
+      "sha256": "1f91b2421ba9a624ad0a682fa4f0fcd6d03fa1a67321df4aecb2cc4a3e1d10f9",
       "source": "development/README.md"
     },
     "README_EN.md": {
       "before_edit_sha256": "6923e2ea587f8ef5b2f2a2f1c08393f7d2f0c7f3054c1d14f0dbb1d6edc1a957",
-      "sha256": "6335482eb8b40ee72fd7709de4277c157b9b32d20165b17ffba5b03c7a0fd135",
+      "sha256": "02b157acdfdc01e820ce3310a0631e960ceef24bf450fabf2e801b09c4dbeb24",
       "source": "development/README_EN.md"
     },
     "docs/BUILD_AND_DEPENDENCIES.md": {
@@ -173,6 +173,30 @@
     "docs/assets/showcase/22_settings_general.jpg": {
       "sha256": "26c1adc8d15e870c30203de5e5c5b7bbc9dbadbc3d155da79a594cb55bde2594",
       "source": "development/docs/assets/showcase/22_settings_general.jpg"
+    },
+    "docs/assets/showcase/23_screentime_usage.jpg": {
+      "sha256": "af05ef6f3b4beb38325321df72a0fc1936c0b87d6acaeff796803d556eda52e5",
+      "source": "development/docs/assets/showcase/23_screentime_usage.jpg"
+    },
+    "docs/assets/showcase/24_storage_116gb.jpg": {
+      "sha256": "532f8abffc6f262616e32a4a246fc3783fadf87b390b1cbb574f628071ee8662",
+      "source": "development/docs/assets/showcase/24_storage_116gb.jpg"
+    },
+    "docs/assets/showcase/25_edgeback_settings.jpg": {
+      "sha256": "dec15054a20c2fe51bad1fd2584d360f52281c1ca122f7485b73730b3928ab9a",
+      "source": "development/docs/assets/showcase/25_edgeback_settings.jpg"
+    },
+    "docs/assets/showcase/26_wallpaper_gallery.jpg": {
+      "sha256": "63fab1edfacd5eb6bfea8daf0bc2ec83e7c44ff61290b44a4370d128019b6bbe",
+      "source": "development/docs/assets/showcase/26_wallpaper_gallery.jpg"
+    },
+    "docs/assets/showcase/27_customize_icons.jpg": {
+      "sha256": "dc2cb05c7cc89e285cb994fa031feee68ccbfa48086cd7847425eb0803cfa727",
+      "source": "development/docs/assets/showcase/27_customize_icons.jpg"
+    },
+    "docs/assets/showcase/28_switch_to_android.jpg": {
+      "sha256": "5713f713fac30965467d949943b1b6178eead23e35b72d77d365ccdebaf7ea50",
+      "source": "development/docs/assets/showcase/28_switch_to_android.jpg"
     },
     "docs/community/KERNEL.md": {
       "sha256": "9bb9c32d185b32a8c3ef8f37d147fd7b36fc4d2fb80c7d77314aae1325d6e3c7",

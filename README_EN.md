@@ -19,7 +19,7 @@ Only source code, patches, and offline host tests are kept here — no IPSW, SDK
 
 ## Screenshots
 
-21 captures directly from the live phone (`nm-grab-screen`, ~1.22 MB total). Location, game server, nickname, and account avatar are masked.
+27 captures directly from the live phone (`nm-grab-screen`, ~1.64 MB total). Location, game server, nickname, and account avatar are masked.
 
 ### Desktop & Control Center
 
@@ -93,7 +93,27 @@ Only source code, patches, and offline host tests are kept here — no IPSW, SDK
   </tr>
 </table>
 
-Additional captures (populated Screen Time chart, Siri, Camera, OS switcher) will be added later.
+### Screen Time, Storage & Edge-Back
+
+<table>
+  <tr>
+    <td align="center" width="33%"><img src="docs/assets/showcase/23_screentime_usage.jpg" width="250" alt="Screen Time"/><br/><sub>Screen Time (populated weekly chart)</sub></td>
+    <td align="center" width="33%"><img src="docs/assets/showcase/24_storage_116gb.jpg" width="250" alt="iPhone Storage"/><br/><sub>Storage (114 GiB expanded volume)</sub></td>
+    <td align="center" width="33%"><img src="docs/assets/showcase/25_edgeback_settings.jpg" width="250" alt="Edge-Back settings"/><br/><sub>Edge-Back settings &amp; guards</sub></td>
+  </tr>
+</table>
+
+### Wallpaper Gallery, Icon Styles & OS Switcher
+
+<table>
+  <tr>
+    <td align="center" width="33%"><img src="docs/assets/showcase/26_wallpaper_gallery.jpg" width="250" alt="Wallpaper Gallery"/><br/><sub>Native wallpaper gallery</sub></td>
+    <td align="center" width="33%"><img src="docs/assets/showcase/27_customize_icons.jpg" width="250" alt="Customize sheet"/><br/><sub>Customize sheet (4 weather previews)</sub></td>
+    <td align="center" width="33%"><img src="docs/assets/showcase/28_switch_to_android.jpg" width="250" alt="Switch to Android 17"/><br/><sub>One-tap switch to Android 17</sub></td>
+  </tr>
+</table>
+
+Additional captures (Siri dialog and lit Camera viewfinder) will be added later.
 
 ## Changes From Upstream
 
