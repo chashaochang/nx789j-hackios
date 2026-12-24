@@ -11,7 +11,8 @@
       "source": "development/CHANGELOG.md"
     },
     "DISCLAIMER.md": {
-      "sha256": "41e078e0779b8b717dce2ee0c59f91267542a34988ee5359c9be4a4de2f84135",
+      "before_edit_sha256": "41e078e0779b8b717dce2ee0c59f91267542a34988ee5359c9be4a4de2f84135",
+      "sha256": "514579217042d5682fc2f15afd47c2e3c581ea1f80d53814cfdae4b9d528efa3",
       "source": "split/DISCLAIMER.md"
     },
     "LICENSE": {
@@ -19,17 +20,56 @@
       "source": "nx789j-hakios-ios26@92b5132c22240d8662f24ece4df5a3ba10f95bf9/LICENSE",
       "source_vs_v76": "same"
     },
-    "NOTICE.md": {
-      "before_edit_sha256": "9f302f4f4218b13588ce7e887b7d7229cfe8917e48fd1f6a20bf8d55a0911758",
-      "sha256": "53d64fdf8679b3218c97adfbe1272340183e95076a19564ac68ba01bb5b665c0",
-      "source": "nx789j-hakios-ios26@92b5132c22240d8662f24ece4df5a3ba10f95bf9/NOTICE.md",
-      "source_vs_v76": "different-or-new",
+    "LICENSES/APSL-2.0": {
+      "sha256": "e5881019d8766c1e88a5fe1dbca4ba40c78011d41fcb18f6e9f50df60182685b",
+      "source": "split/rights/main/LICENSES/APSL-2.0"
+    },
+    "LICENSES/BSD-2-Clause": {
+      "sha256": "aa9ede82d97c041c367a3765fa4280eb4ff735acfa5e4dbbbec4d76347e44bb8",
+      "source": "split/rights/main/LICENSES/BSD-2-Clause"
+    },
+    "LICENSES/BSD-3-Clause-Clear": {
+      "sha256": "ca8daeb6acab642fd6b0d5ff951cfa62547e3f1fcabbb70824be3c8dc2f87cc5",
+      "source": "split/rights/main/LICENSES/BSD-3-Clause-Clear"
+    },
+    "LICENSES/MIT": {
+      "sha256": "9645fb6e878aebd5e959be648a71973a108d4aa0d18eee478d0579066ad99958",
+      "source": "split/rights/common/LICENSES/MIT"
+    },
+    "LICENSES/XNU-changes.md": {
+      "sha256": "e2412066bb7e534263ccb3768bf06bd74909248d2a407d2c1cc4b8fdbc21074e",
+      "source": "split/rights/main/LICENSES/XNU-changes.md"
+    },
+    "LICENSES/XNU-notices.txt": {
+      "sha256": "2867fe8ff8db4ae990eced4d44ce2da515f0494804c8065c0eb5800846632b91",
+      "source": "split/rights/main/LICENSES/XNU-notices.txt"
+    },
+    "LICENSES/m1n1.MIT": {
+      "sha256": "11ca423a564b52d3b7f260398baa20d016c25ae180fbdd0067c27b7d1ed7b420",
+      "source": "split/rights/main/LICENSES/m1n1.MIT"
+    },
+    "LICENSES/nx789j-hakios-plus.MIT": {
+      "sha256": "0369e7f5702d524f93828e88ad096c3158110e6e551495dc59393460f06c708c",
+      "source": "split/rights/main/LICENSES/nx789j-hakios-plus.MIT"
+    },
+    "LICENSES/other/BSD-2-Clause-Patent": {
+      "sha256": "95e836152aaf11fe6b37cc3da4b7166b5908cbda14d762aa54da51463cf5a3ec",
+      "source": "split/rights/main/LICENSES/other/BSD-2-Clause-Patent",
       "spdx_mentions": [
         "BSD-2-Clause-Patent"
       ]
     },
+    "LICENSES/usbcdc.MIT": {
+      "sha256": "00d44745eb9b3c6ab36571eeab0633055d27b78c7484bb07c7934e633dcff30f",
+      "source": "split/rights/main/LICENSES/usbcdc.MIT"
+    },
+    "NOTICE.md": {
+      "before_edit_sha256": "53d64fdf8679b3218c97adfbe1272340183e95076a19564ac68ba01bb5b665c0",
+      "sha256": "b36bd458318d019ced00726607ed7abb851b140635d38390a99c4c085271f6e8",
+      "source": "split/rights/main/NOTICE.md"
+    },
     "NativeMetal.lock": {
-      "sha256": "4c34f1de77920fc500b2cc7ebc4c523339b1be5b060a4b33ca2abcc6fc7f2e26",
+      "sha256": "c52c2a4b4f88b87cdb1167ab3dd03020148587eb46155b026968041a2d7f81ef",
       "source": "NativeMetal main"
     },
     "README.md": {
@@ -43,8 +83,9 @@
       "source": "development/README_EN.md"
     },
     "docs/BUILD_AND_DEPENDENCIES.md": {
+      "before_edit_sha256": "639d2f53b189a3712dfab4b81e31f3b4ca94b77d07a9438aa2862e13fafcef83",
       "license_review": "documentation",
-      "sha256": "639d2f53b189a3712dfab4b81e31f3b4ca94b77d07a9438aa2862e13fafcef83",
+      "sha256": "319c02ca88fa17cac349357176df1e761b0840ef18c4b4fd9c8ae8cdf3735c53",
       "source": "external developer build & dependency guide (updated SDK/WORK/GPU caveats)",
       "supplement_manifest_sha256": "712497fc8667863a0fc5a38bf58ad274ea1c5c7564f0486669331f7999d35a51"
     },
@@ -164,14 +205,15 @@
       "source": "nx789j-hakios-ios26@92b5132c22240d8662f24ece4df5a3ba10f95bf9/scripts/release/test_114g_guard.py"
     },
     "kernel/ath12k-w2-mcs-clamp.patch": {
-      "license_review": "BSD-3-Clause-Clear OR GPL-2.0 (elect BSD-3-Clause-Clear)",
+      "license_review": "BSD-3-Clause-Clear (three inspected base files)",
       "sha256": "6fafd8e356b8e91bcec96a9bb74291eba5eaa847ec39f415c59337affcfd8486",
       "source": "diff from hakios-arm64e-dada ath12k-src vs live W2 MCS clamp",
       "supplement_manifest_sha256": "712497fc8667863a0fc5a38bf58ad274ea1c5c7564f0486669331f7999d35a51"
     },
     "kernel/ath12k-w2-w4-summary.md": {
+      "before_edit_sha256": "74df1f69343e771d5c06cd8d818ba2f1fe56de60edf997f16f7c9ae4f651cd7a",
       "license_review": "documentation",
-      "sha256": "74df1f69343e771d5c06cd8d818ba2f1fe56de60edf997f16f7c9ae4f651cd7a",
+      "sha256": "e1b684d7d0f721050507c2b561fedd34e5723f1e87209bb30fe4c7bd7f09c6b1",
       "source": "documented lineage & hashes (Stages 1-5)",
       "supplement_manifest_sha256": "712497fc8667863a0fc5a38bf58ad274ea1c5c7564f0486669331f7999d35a51"
     },
@@ -194,13 +236,13 @@
       "supplement_manifest_sha256": "712497fc8667863a0fc5a38bf58ad274ea1c5c7564f0486669331f7999d35a51"
     },
     "kernel/usbcdc-w5-w10-sync.patch": {
-      "license_review": "BSD-2-Clause-Patent / pending review",
+      "license_review": "MIT (v76 usbcdc and m1n1 base)",
       "sha256": "25232357f3649220148bae42e433cbdc01244f3e92905e4c229acd53f6e07c30",
       "source": "diff syncing dev usbcdc/ to live W5-W10 usbcdc_src/",
       "supplement_manifest_sha256": "712497fc8667863a0fc5a38bf58ad274ea1c5c7564f0486669331f7999d35a51"
     },
     "kernel/xnu-core-non-added-post-v76.patch": {
-      "license_review": "APSL-2.0 derivative (review required)",
+      "license_review": "Mixed XNU sources; see LICENSES/XNU-changes.md",
       "sha256": "e3ce09b54434d0737fc2781d26bdb5744da6418fb6fba6b041ee13724f7bb3cb",
       "source": "diff of 4 non-security post-v76 core XNU edits vs local backups",
       "supplement_manifest_sha256": "712497fc8667863a0fc5a38bf58ad274ea1c5c7564f0486669331f7999d35a51"

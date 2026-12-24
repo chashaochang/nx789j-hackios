@@ -4,12 +4,12 @@
 
 ## Why Candidate `out/oss-review-w21b` Cannot Rebuild `ath12k.o` Alone
 
-The candidate repo ships only **Stage 5** (`pkr110-wifi160-ath12k-cand.patch`, `nw_awdl.c`, and `ios-hyper-awdl-ath12k-cand.patch`). The live `ath12k.o` (`a2fd3137217880f1875e52adf57922a42d9dd0ed1feb43b24451879f076f6603`) is produced across **5 sequential stages**:
+The candidate repo ships the **Stage 2** diff and parts of **Stage 5** (`pkr110-wifi160-ath12k-cand.patch`, `nw_awdl.c`, and `ios-hyper-awdl-ath12k-cand.patch`). The live `ath12k.o` (`a2fd3137217880f1875e52adf57922a42d9dd0ed1feb43b24451879f076f6603`) is produced across **5 sequential stages**:
 
 | Stage | Description | Required Inputs | Present in `out/oss-review-w21b`? |
 | --- | --- | --- | --- |
-| **Stage 1** | Base NX789J `ath12k` build (`v76`) | Upstream `hakios-arm64e-dada/base/xnu-deps/build/ath12k` (`ath12kwifi` + Linux `ath12k`/`mhi` dual `BSD-3-Clause-Clear`/`GPL-2.0`) + dev repo `scripts/kernel/build_ath12k_nx789j.sh` | **NO** |
-| **Stage 2** | W2 4096-QAM / VHT MCS 10–11 / HE MCS 12–13 clamp | `ath12k-w2-mcs-clamp.patch` (included in this directory; patches `dp_rx.c`, `dp_htt.c`, `wifi7/dp_tx.c`) | **NO** (previously only in Linux cross-build working tree) |
+| **Stage 1** | Base NX789J `ath12k` build (`v76`) | Upstream `hakios-arm64e-dada/base/xnu-deps/build/ath12k` (`ath12kwifi` + Linux `ath12k`/`mhi` (check each file’s license)) + dev repo `scripts/kernel/build_ath12k_nx789j.sh` | **NO** |
+| **Stage 2** | W2 4096-QAM / VHT MCS 10–11 / HE MCS 12–13 clamp | `ath12k-w2-mcs-clamp.patch` (included in this directory; patches `dp_rx.c`, `dp_htt.c`, `wifi7/dp_tx.c`) | **YES** (diff only) |
 | **Stage 3** | W3 802.1X Enterprise EAP | `nw_crypto.{c,h}`, `nw_sta.c` generated via `patch_nw_crypto.py` + `patch_nw_sta.py` + `build_ath12k_w3.sh` | **NO** (only in private `wifi-8021x/` + Linux cross-build working tree) |
 | **Stage 4** | W4 SoftAP / Hotspot (`nw_ap.c`) | `nw_ap.{c,h}`, `nw_mac80211.h`, `nw_sta.h` + `patch_ath12k_w4.py` + `build_ath12k_w4.sh` | **NO** (only in private `wifi-hotspot/` + Linux cross-build working tree) |
 | **Stage 5** | 160 MHz + AWDL silent-AP bridge (`w20d`) | `pkr110-wifi160-ath12k-cand.patch` (`nw_sta.c`) + `nw_awdl.c` + `ios-hyper-awdl-ath12k-cand.patch` (`nw_wifi.c`, `nw_mac80211.c`, `nw_ap.c`) | **Partial** (160 MHz in `main`; AWDL in dev untracked / candidate `main`) |
@@ -38,7 +38,8 @@ Note: Without **Stage 4** (`nw_ap.c`), **Stage 5** (`ios-hyper-awdl-ath12k-cand.
 | Live `gen/src/nw_awdl.c` | `0c65b5c29bde7665a21ea8769f47accfc66a47b42fb53331f705ef8971adf27b` |
 | Live `out/ath12k.o` | `a2fd3137217880f1875e52adf57922a42d9dd0ed1feb43b24451879f076f6603` |
 
-## Licensing Action Required Before Redistributing Stages 1, 3, 4
+## Licensing
 
-- Upstream Linux `ath12k`/`mhi` headers & C files are dual-licensed `BSD-3-Clause-Clear OR GPL-2.0`; any open-source release MUST explicitly elect and document `BSD-3-Clause-Clear` (and include its full text + copyright notices).
-- `nw_ap.c`, `nw_crypto.{c,h}`, `nw_mac80211.h`, `nw_sta.h`, and the `ath12k` patch scripts derived from `hakios-arm64e-dada` require upstream rights verification (`oss-rights-92b5132.csv`) and SPDX headers before publishing.
+The three Stage 2 targets inspected here (`dp_rx.c`, `dp_htt.c`, `wifi7/dp_tx.c`) each identify
+[BSD-3-Clause-Clear](../LICENSES/BSD-3-Clause-Clear). Check other Linux, MHI and shim inputs
+individually before redistribution. See the [source notices](../NOTICE.md).

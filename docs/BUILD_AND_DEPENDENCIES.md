@@ -30,7 +30,7 @@ External developers must legally obtain and supply these inputs locally:
    - Upstream HakIOS `v76` baseline (`2399474`)
    - `UniXNU/NativeMetal` at `9ab2d5afa41a32601cbdb9a6d870a22409c403e9`
    - `Mesa` at `85fda3b36405bcaea8bffc64aa4f2651dc90770d`
-   - Upstream `hakios-arm64e-dada` `ath12k` dependencies (Linux `ath12k`/`mhi` dual `BSD-3-Clause-Clear`/`GPL-2.0` + `ath12kwifi` shim) — required only for rebuilding `ath12k.o` Stages 1–4.
+   - Upstream `hakios-arm64e-dada` `ath12k` dependencies (Linux `ath12k`/`mhi` (check each file’s license) + `ath12kwifi` shim) — required only for rebuilding `ath12k.o` Stages 1–4.
 
 ## 3. Build Order
 
