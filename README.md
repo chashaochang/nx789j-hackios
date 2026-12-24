@@ -30,10 +30,10 @@ python3 -B scripts/check_host.py --fan --v76 "$V76"
 
 第二条需要把 V76 指向 [上游源码](https://github.com/GIT-LINCC/nx789j-hakios-ios26/tree/2399474bf91ca7bde0b535b628e609440dfd3cf6) 的本地根目录。RGB 参考数据可通过 NX789J_RGB_REF_DIR 指向自备文件。缺少参考数据时，只有模拟部分能通过。宿主测试无法验收硬件和 App 界面。
 
-## 分支和贡献
+## 离线实验和贡献
 
 - main 保留历史故障复现。存储审查返回 BLOCKED 是预期结果，详见[风险说明](DISCLAIMER.md)。
-- experimental 增加仅供模拟的 114 GiB 防误格式化候选逻辑，失败可能停在启动阶段。切换分支后参见 EXPERIMENTAL.md。
+- [experimental/](experimental/README.md) 收录 114 GiB 防误格式化模拟，仅供手动离线测试，不参与默认构建。挂载失败可能导致启动停滞，禁止直接部署。
 - 提交问题请附版本、机型、存储容量、复现步骤和最小脱敏日志。提交补丁请说明来源、许可、测试条件和未覆盖场景。请勿附带固件、密钥、个人路径、设备标识或系统卷。
 
 构建脚本供检查接口和依赖。完整 App 另需资源、SDK 和签名工具，显示适配的 MobileGestalt 辅助源码与性能控制、按键动画和圆角插件收在 [plugins](plugins/)。原厂组件须自行合法取得并留在仓外。

@@ -6,7 +6,7 @@ This local review candidate contains selected SM8750 drivers, user-space control
 
 Run `python3 -B scripts/check_host.py` with Python 3.11, Clang 17, ASan and UBSan on Linux. Set NX789J_RGB_REF_DIR for the optional local RGB comparison. For fan and replay tests, install GCC and both compilers' TSan runtimes, then run `python3 -B scripts/check_host.py --fan --v76 "$V76"` with a local [v76 tree](https://github.com/GIT-LINCC/nx789j-hakios-ios26/tree/2399474bf91ca7bde0b535b628e609440dfd3cf6). Host tests do not establish on-device compatibility.
 
-The experimental branch adds an isolated 114 GiB storage simulation. [NativeMetal.lock](NativeMetal.lock) pins the companion GPU repository. Firmware, private calibration data, vendor libraries, artwork, SDKs and complete image build inputs are excluded. Include provenance and test conditions with contributions. Keep device identifiers and private logs out of issue reports.
+The [experimental directory](experimental/README.md) contains a manual, offline 114 GiB storage simulation excluded from default builds. [NativeMetal.lock](NativeMetal.lock) pins the companion GPU repository. Firmware, private calibration data, vendor libraries, artwork, SDKs and complete image build inputs are excluded. Include provenance and test conditions with contributions. Keep device identifiers and private logs out of issue reports.
 
 The 7ab8276 snapshot includes W21 power and W21b audio changes. The current replay covers 30 of 33 differing paths. Six power files already include their patch. Voice audio runs host groups 1, 2, 4 and 5 only. The external ath12k build and on-device wireless transfers are outside this test.
 
