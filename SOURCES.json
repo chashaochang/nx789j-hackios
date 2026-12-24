@@ -6,8 +6,8 @@
       "source": "split/AI_GUIDE.md"
     },
     "CHANGELOG.md": {
-      "before_edit_sha256": "19e965bde24280102e35a99a9df18577ab903e119e5e6a2111cafa983feda58b",
-      "sha256": "0506f2f057408aff8bd948213a0754bc5caffde760eacdf9ea1e245c11a92c29",
+      "before_edit_sha256": "0506f2f057408aff8bd948213a0754bc5caffde760eacdf9ea1e245c11a92c29",
+      "sha256": "b59f28696a1c5db01c40c8b33d95e084238ccc41a391b1d69c740c13eef29517",
       "source": "development/CHANGELOG.md"
     },
     "DISCLAIMER.md": {
@@ -69,17 +69,17 @@
       "source": "split/rights/main/NOTICE.md"
     },
     "NativeMetal.lock": {
-      "sha256": "70f8aea126abb684a63042f7e5e50bc6a96d6a3ecbf154d74331e43b2ecfc1b3",
+      "sha256": "b31c1bd2cd950c985b141922b493a3fab91ef05ef9dc051162d38fa162f6c627",
       "source": "NativeMetal main"
     },
     "README.md": {
-      "before_edit_sha256": "f2b74bff62d8ec81fe2395a14951360d47be14befe59e9d6f71d3e8341fc41a8",
-      "sha256": "835deaddba45f864e5236ef14c4649e1d0ef4732df17e9ce983c0cdd71bf7e59",
+      "before_edit_sha256": "835deaddba45f864e5236ef14c4649e1d0ef4732df17e9ce983c0cdd71bf7e59",
+      "sha256": "8c2d2f7d8740ad87c9e6c259f61c362d5495a11cd07d85c8b278250bb723ff96",
       "source": "development/README.md"
     },
     "README_EN.md": {
-      "before_edit_sha256": "436d2d83eb208c03efc7a7c1e51442db20b007978ce469f3761547e2ce6e6e15",
-      "sha256": "6923e2ea587f8ef5b2f2a2f1c08393f7d2f0c7f3054c1d14f0dbb1d6edc1a957",
+      "before_edit_sha256": "6923e2ea587f8ef5b2f2a2f1c08393f7d2f0c7f3054c1d14f0dbb1d6edc1a957",
+      "sha256": "a717b4feb6440977c038cd5540f84c80803540319d97b2dda8e1152d7705dd6d",
       "source": "development/README_EN.md"
     },
     "docs/BUILD_AND_DEPENDENCIES.md": {

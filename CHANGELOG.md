@@ -4,8 +4,8 @@
 >
 > - **核心上游基线**：[`GIT-LINCC/nx789j-hakios-ios26`](https://github.com/GIT-LINCC/nx789j-hakios-ios26) **`v76`**（`2399474bf91ca7bde0b535b628e609440dfd3cf6`）
 > - **图形伴生基线**：[`UniXNU/NativeMetal`](https://github.com/UniXNU/NativeMetal) **`9ab2d5a`**（`9ab2d5afa41a32601cbdb9a6d870a22409c403e9`，本地扩展至 `613e34c` 共 83 个提交）
-> - **Vulkan / IR3 基线**：[`Mesa` Turnip / Freedreno](https://gitlab.freedesktop.org/mesa/mesa) **`85fda3b`**（`85fda3b36405bcaea8bffc64aa4f2651dc90770d`，22 个跟踪文件改动）
-> - **目标系统与内核**：iOS 26.6.2（`23G90`）/ XNU `12377.121.6`（`arm64e`）/ 努比亚红魔 10 Pro（`NX789J`，SM8750，Adreno 830）
+> - **Mesa NIR / IR3 与寄存器基线**：[`Mesa` Freedreno / IR3](https://gitlab.freedesktop.org/mesa/mesa) **`85fda3b`**（`85fda3b36405bcaea8bffc64aa4f2651dc90770d`，22 个跟踪文件改动）
+> - **目标系统与内核**：iOS 26.6.2（`23G90`）/ XNU `12377.121.6`（`arm64e`）/ 努比亚红魔 10 Pro（`NX789J`，SM8750，Adreno 830；测试机：256 GB / 12 GiB，Slot B 为第三方移植 Android 17 HyperOS 底包，非红魔官方 ROM）
 
 ---
 
@@ -23,7 +23,7 @@
 - **[修复] `backboardd` 异步提交闪屏**：收紧 iOS `backboardd` 异步 offload 默认为仅离屏表面（`offscreenEnabled=true, extSurfaceEnabled=false`），消除缺 `finishExternalUpdate` drain 钩子时的过期帧竞态闪屏（`P0-3 Step 3` 仅在补齐 drain 钩子与 YCbCr 竞态后评估重新开启）。
 - **[移植] 上游 `UniXNU/NativeMetal` PR #80/#81/#84/#87/#88 Gen 无关修复**：摘取 open pass 提交保护、`ResourceLeaseSet::recent` `16 -> 64` 槽快速缓存、CoreImage HDR 超长函数名（`>255 B`）与 `-[NMV2Texture gpuHandle]` Tier-2 bindless 槽位等 8 文件修复。
 - **[优化] 大厅发烫与旋转负载（纯用户态）**：结合 `NativeMetal` 旋转表面优化与红魔四档功耗上限，《王者荣耀》大厅功耗 **`5.55–5.88 W -> 4.33–4.62 W`（风扇关）**，SoC **`71°C -> 54.2°C`**，`backboardd` dispatch **`122 -> 60/s`（`-50%`）**。
-- **[新增] `MTLB` 兼容升级器与 GPU 重放核验**：支持从锁定基线与补丁重放 46 个 NativeMetal 文件、22 个 Mesa 改动与 2 个由 LLVM IR 生成的着色器头（历史路径重放 403/403 对象与现役二进制逐字节一致；无历史映射的空白脚本构建 `8fd8e619...` 与现役 `a5864d58...` 导出/导入/依赖一致，字节哈希差异与真机等价性仍在核对中）。
+- **[新增] GPU 补丁离线重放与净环境构建核验**：支持从锁定基线与补丁重放 46 个 NativeMetal 文件、22 个 Mesa 改动与 2 个由 LLVM IR 生成的着色器头（历史路径重放 403/403 对象与现役二进制逐字节一致；无历史映射的空白脚本构建 `8fd8e619...` 与现役 `a5864d58...` 导出/导入/依赖一致，字节哈希差异与真机等价性仍在核对中）。
 - **[新增] 旧版 Metal AIR 位码实时升级层（`RedwoodMtlbCompat`）**：经 `LC_LOAD_WEAK_DYLIB` 自动挂载至 `RedwoodMetal`，在内存中把旧版 LLVM 3.5 / MTLB v2.1–v2.2 位码无损升级为 LLVM 5.0+ 并重算 `MDSZ`/`OFFT`/SHA-256 `HASH`，解决红果短剧等旧引擎 App 黑屏有声问题，零修改第三方 App。源码见 [`userland/mtlb-compat/`](userland/mtlb-compat/)。
 
 ---
@@ -65,7 +65,7 @@
   - **开发者模式**（`libredwood26_settings.dylib` + `w20a` `itemX5`）：内核原生导出 `security.mac.amfi.developer_mode_{status,resolved}=1`，设置层改挂 `-[UIDevice sf_isDeveloperModeEnabled]`，修复 arm64e PAC 双签与 `dyld` 锁死锁，详情页与外层状态一致。
   - **iPhone 储存空间 v2**（`RedwoodStorageFix.dylib`）：基于 `114 GiB` 扩容卷真实显示总容量（如 `116 GB` 十进制），禁用 `com.apple.spaceattributiond` `10.08 s` 崩溃死循环并保留 POSIX 回退，增加日志门控、App Group 去重与 30 s 扫描缓存。
   - **企业/开发者证书信任**（`RedwoodEnterpriseTrust.m`）：免重启信任按钮桥接，纯 `dlopen` 运行时调用，零 `PrivateFrameworks` 静态依赖。
-- **[新增] 精选原厂后台服务与桌面体验（P1-5）**：持久化接入 `com.apple.remindd`（提醒事项）、`com.apple.ScreenTimeAgent`（屏幕使用时间）、`com.apple.spotlight.IndexAgent`（本地文件索引，低开销按需运行）与 `com.apple.livetranscriptionui`（实时字幕 LaunchAngel）；按需注册 `syncdefaultsd`、`backupd`、`gamed`、`mediaanalysisd` 等服务。修复 `P1-5` 离线生成器精确服务名过滤（避免子串误删）。
+- **[新增] 精选原厂后台服务与桌面体验（P1-5）**：持久化接入 `com.apple.remindd`（提醒事项）、`com.apple.ScreenTimeAgent`（屏幕使用时间）、`com.apple.spotlight.IndexAgent`（本地文件索引，低开销按需运行）与 `com.apple.livetranscriptionui`（实时字幕 LaunchAngel，仅按需注册，尚未做无障碍 UI 端到端实测）；按需注册 `syncdefaultsd`、`backupd`、`gamed`、`mediaanalysisd` 等服务。修复 `P1-5` 离线生成器精确服务名过滤（避免子串误删）。
 - **[修复] Safari 下载、键盘 Jetsam、壁纸与跨区账号**：
   - 修复 Safari HFSX 下载问题；将 `wxkb_plugin` Jetsam 限额调优至 `384/256 MiB`。
   - 修复 `inject_store26.m` 多账号/跨区切换（DSID 变化同步清空 12 项陈旧 storefront/buy 缓存，兼容外区账号与 `*.icloud.com.cn`），补充 `kIMDPersistenceLastBuild` 修复短信横幅。
@@ -112,13 +112,13 @@
   - `hw.nx789j_haptic_perceptual`（默认 `0`，可运行时切 `1`）：`AW86927` 线性马达 `strength^0.65` 感知曲线。
 - **[新增] 双卡 5G SA / 动态 DDS 候选支持（`w20c-1` / `itemH9`）**：合入 `hakios_bb_qmux.c` / `hakios_nx789j_modem.c` / `hakios_dada_audio.c` 双卡 QMI `NAS 0x0033`、`DSD 0x0046/0x0047`、`VOICE 0x0044` 扩展（默认 `modem_dsds=0` / `modem_dual_5g_sa=0` / `modem_voice_id_remap=0`，单卡已验无回归，双卡待插双卡复核）。
 - **[修复] 音频与「嘿 Siri」误触发通话模式（w21b）**：修复 `userland/audio_plugin.c` 在被动监听 16 kHz 单客户端「嘿 Siri」时误置 `voice_mode=1` 导致 `audiomxd` 高负载的问题，并跳过静音 24 块 `actuator_write()` 写入。
-- **[优化] 传感器、计步器、NFC 待机桥与 GNSS**：新增 `RedwoodPedometer` 与 `rw-sensorctl`；`redwood_nfcd_bridge`（`RunAtLoad=true` 待机 `0.0% CPU`，零 GPIO/I2C 写）；`redwood_gnssd` 息屏 0 Hz 静默与指数退避。
+- **[优化] 传感器、计步器、NFC 待机占位桥与 GNSS**：新增 `RedwoodPedometer` 与 `rw-sensorctl`；`redwood_nfcd_bridge`（`RunAtLoad=true` 仅待机占位桥，`readingAvailable=false`，待机 `0.0% CPU`，零 GPIO/I2C 写，不支持读卡与 Apple Pay）；`redwood_gnssd` 息屏 0 Hz 静默与指数退避。
 
 ---
 
 ## 七、USB Apple 模式、分区几何、防变砖与双系统工具链
 
-- **[新增] 双向一键系统切换 App（Android 17 <-> iOS 26.6.2）**：安卓侧 `SwitchToIos.apk`（桌面入口 + 下拉快捷磁贴）与 `nx_clamp_slot_a` 强制校验 `/sys/block/<disk>/device -> /0:0:0:4` 锁 LUN 4 后直进 iOS；iOS 侧 `SwitchToAndroid.app` + `nx-reboot-android` 一键回落 `boot_b` DualBoot v10。源码见 [`userland/switch-os/`](userland/switch-os/)。
+- **[新增] 双向一键系统切换 App（Android 17 <-> iOS 26.6.2）**：仅在第三方 Android 17 HyperOS 底包 + KernelSU + DualBoot v10 上验证；安卓侧 `SwitchToIos.apk`（桌面入口 + 下拉快捷磁贴）与 `nx_clamp_slot_a` 强制校验 `/sys/block/<disk>/device -> /0:0:0:4` 锁 LUN 4 后直进 iOS；iOS 侧 `SwitchToAndroid.app` + `nx-reboot-android` 一键回落 `boot_b` DualBoot v10。源码见 [`userland/switch-os/`](userland/switch-os/)。
 - **[新增] Apple USB Mode 1 / NCM / CoreDevice 对齐（`itemX1`–`itemX5`）**：同步 `usbcdc/`（`0x05AC:0x12A8` 与 Apple NCM）和 `RedwoodUSBMux.cpp` / `redwood_usbmuxd.c`（线级重同步、过滤 `O_EVTONLY` 防 `EBUSY` 抢占）及 USB 自动软重连（`usb_auto_reattach=1`）；`libredwood26_lockdown.dylib` 支持多守护分流与 `BoardId 0x0C`（`iPhone18,1 / V53AP`）对齐；`rw-ddi-mounter` 支持流式 UDIF `.dmg` + 只读 APFS/decmpfs 解包；`rw-usb-ncm-ipv6` 挂载 `en1` 链路本地 IPv6；`rw-otgctl` 与 `rw-e2e-preflight` 提供预检工具；补齐 `MinimalAppleACM` 对齐（`GET_ENV(69)` / `dataType=13/14` / v2 `HKDF-SHA256` + `AES-256-GCM`）。
 - **[新增] 动态分区几何配置器（`configure_unixnu_geometry.py`）**：支持 `512 GB`（`32 GiB`）/`256 GB`（`114 GiB`）/`1 TB` 等任意合法 `start_lba`、`size_gib` 与 `unique_guid`（含可选 `--ram-gib {8,12}`），原子同步修改 5 处位置并带越界/对齐/SCSI10 校验。**默认跟踪源码仍保留上游 32 GiB 布局**，数据卷风险与 `100 GiB` 守卫模拟见 [`docs/community/STORAGE.md`](docs/community/STORAGE.md)。
 - **[加固] 防变砖刷机脚本**：动态校验物理 `LUN 4`（`/sys/block/<disk>/device -> /0:0:0:4`）防护 Android 17 `sde`/`sdf` 异步漂移，严禁写入 `LUN 5` 与 `boot_b`/`vendor_boot_b`；移除上游硬编码哈希回退，强制用户 `--backup-dir`；新增 `flash_hkfont01.py` 跨 `20 GiB` 重叠保护与 `tools/open_release/` 动态 GPT/合规扫描工具链。
@@ -130,5 +130,6 @@
 
 - **`w16_power`（保留「嘿 Siri」）**：`redwood_adsp.c` 将 `link_thread` 退避扩展至 20 ms `OP_READ`/`OP_READ_DONE`（亮屏 `4 ms` / 息屏 `6 ms`，`leeway=0 us`），`short=0 bad=0`（12,132 周期）；`hakios_dada_audio.c` 允许麦克风监听且 `!aec_active` 时安全休眠静默播放 `feeder()`；`hakios_dada_wifi.c` 纯 beacon 帧不重置闲置计数并加速退避。亮屏静止 `busy0` **`49% -> 35%–36%`**、`psci_c4` **`2,643 -> 1,655/s`**。
 - **`w21_power`（现役内核）**：新增 `redwood_touch_boost_last` + `hw.nx789j_touch_hold_decay=1`、可写 `__DATA` `gpu_active_floor_rt`（`hw.nx789j_gpu_active_floor=5`）、`<=60 Hz` QSH 重采样 + `100 ms` 批量上报与息屏自动风扇暂停；配套 `libredwood26_sensors.dylib` 低频加速度计 `40 ms` 批量排空与 90% 周期抽稀；保持 `fan_policy=0`（日常静音），仅在游戏空间按需开启 `fan_policy=2`。真机《王者荣耀》同场景 3 秒按住摇杆 A/B：`perf_khz` `1,785.6 -> 748.8 MHz`（`-58%`）、`prime_khz` `2,246.4 -> 1,017.6 MHz`（`-55%`）、`gpu_mhz` `660–734 -> 443 MHz`（`-33%`）、`wfiskip` `+12,978 -> +8,211`（`-36.7%`）、`psci_c4` `+15,166 -> +18,971`（`+25.1%`）、净功耗增量 `+561 -> +158 mW`。
-- **[已知问题] 大型 3D 游戏耗电依然严重**：实测《王者荣耀》120 帧玩 10–12 分钟掉电约 10%（高负载整机约 4–5+ W），主要受 Metal -> Vulkan 实时转译开销、开源驱动缺少高通闭源 IFPC 帧间断电以及游戏内风扇持续运行叠加影响，仍待后续深入优化。
+- **[已知问题] 大型 3D 游戏耗电依然严重**：实测《王者荣耀》120 帧玩 10–12 分钟掉电约 10%（高负载整机约 4–5+ W）。`NativeMetal V2` 直出 `AIR -> NIR/IR3 -> PM4` 不走 Vulkan，耗电主要受缺少高通闭源 IFPC 帧间断电、开源图形栈/调度与原厂驱动能效差距以及游戏内风扇与音频/触控负载影响，仍待后续深入优化。
+- **[已知问题] 揣兜 / 息屏偶发无法点亮屏幕（睡死）**：放口袋或息屏一段时间后偶发按电源键无法亮屏，需强制重启恢复，根因尚未抓日志定位。
 - **硬件安全底线**：全波次严守 `pmic_wr=0`（零写入 PMIC `0x1ee`/`s7i`），所有新增/修改内核对象均为 `FP_ARITH=0`、`0 ___udivti3`、`-Werror` 零警告。
