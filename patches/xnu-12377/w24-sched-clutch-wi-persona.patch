@@ -1,0 +1,663 @@
+--- a/osfmk/kern/sched_clutch.c
++++ b/osfmk/kern/sched_clutch.c
+@@ -34,6 +34,7 @@
+ #include <kern/misc_protos.h>
+ #include <kern/queue.h>
+ #include <kern/sched_clutch.h>
++#include <kern/sched_clutch_interactivity.h>
+ #include <kern/sched_common.h>
+ #include <kern/sched.h>
+ #include <kern/task.h>
+@@ -146,6 +147,7 @@
+ 
+ /* Clutch membership management */
+ static boolean_t sched_clutch_thread_insert(sched_clutch_root_t, thread_t, integer_t);
++static void sched_clutch_thread_remove_internal(sched_clutch_root_t, thread_t, uint64_t, sched_clutch_bucket_options_t, bool);
+ static void sched_clutch_thread_remove(sched_clutch_root_t, thread_t, uint64_t, sched_clutch_bucket_options_t);
+ static thread_t sched_clutch_hierarchy_thread_highest(sched_clutch_root_t, processor_t, thread_t, sched_clutch_traverse_mode_t);
+ 
+@@ -1739,26 +1741,8 @@
+ {
+ 	sched_clutch_bucket_cpu_data_t scb_cpu_data;
+ 	scb_cpu_data.scbcd_cpu_data_packed = os_atomic_load_wide(&clutch_bucket_group->scbg_cpu_data.scbcd_cpu_data_packed, relaxed);
+-	clutch_cpu_data_t cpu_used = scb_cpu_data.cpu_data.scbcd_cpu_used;
+-	clutch_cpu_data_t cpu_blocked = scb_cpu_data.cpu_data.scbcd_cpu_blocked;
+-	uint8_t interactive_score = 0;
+-
+-	if ((cpu_blocked == 0) && (cpu_used == 0)) {
+-		return (uint8_t)clutch_bucket_group->scbg_interactivity_data.scct_count;
+-	}
+-	/*
+-	 * For all timeshare buckets, calculate the interactivity score of the bucket
+-	 * and add it to the base priority
+-	 */
+-	if (cpu_blocked > cpu_used) {
+-		/* Interactive clutch_bucket case */
+-		interactive_score = sched_clutch_bucket_group_interactive_pri +
+-		    ((sched_clutch_bucket_group_interactive_pri * (cpu_blocked - cpu_used)) / cpu_blocked);
+-	} else {
+-		/* Non-interactive clutch_bucket case */
+-		interactive_score = ((sched_clutch_bucket_group_interactive_pri * cpu_blocked) / cpu_used);
+-	}
+-	return interactive_score;
++	return sched_clutch_score_from_pair(scb_cpu_data.cpu_data.scbcd_cpu_used, scb_cpu_data.cpu_data.scbcd_cpu_blocked,
++	           sched_clutch_bucket_group_interactive_pri, (uint8_t)clutch_bucket_group->scbg_interactivity_data.scct_count);
+ }
+ 
+ /*
+@@ -1964,26 +1948,27 @@
+ }
+ 
+ /*
+- * sched_clutch_bucket_group_cpu_pending_adjust()
+- *
+- * Routine to calculate the adjusted CPU usage value based on the pending intervals. The calculation is done
+- * such that one "pending interval" provides one point improvement in interactivity score.
+- */
+-static inline uint64_t
+-sched_clutch_bucket_group_cpu_pending_adjust(
+-	uint64_t cpu_used,
+-	uint64_t cpu_blocked,
+-	uint8_t pending_intervals)
++ * A critical group (the compositor's, work_interval_group_flags) keeps the top of the score range in the UI buckets and the
++ * interactive threshold (blocked time equal to CPU time) in the default bucket, so a burst of its own CPU use cannot sink it
++ * below the work it composites.
++ */
++static inline uint8_t
++sched_clutch_ui_critical_interactivity_floor(
++	uint32_t tg_flags,
++	sched_bucket_t bucket,
++	uint8_t score)
+ {
+-	uint64_t cpu_used_adjusted = 0;
+-	if (cpu_blocked < cpu_used) {
+-		cpu_used_adjusted = (sched_clutch_bucket_group_interactive_pri * cpu_blocked * cpu_used);
+-		cpu_used_adjusted = cpu_used_adjusted / ((sched_clutch_bucket_group_interactive_pri * cpu_blocked) + (cpu_used * pending_intervals));
+-	} else {
+-		uint64_t adjust_factor = (cpu_blocked * pending_intervals) / sched_clutch_bucket_group_interactive_pri;
+-		cpu_used_adjusted = (adjust_factor > cpu_used) ? 0 : (cpu_used - adjust_factor);
++	if ((tg_flags & THREAD_GROUP_FLAGS_CRITICAL) == 0u || bucket > TH_BUCKET_SHARE_DF) {
++		return score;
++	}
++	uint8_t floor = score;
++	if (bucket == TH_BUCKET_SHARE_FG || bucket == TH_BUCKET_SHARE_IN) {
++		const uint32_t max_score = (uint32_t)sched_clutch_bucket_group_interactive_pri * 2u;
++		floor = max_score > UINT8_MAX ? UINT8_MAX : (uint8_t)max_score;
++	} else if (bucket == TH_BUCKET_SHARE_DF) {
++		floor = sched_clutch_bucket_group_interactive_pri;
+ 	}
+-	return cpu_used_adjusted;
++	return score < floor ? floor : score;
+ }
+ 
+ /*
+@@ -2003,6 +1988,8 @@
+ {
+ 	sched_clutch_bucket_cpu_data_t old_cpu_data = {};
+ 	sched_clutch_bucket_cpu_data_t new_cpu_data = {};
++	uint8_t old_score = (uint8_t)os_atomic_load(&clutch_bucket_group->scbg_interactivity_data.scct_count, relaxed);
++	uint64_t min_window = sched_clutch_bucket_group_adjust_threshold / SCHED_CLUTCH_BUCKET_GROUP_ADJUST_RATIO;
+ 	os_atomic_rmw_loop(&clutch_bucket_group->scbg_cpu_data.scbcd_cpu_data_packed, old_cpu_data.scbcd_cpu_data_packed, new_cpu_data.scbcd_cpu_data_packed, relaxed, {
+ 		clutch_cpu_data_t cpu_used = old_cpu_data.cpu_data.scbcd_cpu_used;
+ 		clutch_cpu_data_t cpu_blocked = old_cpu_data.cpu_data.scbcd_cpu_blocked;
+@@ -2017,7 +2004,8 @@
+ 		        cpu_blocked = cpu_blocked / SCHED_CLUTCH_BUCKET_GROUP_ADJUST_RATIO;
+ 		}
+ 		/* Use the shift passed in to ageout the CPU usage */
+-		cpu_used = (clutch_cpu_data_t)sched_clutch_bucket_group_cpu_pending_adjust(cpu_used, cpu_blocked, pending_intervals);
++		sched_clutch_cpu_pending_adjust(&cpu_used, &cpu_blocked, pending_intervals,
++		    sched_clutch_bucket_group_interactive_pri, old_score, min_window);
+ 		new_cpu_data.cpu_data.scbcd_cpu_used = cpu_used;
+ 		new_cpu_data.cpu_data.scbcd_cpu_blocked = cpu_blocked;
+ 	});
+@@ -2508,7 +2496,8 @@
+ static void
+ sched_clutch_bucket_group_thr_count_dec(
+ 	sched_clutch_bucket_group_t clutch_bucket_group,
+-	uint64_t timestamp)
++	uint64_t timestamp,
++	bool advance_pending_ts)
+ {
+ 	sched_clutch_counter_time_t old_pending_data;
+ 	sched_clutch_counter_time_t new_pending_data;
+@@ -2516,8 +2505,10 @@
+ 		new_pending_data.scct_count = old_pending_data.scct_count - 1;
+ 		if (new_pending_data.scct_count == 0) {
+ 		        new_pending_data.scct_timestamp = SCHED_CLUTCH_BUCKET_GROUP_PENDING_INVALID;
+-		} else {
++		} else if (advance_pending_ts) {
+ 		        new_pending_data.scct_timestamp = timestamp;
++		} else {
++		        new_pending_data.scct_timestamp = old_pending_data.scct_timestamp;
+ 		}
+ 	});
+ }
+@@ -2553,8 +2544,8 @@
+ 		if (pending_delta < interactivity_delta) {
+ 		        os_atomic_rmw_loop_give_up();
+ 		}
+-		cpu_usage_shift = (pending_delta / interactivity_delta);
+-		new_pending_data.scct_timestamp = old_pending_ts + (cpu_usage_shift * interactivity_delta);
++		cpu_usage_shift = sched_clutch_pending_intervals(pending_delta, interactivity_delta);
++		new_pending_data.scct_timestamp = old_pending_ts + ((pending_delta / interactivity_delta) * interactivity_delta);
+ 		new_pending_data.scct_count = old_pending_data.scct_count;
+ 	});
+ 	return cpu_usage_shift;
+@@ -2603,13 +2594,14 @@
+ static void
+ sched_clutch_bucket_group_thr_count_dec(
+ 	sched_clutch_bucket_group_t clutch_bucket_group,
+-	uint64_t timestamp)
++	uint64_t timestamp,
++	bool advance_pending_ts)
+ {
+ 	sched_clutch_hierarchy_locked_assert(&sched_boot_pset->pset_clutch_root);
+ 	clutch_bucket_group->scbg_pending_data.scct_count--;
+ 	if (clutch_bucket_group->scbg_pending_data.scct_count == 0) {
+ 		clutch_bucket_group->scbg_pending_data.scct_timestamp = SCHED_CLUTCH_BUCKET_GROUP_PENDING_INVALID;
+-	} else {
++	} else if (advance_pending_ts) {
+ 		clutch_bucket_group->scbg_pending_data.scct_timestamp = timestamp;
+ 	}
+ }
+@@ -2638,8 +2630,8 @@
+ 	if (pending_delta < interactivity_delta) {
+ 		return 0;
+ 	}
+-	uint8_t cpu_usage_shift = (pending_delta / interactivity_delta);
+-	clutch_bucket_group->scbg_pending_data.scct_timestamp = old_pending_ts + (cpu_usage_shift * interactivity_delta);
++	uint8_t cpu_usage_shift = sched_clutch_pending_intervals(pending_delta, interactivity_delta);
++	clutch_bucket_group->scbg_pending_data.scct_timestamp = old_pending_ts + ((pending_delta / interactivity_delta) * interactivity_delta);
+ 	return cpu_usage_shift;
+ }
+ 
+@@ -2663,6 +2655,10 @@
+ 	/* Adjust CPU stats based on the calculated shift and to make sure only recent behavior is used */
+ 	sched_clutch_bucket_group_cpu_adjust(clutch_bucket_group, pending_intervals);
+ 	uint8_t interactivity_score = sched_clutch_interactivity_from_cpu_data(clutch_bucket_group);
++	struct thread_group *tg = clutch_bucket_group->scbg_clutch != NULL ? clutch_bucket_group->scbg_clutch->sc_tg : NULL;
++	uint32_t tg_flags = tg != NULL ? thread_group_get_flags(tg) : 0;
++	interactivity_score = sched_clutch_ui_critical_interactivity_floor(
++	    tg_flags, clutch_bucket_group->scbg_bucket, interactivity_score);
+ 	/* Write back any interactivity score update */
+ #if CONFIG_SCHED_EDGE
+ 	sched_clutch_counter_time_t old_interactivity_data;
+@@ -2677,14 +2673,16 @@
+ 		        new_interactivity_data.scct_count = interactivity_score;
+ 		}
+ 	});
+-	return (uint8_t)new_interactivity_data.scct_count;
++	return sched_clutch_ui_critical_interactivity_floor(
++	    tg_flags, clutch_bucket_group->scbg_bucket, (uint8_t)new_interactivity_data.scct_count);
+ #else /* !CONFIG_SCHED_EDGE */
+ 	sched_clutch_hierarchy_locked_assert(&sched_boot_pset->pset_clutch_root);
+ 	if (timestamp > clutch_bucket_group->scbg_interactivity_data.scct_timestamp) {
+ 		clutch_bucket_group->scbg_interactivity_data.scct_count = interactivity_score;
+ 		clutch_bucket_group->scbg_interactivity_data.scct_timestamp = timestamp;
+ 	}
+-	return (uint8_t)clutch_bucket_group->scbg_interactivity_data.scct_count;
++	return sched_clutch_ui_critical_interactivity_floor(
++	    tg_flags, clutch_bucket_group->scbg_bucket, (uint8_t)clutch_bucket_group->scbg_interactivity_data.scct_count);
+ #endif /* !CONFIG_SCHED_EDGE */
+ }
+ 
+@@ -2863,6 +2861,17 @@
+ 	uint64_t current_timestamp,
+ 	sched_clutch_bucket_options_t options)
+ {
++	sched_clutch_thread_remove_internal(root_clutch, thread, current_timestamp, options, true);
++}
++
++static void
++sched_clutch_thread_remove_internal(
++	sched_clutch_root_t root_clutch,
++	thread_t thread,
++	uint64_t current_timestamp,
++	sched_clutch_bucket_options_t options,
++	bool dispatched)
++{
+ 	sched_clutch_hierarchy_locked_assert(root_clutch);
+ #if CONFIG_SCHED_EDGE
+ 	sched_edge_pset_cumulative_count_decr(root_clutch, thread->th_sched_bucket);
+@@ -2897,7 +2906,7 @@
+ 
+ 	/* Update counts at various levels of the hierarchy */
+ 	os_atomic_dec(&clutch->sc_thr_count, relaxed);
+-	sched_clutch_bucket_group_thr_count_dec(clutch_bucket->scb_group, current_timestamp);
++	sched_clutch_bucket_group_thr_count_dec(clutch_bucket->scb_group, current_timestamp, dispatched);
+ 	sched_clutch_thr_count_dec(&root_clutch->scr_thr_count);
+ 	sched_clutch_thr_count_dec(&clutch_bucket->scb_thr_count);
+ 
+@@ -3543,7 +3552,7 @@
+ 		 */
+ 		if (SCHED_CLUTCH_THREAD_ELIGIBLE(thread)) {
+ 			sched_clutch_root_t pset_clutch_root = sched_clutch_processor_root_clutch(processor);
+-			sched_clutch_thread_remove(pset_clutch_root, thread, mach_absolute_time(), SCHED_CLUTCH_BUCKET_OPTIONS_NONE);
++			sched_clutch_thread_remove_internal(pset_clutch_root, thread, mach_absolute_time(), SCHED_CLUTCH_BUCKET_OPTIONS_NONE, false);
+ 		} else {
+ 			run_queue_t rq = sched_clutch_thread_bound_runq(processor, thread);
+ 			run_queue_remove(rq, thread);
+@@ -6100,7 +6109,7 @@
+ 	thread_t thread = THREAD_NULL;
+ 	uint64_t current_timestamp = mach_approximate_time();
+ 	qe_foreach_element_safe(thread, &clutch_bucket->scb_thread_timeshare_queue, th_clutch_timeshare_link) {
+-		sched_clutch_thread_remove(root_clutch, thread, current_timestamp, SCHED_CLUTCH_BUCKET_OPTIONS_NONE);
++		sched_clutch_thread_remove_internal(root_clutch, thread, current_timestamp, SCHED_CLUTCH_BUCKET_OPTIONS_NONE, false);
+ 		pulled_thread_queue_enqueue(threadq, thread);
+ 	}
+ }
+--- a/osfmk/kern/thread_group.c
++++ b/osfmk/kern/thread_group.c
+@@ -341,6 +341,32 @@
+ 	thread_group_release(tg);
+ }
+ 
++/*
++ * Critical and strict timers for the group of a process that composites the screen. Exclusive flags are otherwise fixed at
++ * creation (thread_group_set_flags_locked); a default group may still become critical, as it may become an application.
++ */
++void
++thread_group_mark_ui_critical(struct thread_group *tg)
++{
++	if (tg == NULL || tg == tg_system) {
++		return;
++	}
++	thread_group_flags_update_lock();
++	uint32_t add = THREAD_GROUP_FLAGS_STRICT_TIMERS;
++	if ((tg->tg_flags & THREAD_GROUP_EXCLUSIVE_FLAGS_MASK) == THREAD_GROUP_FLAGS_DEFAULT) {
++		add |= THREAD_GROUP_FLAGS_CRITICAL;
++	}
++	if ((tg->tg_flags & add) != add) {
++		__kdebug_only uint64_t old_flags = tg->tg_flags;
++		tg->tg_flags |= add;
++		assert(thread_group_valid_flags(tg->tg_flags));
++		machine_thread_group_flags_update(tg, tg->tg_flags);
++		KDBG(MACHDBG_CODE(DBG_MACH_THREAD_GROUP, MACH_THREAD_GROUP_FLAGS),
++		    tg->tg_id, tg->tg_flags, old_flags);
++	}
++	thread_group_flags_update_unlock();
++}
++
+ void
+ thread_group_set_flags(struct thread_group *tg, uint32_t flags)
+ {
+--- a/osfmk/kern/thread_group.h
++++ b/osfmk/kern/thread_group.h
+@@ -123,6 +123,7 @@
+ struct thread_group *thread_group_create_and_retain(uint32_t flags);
+ void            thread_group_init_thread(thread_t t, task_t task);
+ void            thread_group_set_name(struct thread_group *tg, const char *name);
++void            thread_group_mark_ui_critical(struct thread_group *tg);
+ void            thread_group_flags_update_lock(void);
+ void            thread_group_flags_update_unlock(void);
+ void            thread_group_set_flags(struct thread_group *tg, uint32_t flags);
+--- a/osfmk/kern/work_interval.c
++++ b/osfmk/kern/work_interval.c
+@@ -1100,9 +1100,67 @@
+ 	return KERN_SUCCESS;
+ }
+ 
++kern_return_t
++kern_work_interval_instance_ctl(thread_t thread, uint32_t operation,
++    struct kern_work_interval_instance_args *kwii_args, uint32_t *out_type)
++{
++	assert(thread == current_thread());
++	if (kwii_args == NULL || kwii_args->work_interval_id == 0) {
++		return KERN_INVALID_ARGUMENT;
++	}
++
++	struct work_interval *work_interval = thread->th_work_interval;
++	if (work_interval == NULL ||
++	    work_interval->wi_id != kwii_args->work_interval_id) {
++		return KERN_INVALID_ARGUMENT;
++	}
++
++	task_t task = current_task();
++	if (work_interval->wi_creator_uniqueid != get_task_uniqueid(task) ||
++	    work_interval->wi_creator_pidversion != get_task_version(task)) {
++		return KERN_INVALID_ARGUMENT;
++	}
++
++	if (out_type != NULL) {
++		*out_type = work_interval->wi_create_flags & WORK_INTERVAL_TYPE_MASK;
++	}
++	if (operation == WORK_INTERVAL_OPERATION_START) {
++		kwii_args->instance_id = 0;
++	}
++
++	machine_work_interval_ctl(thread, operation, kwii_args);
++
++	return KERN_SUCCESS;
++}
++
+ /* Start at 1, 0 is not a valid work interval ID */
+ static _Atomic uint64_t unique_work_interval_id = 1;
+ 
++#if CONFIG_THREAD_GROUPS
++static bool
++work_interval_composites(uint32_t create_flags)
++{
++	const uint32_t type = create_flags & WORK_INTERVAL_TYPE_MASK;
++	return type == WORK_INTERVAL_TYPE_CA_RENDER_SERVER || type == WORK_INTERVAL_TYPE_FRAME_COMPOSITOR;
++}
++
++/*
++ * Flags for a group created for an interval with no loaded workload config:
++ * critical with strict timers for the compositor's privileged intervals,
++ * otherwise inherit those two flags from the creator's home group.
++ */
++static uint32_t
++work_interval_group_flags(uint32_t create_flags, thread_t creator)
++{
++	if (work_interval_composites(create_flags)) {
++		return THREAD_GROUP_FLAGS_CRITICAL | THREAD_GROUP_FLAGS_STRICT_TIMERS;
++	}
++	struct thread_group *home = thread_group_get_home_group(creator);
++	return home ? thread_group_get_flags(home) & (THREAD_GROUP_FLAGS_CRITICAL | THREAD_GROUP_FLAGS_STRICT_TIMERS) :
++	       THREAD_GROUP_FLAGS_DEFAULT;
++}
++#endif /* CONFIG_THREAD_GROUPS */
++
+ kern_return_t
+ kern_work_interval_create(thread_t thread,
+     struct kern_work_interval_create_args *create_params)
+@@ -1196,6 +1254,10 @@
+ 
+ 	__kdebug_only uint64_t tg_id = 0;
+ #if CONFIG_THREAD_GROUPS
++	/* Creating these types takes PRIV_WORK_INTERVAL (work_interval_ctl), so the creator is the compositor. */
++	if (work_interval_composites(create_flags)) {
++		thread_group_mark_ui_critical(thread_group_get_home_group(thread));
++	}
+ 	struct thread_group *tg;
+ 	if ((create_flags &
+ 	    (WORK_INTERVAL_FLAG_GROUP | WORK_INTERVAL_FLAG_HAS_WORKLOAD_ID)) ==
+@@ -1210,7 +1272,7 @@
+ 		snprintf(name, sizeof(name), "WI%lld (pid %d)", work_interval_id,
+ 		    work_interval->wi_creator_pid);
+ 
+-		tg = thread_group_create_and_retain(THREAD_GROUP_FLAGS_DEFAULT);
++		tg = thread_group_create_and_retain(work_interval_group_flags(create_flags, thread));
+ 
+ 		thread_group_set_name(tg, name);
+ 
+@@ -1433,7 +1495,7 @@
+ 		 */
+ #if CONFIG_THREAD_GROUPS
+ 		if (!wc_avail) {
+-			tg_flags = THREAD_GROUP_FLAGS_DEFAULT;
++			tg_flags = work_interval_group_flags(work_interval->wi_create_flags, current_thread());
+ 		} else {
+ 			struct thread_group *home_group =
+ 			    thread_group_get_home_group(current_thread());
+--- a/osfmk/kern/work_interval.h
++++ b/osfmk/kern/work_interval.h
+@@ -51,6 +51,16 @@
+ 	uint16_t urgency;
+ };
+ 
++struct kern_work_interval_instance_args {
++	uint64_t work_interval_id;
++	uint64_t instance_id;   /* out param for START, in param for UPDATE and FINISH */
++	uint64_t start;
++	uint64_t finish;
++	uint64_t deadline;
++	uint64_t complexity;
++	uint32_t create_flags;
++};
++
+ struct kern_work_interval_create_args {
+ 	uint64_t        wica_id;          /* out param */
+ 	mach_port_name_t wica_port;        /* out param */
+@@ -131,6 +141,9 @@
+ extern kern_return_t
+ kern_work_interval_notify(thread_t thread, struct kern_work_interval_args* kwi_args);
+ extern kern_return_t
++kern_work_interval_instance_ctl(thread_t thread, uint32_t operation,
++    struct kern_work_interval_instance_args *kwii_args, uint32_t *out_type);
++extern kern_return_t
+ kern_work_interval_set_name(mach_port_name_t port_name, char *name, size_t len);
+ extern uint32_t
+ kern_work_interval_type_of_thread(thread_t thread);
+--- a/osfmk/kern/machine.h
++++ b/osfmk/kern/machine.h
+@@ -141,6 +141,9 @@
+ 
+ extern void machine_work_interval_notify(thread_t thread, struct kern_work_interval_args* kwi_args);
+ 
++extern void machine_work_interval_ctl(thread_t thread, uint32_t operation,
++    struct kern_work_interval_instance_args *kwii_args);
++
+ 
+ extern void machine_perfcontrol_deadline_passed(uint64_t deadline);
+ 
+--- a/osfmk/arm/machine_routines_common.c
++++ b/osfmk/arm/machine_routines_common.c
+@@ -54,6 +54,7 @@
+ #include <pexpert/arm64/apple_arm64_cpu.h>
+ 
+ #include <mach/machine.h>
++#include <sys/work_interval.h>
+ #include <mach/machine/sdt.h>
+ 
+ #if !HAS_CONTINUOUS_HWCLOCK
+@@ -791,6 +792,49 @@
+ 	sched_perfcontrol_work_interval_notify(state, &work_interval);
+ }
+ 
++void
++machine_work_interval_ctl(thread_t thread, uint32_t operation,
++    struct kern_work_interval_instance_args *kwii_args)
++{
++	if (sched_perfcontrol_work_interval_ctl == sched_perfcontrol_work_interval_ctl_default) {
++		return;
++	}
++	work_interval_ctl_t ctl;
++	switch (operation) {
++	case WORK_INTERVAL_OPERATION_START:
++		ctl = WORK_INTERVAL_START;
++		break;
++	case WORK_INTERVAL_OPERATION_UPDATE:
++		ctl = WORK_INTERVAL_UPDATE;
++		break;
++	case WORK_INTERVAL_OPERATION_FINISH:
++		ctl = WORK_INTERVAL_FINISH;
++		break;
++	default:
++		return;
++	}
++	perfcontrol_state_t state = FIND_PERFCONTROL_STATE(thread);
++	struct perfcontrol_work_interval_instance instance = {
++		.ctl              = ctl,
++		.create_flags     = kwii_args->create_flags,
++		.complexity       = kwii_args->complexity,
++		.thread_id        = thread->thread_id,
++		.work_interval_id = kwii_args->work_interval_id,
++		.instance_id      = kwii_args->instance_id,
++		.start            = kwii_args->start,
++		.finish           = kwii_args->finish,
++		.deadline         = kwii_args->deadline,
++	};
++#if CONFIG_THREAD_GROUPS
++	struct thread_group *tg;
++	tg = thread_group_get(thread);
++	instance.thread_group_id = thread_group_get_id(tg);
++	instance.thread_group_data = thread_group_get_machine_data(tg);
++#endif
++	sched_perfcontrol_work_interval_ctl(state, &instance);
++	kwii_args->instance_id = instance.instance_id;
++}
++
+ 
+ void
+ machine_perfcontrol_deadline_passed(uint64_t deadline)
+--- a/bsd/sys/work_interval.h
++++ b/bsd/sys/work_interval.h
+@@ -296,6 +296,9 @@
+ #define WORK_INTERVAL_OPERATION_NOTIFY  0x00000003      /* arg is a work_interval_notification_t */
+ #define WORK_INTERVAL_OPERATION_CREATE2 0x00000004      /* arg is a work_interval_create_params */
+ #define WORK_INTERVAL_OPERATION_JOIN    0x00000005      /* arg is a port_name */
++#define WORK_INTERVAL_OPERATION_START   0x00000006      /* arg is a work_interval_instance_params */
++#define WORK_INTERVAL_OPERATION_UPDATE  0x00000007      /* arg is a work_interval_instance_params */
++#define WORK_INTERVAL_OPERATION_FINISH  0x00000008      /* arg is a work_interval_instance_params */
+ #define WORK_INTERVAL_OPERATION_GET_FLAGS 0x00000009    /* arg is a port name */
+ #define WORK_INTERVAL_OPERATION_SET_NAME  0x0000000a    /* arg is name string (char[WORK_INTERVAL_NAME_MAX])*/
+ #define WORK_INTERVAL_OPERATION_SET_WORKLOAD_ID  0x0000000b    /* arg is a work_interval_workload_id_params */
+@@ -334,6 +337,17 @@
+ 	uint32_t        wicp_create_flags;
+ };
+ 
++/* Head of the instance struct passed by libsystem_kernel work_interval_instance_{start,update,finish}. */
++struct work_interval_instance_params {
++	uint64_t        wiip_work_interval_id;
++	uint64_t        wiip_instance_id;       /* out param for START, in param for UPDATE and FINISH */
++	uint64_t        wiip_start;
++	uint64_t        wiip_finish;
++	uint64_t        wiip_deadline;
++	uint64_t        wiip_complexity;
++	uint32_t        wiip_create_flags;
++};
++
+ struct work_interval_workload_id_params {
+ 	uint32_t        wlidp_flags;            /* in/out param */
+ 	uint32_t        wlidp_wicreate_flags;   /* in/out param */
+--- a/bsd/kern/sys_work_interval.c
++++ b/bsd/kern/sys_work_interval.c
+@@ -38,6 +38,13 @@
+ 
+ #include <libkern/libkern.h>
+ 
++struct rw_wi_instance {
++	struct work_interval_instance_params params;
++	uint8_t telemetry[0x28];
++};
++
++static _Atomic uint64_t wi_next_instance_id = 1;
++
+ int
+ work_interval_ctl(__unused proc_t p, struct work_interval_ctl_args *uap,
+     __unused int32_t *retval)
+@@ -265,21 +272,41 @@
+ 
+ 		break;
+ 
+-	case 6:
+-	case 7:
+-	case 8:
+-		/*
+-		 * (redwood) Not in the open source: what os_workgroup_interval_start(), _update() and
+-		 * _finish() of iOS send, for the performance controller, which is not here either.
+-		 * CoreAudio does it in every I/O cycle and logs an error each time it is refused: fifty
+-		 * lines a second from the audio server's real-time thread. For its threads, and only
+-		 * for them, there is nothing to do and nothing wrong. (The window server asks for its
+-		 * frames too, and is used to the refusal.)
+-		 */
+-		if (kern_work_interval_type_of_thread(current_thread()) == WORK_INTERVAL_TYPE_COREAUDIO) {
+-			return 0;
++	case WORK_INTERVAL_OPERATION_START:
++	case WORK_INTERVAL_OPERATION_UPDATE:
++	case WORK_INTERVAL_OPERATION_FINISH: {
++		struct rw_wi_instance inst;
++
++		if (uap->arg == USER_ADDR_NULL || uap->work_interval_id == 0 ||
++		    uap->len < sizeof(inst.params) || uap->len > sizeof(inst)) {
++			return EINVAL;
+ 		}
+-		return ENOTSUP;
++		bzero(&inst, sizeof(inst));
++		if ((error = copyin(uap->arg, &inst, uap->len)) != 0) {
++			return error;
++		}
++		struct kern_work_interval_instance_args kwii_args = {
++			.work_interval_id = uap->work_interval_id,
++			.instance_id      = inst.params.wiip_instance_id,
++			.start            = inst.params.wiip_start,
++			.finish           = inst.params.wiip_finish,
++			.deadline         = inst.params.wiip_deadline,
++			.complexity       = inst.params.wiip_complexity,
++			.create_flags     = inst.params.wiip_create_flags,
++		};
++		if (kern_work_interval_instance_ctl(current_thread(), operation, &kwii_args, NULL) != KERN_SUCCESS) {
++			return EINVAL;
++		}
++		if (operation == WORK_INTERVAL_OPERATION_START) {
++			uint64_t id = kwii_args.instance_id != 0 ? kwii_args.instance_id :
++			    os_atomic_inc(&wi_next_instance_id, relaxed);
++			if ((error = copyout(&id, uap->arg + offsetof(struct work_interval_instance_params, wiip_instance_id),
++			    sizeof(id))) != 0) {
++				return error;
++			}
++		}
++		return 0;
++	}
+ 
+ 	default:
+ 		return ENOTSUP;
+--- a/bsd/sys/persona.h
++++ b/bsd/sys/persona.h
+@@ -87,6 +87,7 @@
+ #define PERSONA_OP_FIND     7
+ #define PERSONA_OP_GETPATH  8
+ #define PERSONA_OP_FIND_BY_TYPE  9
++#define PERSONA_OP_PIDINFO_AUDIT_TOKEN 10
+ 
+ #define PERSONA_MGMT_ENTITLEMENT "com.apple.private.persona-mgmt"
+ 
+--- a/bsd/kern/sys_persona.c
++++ b/bsd/kern/sys_persona.c
+@@ -397,6 +397,45 @@
+ }
+ 
+ static int
++kpersona_pidinfo_audit_token_syscall(user_addr_t idp, user_addr_t infop)
++{
++	int error;
++	audit_token_t token;
++	proc_t proc;
++	struct persona *persona;
++	struct kpersona_info kinfo;
++
++	error = copyin(idp, &token, sizeof(token));
++	if (error) {
++		return error;
++	}
++
++	proc = proc_find_audit_token(token);
++	if (proc == PROC_NULL) {
++		return ESRCH;
++	}
++
++	if (!kauth_cred_issuser(kauth_cred_get()) && proc != current_proc()) {
++		proc_rele(proc);
++		return EPERM;
++	}
++
++	persona = proc_persona_get(proc);
++	proc_rele(proc);
++	if (!persona) {
++		return ESRCH;
++	}
++
++	kpersona_populate(&kinfo, persona);
++
++	persona_put(persona);
++
++	error = kpersona_copyout(&kinfo, infop);
++
++	return error;
++}
++
++static int
+ kpersona_find_syscall(user_addr_t infop, user_addr_t idp, user_addr_t idlenp)
+ {
+ 	int error;
+@@ -496,6 +535,9 @@
+ 	case PERSONA_OP_PIDINFO:
+ 		error = kpersona_pidinfo_syscall(idp, infop);
+ 		break;
++	case PERSONA_OP_PIDINFO_AUDIT_TOKEN:
++		error = kpersona_pidinfo_audit_token_syscall(idp, infop);
++		break;
+ 	case PERSONA_OP_FIND:
+ 	case PERSONA_OP_FIND_BY_TYPE:
+ 		error = kpersona_find_syscall(infop, idp, pargs->idlen);

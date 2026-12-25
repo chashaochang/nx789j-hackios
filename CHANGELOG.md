@@ -3,7 +3,7 @@
 > 本文件按子系统与迭代波次，逐条记录本项目相比上游基线新增的功能、性能修复、稳定性改进与开源合规工作。
 >
 > - **核心上游基线**：[`GIT-LINCC/nx789j-hakios-ios26`](https://github.com/GIT-LINCC/nx789j-hakios-ios26) **`v76`**（`2399474bf91ca7bde0b535b628e609440dfd3cf6`）
-> - **图形伴生基线**：[`UniXNU/NativeMetal`](https://github.com/UniXNU/NativeMetal) **`9ab2d5a`**（`9ab2d5afa41a32601cbdb9a6d870a22409c403e9`，本地扩展至 `b0e5dfa` 共 86 个提交）
+> - **图形伴生基线**：[`UniXNU/NativeMetal`](https://github.com/UniXNU/NativeMetal) **`9ab2d5a`**（`9ab2d5afa41a32601cbdb9a6d870a22409c403e9`，本地扩展至 `bad4c04` 共 87 个提交；其中 Wave 4 `bad4c04` 暂未真机验证）
 > - **Mesa NIR / IR3 与寄存器基线**：[`Mesa` Freedreno / IR3](https://gitlab.freedesktop.org/mesa/mesa) **`85fda3b`**（`85fda3b36405bcaea8bffc64aa4f2651dc90770d`，22 个跟踪文件改动）
 > - **目标系统与内核**：iOS 26.6.2（`23G90`）/ XNU `12377.121.6`（`arm64e`）/ 努比亚红魔 10 Pro（`NX789J`，SM8750，Adreno 830；测试机：256 GB / 12 GiB，Slot B 为第三方移植 Android 17 HyperOS 底包，非红魔官方 ROM）
 
@@ -22,7 +22,7 @@
 - **[优化] 自适应 GMEM 晋升收紧 v2（P0-3 Step 2）**：A830 采用 `(1050.0 us, ttl=240, min_hits=2)` 双命中迟滞确认、`draws >= 4` 与 scissor 并集面积 `>= 1,500,000 px` 门槛及 3 档 draw 分桶，消除局部小区域误晋升（`BIG DUMP 1` `6.53 -> 6.00 ms`，`BIG DUMP 2` `3.57 -> 3.32 ms`）。
 - **[修复] `backboardd` 异步提交闪屏**：收紧 iOS `backboardd` 异步 offload 默认为仅离屏表面（`offscreenEnabled=true, extSurfaceEnabled=false`），消除缺 `finishExternalUpdate` drain 钩子时的过期帧竞态闪屏（`P0-3 Step 3` 仅在补齐 drain 钩子与 YCbCr 竞态后评估重新开启）。
 - **[移植] 上游 `UniXNU/NativeMetal` PR #80/#81/#84/#87/#88 Gen 无关修复**：摘取 open pass 提交保护、`ResourceLeaseSet::recent` `16 -> 64` 槽快速缓存、CoreImage HDR 超长函数名（`>255 B`）与 `-[NMV2Texture gpuHandle]` Tier-2 bindless 槽位等 8 文件修复。
-- **[优化] `NativeAdrenoMetal` 三波上游性能优化（`57963b1..b0e5dfa`）**：Wave 1（PR `#114/#115/#96/#95`：移除 3 并发编译上限、单飞合并、跳过 `F_FULLFSYNC`、Rust `lto = "fat"`、单采样跳过 MSAA 预清）；Wave 2（PR `#100/#84/#92/#97`：`batch_builder` 256 槽 L1 缓存、`ib_writer` 内联、空颜色附件丢弃防 SMMU 缺页、消除逐 draw 栈清零）；Wave 3（PR `#108` + `#78/#84`：计算内核虚拟 32 通道 SIMD-group 与物理波宽修正、IR3 `idiv_const`/LSR/4x 展开/`imul24`/SFU 下沉/零溢出回滚、`2500` 指令超大着色器保护，修订号 `v116`/`v39`）。
+- **[优化] `NativeAdrenoMetal` 四波上游合入（`57963b1..bad4c04`）**：Wave 1（PR `#114/#115/#96/#95`：移除 3 并发编译上限、单飞合并、跳过 `F_FULLFSYNC`、Rust `lto = "fat"`、单采样跳过 MSAA 预清）；Wave 2（PR `#100/#84/#92/#97`：`batch_builder` 256 槽 L1 缓存、`ib_writer` 内联、空颜色附件丢弃防 SMMU 缺页、消除逐 draw 栈清零）；Wave 3（PR `#108` + `#78/#84`：计算内核虚拟 32 通道 SIMD-group 与物理波宽修正、IR3 `idiv_const`/LSR/4x 展开/`imul24`/SFU 下沉/零溢出回滚、`2500` 指令超大着色器保护，修订号 `v116`/`v39`，已真机验证）；Wave 4（`bad4c04`，PR `#121/#122/#128`：iOS 按 euid 隔离 `/var/tmp` 着色器缓存与 `com.apple.metalfe` 命名、IR3 循环强度削减标量通道 0 累乘、`mark_nonuniform_bindless_accesses` `nir_progress` 及计算 barrier 驻留检查去 `exit(1)`，修订号 `v40`，**已完成离线编译与签名审计，暂未真机验证**）。
 - **[优化] 大厅发烫与旋转负载（纯用户态）**：结合 `NativeMetal` 旋转表面优化与红魔四档功耗上限，《王者荣耀》大厅功耗 **`5.55–5.88 W -> 4.33–4.62 W`（风扇关）**，SoC **`71°C -> 54.2°C`**，`backboardd` dispatch **`122 -> 60/s`（`-50%`）**。
 - **[新增] GPU 补丁离线重放与净环境构建核验**：支持从锁定基线与补丁重放 46 个 NativeMetal 文件、22 个 Mesa 改动与 2 个由 LLVM IR 生成的着色器头（历史路径重放 403/403 对象与现役二进制逐字节一致；无历史映射的空白脚本构建 `8fd8e619...` 与现役 `a5864d58...` 导出/导入/依赖一致，字节哈希差异与真机等价性仍在核对中）。
 - **[新增] 旧版 Metal AIR 位码实时升级层（`RedwoodMtlbCompat`）**：经 `LC_LOAD_WEAK_DYLIB` 自动挂载至 `RedwoodMetal`，在内存中把旧版 LLVM 3.5 / MTLB v2.1–v2.2 位码无损升级为 LLVM 5.0+ 并重算 `MDSZ`/`OFFT`/SHA-256 `HASH`，解决红果短剧等旧引擎 App 黑屏有声问题，零修改第三方 App。源码见 [`userland/mtlb-compat/`](userland/mtlb-compat/)。
@@ -40,7 +40,7 @@
   - **灵动岛防误触侧边条**：Apple 原生灰→白加宽增亮把手（零定时器、零游戏进程注入）；支持游戏内屏蔽灵动岛误触（实测《王者荣耀》大厅对称左右留白来自游戏包体硬编码 `fSafeAreaConfig`，系统安全区已下发 `(0,0,0,0)`）。
   - 修复 `gamespace_ui.conf` 属主（`mobile:wheel 0644`），保障 SpringBoard UID 501 正常读写防误触开关。
 - **[新增] 机身三区 RGB 矩阵灯内核驱动（w15_rgb）**：驱动 Awinic **`AW22127 @ qupv3_hub_i2c3/0x6a`**（`chip=0x27 rev=0x76`，`GPIO 173` eGPIO 复位，严禁触碰 `GPIO 7` `CAM_RESET4`），通过 `redwood_i2c3_lock` 与双 `AW88261` 功放互斥共享总线；提供 Flash ROM 寄存器写白名单、6 种灯效、3 分区掩码、默认待机关闭、息屏自动暂停及关机安全拉低；配套 `RedwoodRGBModule` 控制中心模块与 `rw-rgb` / `rw-rgbctl`。
-- **[新增] 涡轮风扇控制中心模块与联动**：`cc_fan` 原生控制中心插件（手动调速、智能温控、开关联动）及 `w21_power` 息屏自动停转节能支持。
+- **[新增] 涡轮风扇控制中心模块与联动**：`cc_fan` 原生控制中心插件（手动调速、智能温控、开关联动）、`w21_power` 息屏自动停转节能支持，以及 **`w24` 无毛刺切档加固**（Auto↔Manual 优先写非零目标避免瞬态 `(auto=0, duty=0)` 与 500 ms 抖动保护、原子 `_pendingStallReset`，已真机验证）。
 - **[新增] 控制中心性能模式与 USB 模式模块**：`RedwoodPerfModule`（性能档位切换，源码见 [`plugins/cc-perf/`](plugins/cc-perf/)）与 `RedwoodUSBModeModule`（Apple USB Mode 0/1 切换），均零 `PrivateFrameworks` 静态链接、零空载轮询。
 - **[新增] 红魔实体按键边缘动效与右侧音量 HUD（`RedwoodButtonBezel`）**：将右侧音量键和圆形电源键的屏幕边缘按压动画精准对齐红魔 10 Pro 机身位置（电源键液滴由 `140 pt` 缩至 `46 pt`），并把竖屏音量条 HUD 镜像移到右侧，支持配置文件热重载。源码见 [`plugins/btn-bezel/`](plugins/btn-bezel/)。
 - **[新增] 原生锁屏壁纸画廊解锁（`RedwoodPosterGallery`）**：解锁 12 个系统壁纸扩展（79 项画廊缓存），补全 `ExtragalacticPoster` 注入配置。源码见 [`userland/poster-gallery-unlock/`](userland/poster-gallery-unlock/)。
@@ -128,11 +128,14 @@
 
 ---
 
-## 八、功耗与温控优化波次（`w16` / `w19` / `w21`，严守 `pmic_wr=0`）
+## 八、功耗、温控与近期上游内核同步（`w16`–`w25`，严守 `pmic_wr=0`）
 
 - **`w16_power`（保留「嘿 Siri」）**：`redwood_adsp.c` 将 `link_thread` 退避扩展至 20 ms `OP_READ`/`OP_READ_DONE`（亮屏 `4 ms` / 息屏 `6 ms`，`leeway=0 us`），`short=0 bad=0`（12,132 周期）；`hakios_dada_audio.c` 允许麦克风监听且 `!aec_active` 时安全休眠静默播放 `feeder()`；`hakios_dada_wifi.c` 纯 beacon 帧不重置闲置计数并加速退避。亮屏静止 `busy0` **`49% -> 35%–36%`**、`psci_c4` **`2,643 -> 1,655/s`**。
 - **`w21_power`**：新增 `redwood_touch_boost_last` + `hw.nx789j_touch_hold_decay=1`（日常回调 `0`）、可写 `__DATA` `gpu_active_floor_rt`（`hw.nx789j_gpu_active_floor=5`，日常回调 `7` / `607 MHz`）、`<=60 Hz` QSH 重采样 + `100 ms` 批量上报与息屏自动风扇暂停；配套 `libredwood26_sensors.dylib` 低频加速度计 `40 ms` 批量排空与 90% 周期抽稀。真机《王者荣耀》同场景 3 秒按住摇杆 A/B：`perf_khz` `1,785.6 -> 748.8 MHz`（`-58%`）、`prime_khz` `2,246.4 -> 1,017.6 MHz`（`-55%`）、`gpu_mhz` `660–734 -> 443 MHz`（`-33%`）、`wfiskip` `+12,978 -> +8,211`（`-36.7%`）、`psci_c4` `+15,166 -> +18,971`（`+25.1%`）、净功耗增量 `+561 -> +158 mW`。
-- **`w22_gamemode`（现役内核）**：桥接原生 Apple `TF_GAME_MODE` 至 Oryon Prime 线程调度与 CPU/GPU/CL5/IFPC DVFS（`hw.nx789j_game_mode_bridge=1` 可读写、`_active`/`_tasks`、`gm=` 统计），新增 `dada_gpu_cap_active_floor_w22()` 修复自动 `active_floor` 穿透 `hw.nx789j_gpu_max_mhz`（实测均衡档稳定封顶 `660 MHz`）；游戏空间 `com.tencent.smoba` 同步调为 `fan_policy=1`（静音）+ `rgb_mode=0`（关灯）。
+- **`w22_gamemode`（已真机验证）**：桥接原生 Apple `TF_GAME_MODE` 至 Oryon Prime 线程调度与 CPU/GPU/CL5/IFPC DVFS（`hw.nx789j_game_mode_bridge=1` 可读写、`_active`/`_tasks`、`gm=` 统计），新增 `dada_gpu_cap_active_floor_w22()` 修复自动 `active_floor` 穿透 `hw.nx789j_gpu_max_mhz`（实测均衡档稳定封顶 `660 MHz`）；游戏空间 `com.tencent.smoba` 同步调为 `fan_policy=1`（静音）+ `rgb_mode=0`（关灯）。
+- **`w23_upstream`（已真机验证）**：合入 `GIT-LINCC` Wave 56/57（2-strike 后台 `CPUMON` 守卫、App Store 原生环境对齐与防误报 JB 隐藏默认关闭、`hakios_bb_qmux.c`/`hakios_ipa_v55.c`/`redwood_rm_fan.c`/`redwood_torch.c`/`hakios_dada_dpu.c`/`redwood_haptic.c`/Wi-Fi 扫描与 DHCP 加固）与 `pkr110` `"BlastDoo" -> "BlastDo"` 16 字节进程名截断修复。补丁见 `w23-upstream-w56-w57-blastdoor.patch`、`cpumon-bg-fatal-w56.patch`、`app-stock-parity-w57{c,d}.patch` 与 `vfs-hide-jb-apps.patch`。
+- **`w24_sched_wi`（现役内核，已真机验证）**：合入 `sched_clutch_interactivity.h`（`blocked==0` 防坍塌、`min_window`、`UINT8_MAX` 饱和与 `advance_pending_ts`）及合成器线程组 `CRITICAL` 下限保护，并对齐 `PERSONA_OP_PIDINFO_AUDIT_TOKEN = 10` 与 `work_interval` `START`/`UPDATE`/`FINISH` 接口（补丁见 `w24-sched-clutch-wi-persona.patch` 与 `test_w24_sched_wi_host.py`）。
+- **`w25_smc_apfs_spi`（离线构建与宿主测试通过 — 暂未刷机/真机验证）**：新增 `w25-smc-apfs-spi-bt.patch` 与 `test_w25_smc_apfs_spi_bt_host.py`，涵盖 `RedwoodSMC`（`kSMCGetKeyFromIndex -> 0xB8`、`#KEY -> 0` `'ui32'` `0x80`，避免 `PowerlogLiteOperators` 死循环）、APFS 按偏移 O(log N) extent 定位、GICv3 `gic_spi_default_route()` 路由至在线 cluster-0 核，以及 WCN7860 蓝牙 `LE_Set_Event_Mask (0x2001)` bit-40 -> bit-9 适配（`g_h4_lock` 保护）。5 个改动对象审计均 `FP_ARITH=0 udivti3=0`，**尚未刷机/真机验证**。
 - **[已知问题] 大型 3D 游戏耗电偏高**：实测《王者荣耀》120 帧玩 10–12 分钟最初掉电约 10%（高负载约 4–5+ W），合入 `NativeMetal` 三波优化后已降至约 **7%**；受缺少高通闭源 IFPC 帧间断电、开源图形栈/调度与原厂驱动能效差距以及日常「嘿 Siri」无 AOP 协处理器唤醒影响，仍待继续优化。
 - **[已知问题] 揣兜 / 息屏偶发无法点亮屏幕（睡死）**：放口袋或息屏一段时间后偶发按电源键无法亮屏，需强制重启恢复，根因尚未抓日志定位。
 - **硬件安全底线**：全波次严守 `pmic_wr=0`（零写入 PMIC `0x1ee`/`s7i`），所有新增/修改内核对象均为 `FP_ARITH=0`、`0 ___udivti3`、`-Werror` 零警告。

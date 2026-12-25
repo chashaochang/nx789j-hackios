@@ -7,7 +7,7 @@
     },
     "CHANGELOG.md": {
       "before_edit_sha256": "0506f2f057408aff8bd948213a0754bc5caffde760eacdf9ea1e245c11a92c29",
-      "sha256": "d0a381f10ce6a71234ffb0b74518d12edca30cc842f1a5cbb6c1238a6dc4709b",
+      "sha256": "1e5b9ab2df2f591eefb446b4131c804f05ce8b0985887d9fd8a0d729186700cc",
       "source": "development/CHANGELOG.md"
     },
     "DISCLAIMER.md": {
@@ -70,17 +70,17 @@
     },
     "NativeMetal.lock": {
       "before_edit_sha256": "b31c1bd2cd950c985b141922b493a3fab91ef05ef9dc051162d38fa162f6c627",
-      "sha256": "2823fc8ebe65fe425944faa0dcc764b3b49c7facbf5b59b6711414ceb8c174e5",
+      "sha256": "169d532d2c46caf3ce6325430c5335c69a042697a43d783bf9500a75b3b2fbed",
       "source": "NativeMetal main"
     },
     "README.md": {
       "before_edit_sha256": "835deaddba45f864e5236ef14c4649e1d0ef4732df17e9ce983c0cdd71bf7e59",
-      "sha256": "1f91b2421ba9a624ad0a682fa4f0fcd6d03fa1a67321df4aecb2cc4a3e1d10f9",
+      "sha256": "c49b2d23e9fea6d0bb4c628e138a58c057b740e5e96d99bbf562bdb6eee452cb",
       "source": "development/README.md"
     },
     "README_EN.md": {
       "before_edit_sha256": "6923e2ea587f8ef5b2f2a2f1c08393f7d2f0c7f3054c1d14f0dbb1d6edc1a957",
-      "sha256": "02b157acdfdc01e820ce3310a0631e960ceef24bf450fabf2e801b09c4dbeb24",
+      "sha256": "b384011191486cc7af0a8b944353a0ceaeb656367cde00cfd4a3b7d31c3a9429",
       "source": "development/README_EN.md"
     },
     "docs/BUILD_AND_DEPENDENCIES.md": {
@@ -806,6 +806,10 @@
       "sha256": "d7f5b46468f2b8a2507863cc7142efeb1a786b45a4499b0abe381e665222aa32",
       "source": "nx789j-hakios-ios26@47e13a6/patches/xnu-12377/added/osfmk/arm64/hakios_cpu_idle.c"
     },
+    "patches/xnu-12377/added/osfmk/kern/sched_clutch_interactivity.h": {
+      "sha256": "1b8cd00580f7d1717eac13252e41a15df1711eb167e31dbd4b47c9d54170adda",
+      "source": "nx789j-hakios-ios26@6303fde/patches/xnu-12377/added/osfmk/kern/sched_clutch_interactivity.h"
+    },
     "patches/xnu-12377/added/pexpert/pexpert/qcom_usb_debug.h": {
       "sha256": "2963569bcf10ddcc2f580a6b125d69461151589112722ca0e196d1a5671b96fd",
       "source": "nx789j-hakios-ios26@92b5132c22240d8662f24ece4df5a3ba10f95bf9/patches/xnu-12377/added/pexpert/pexpert/qcom_usb_debug.h",
@@ -813,6 +817,14 @@
       "spdx_mentions": [
         "MIT "
       ]
+    },
+    "patches/xnu-12377/app-stock-parity-w57c.patch": {
+      "sha256": "d4c24314f31f058ada3d7e651362003e2b2bd471cf3d3dba5a01f2564e062d73",
+      "source": "nx789j-hakios-ios26@3836e6c/patches/xnu-12377/app-stock-parity-w57c.patch"
+    },
+    "patches/xnu-12377/app-stock-parity-w57d.patch": {
+      "sha256": "fb0995e496a1be355bc3f451a707021caa4c364bd8826c9a382e3a7b748c0f27",
+      "source": "nx789j-hakios-ios26@3836e6c/patches/xnu-12377/app-stock-parity-w57d.patch"
     },
     "patches/xnu-12377/backlight-iokit-files-t94.patch": {
       "sha256": "6dfde011e9bef2e2d15b329e75cc22c3e199de32fe29b62b1029648af7594409",
@@ -828,6 +840,10 @@
       "sha256": "31199f308bd3a4172528ca06fff61dadb00fbb30fbf28ddee07ff8fedea4d941",
       "source": "nx789j-hakios-ios26@92b5132c22240d8662f24ece4df5a3ba10f95bf9/patches/xnu-12377/bt-stage3-t112.patch",
       "source_vs_v76": "same"
+    },
+    "patches/xnu-12377/cpumon-bg-fatal-w56.patch": {
+      "sha256": "60c55e6056051850ad5a14ae96a13654e789fecf1b102ff6b9c509301b6da3bc",
+      "source": "nx789j-hakios-ios26@3836e6c/patches/xnu-12377/cpumon-bg-fatal-w56.patch"
     },
     "patches/xnu-12377/hid-resource-t117.patch": {
       "sha256": "cd06b0f5a663c7bd08f1841a199272dcb1a92cf6c5474fdbbbd960f0fc97bfc5",
@@ -879,6 +895,10 @@
       "source": "nx789j-hakios-ios26@92b5132c22240d8662f24ece4df5a3ba10f95bf9/patches/xnu-12377/sensors-stage2-t112.patch",
       "source_vs_v76": "same"
     },
+    "patches/xnu-12377/vfs-hide-jb-apps.patch": {
+      "sha256": "08ec38f98c9d1f5410d2d0bc395711131f0bab1beb7cf69d9d282406b1a74665",
+      "source": "nx789j-hakios-ios26@3836e6c/patches/xnu-12377/vfs-hide-jb-apps.patch"
+    },
     "patches/xnu-12377/w21-power.patch": {
       "sha256": "9fac534b94512d8d5375df7deb11c0810db28913de71cfbf059f87b715e83ea4",
       "source": "nx789j-hakios-ios26@92b5132c22240d8662f24ece4df5a3ba10f95bf9/patches/xnu-12377/w21-power.patch",
@@ -887,6 +907,18 @@
     "patches/xnu-12377/w22-gamemode.patch": {
       "sha256": "2cd065ae89f413db3efb745063f2c132ce02a9d3bbe18f1aa27ee2c7491bdf42",
       "source": "nx789j-hakios-ios26@47e13a6/patches/xnu-12377/w22-gamemode.patch"
+    },
+    "patches/xnu-12377/w23-upstream-w56-w57-blastdoor.patch": {
+      "sha256": "fc1f4f40b66c5e720a058aa2751fd9c8b9cb2ca1ab569b4af577bc5e81c09419",
+      "source": "nx789j-hakios-ios26@3836e6c/patches/xnu-12377/w23-upstream-w56-w57-blastdoor.patch"
+    },
+    "patches/xnu-12377/w24-sched-clutch-wi-persona.patch": {
+      "sha256": "beee56a4c984235b82ea2e798c531e417d20f4f3042af3d0801280b1870ad15c",
+      "source": "nx789j-hakios-ios26@6303fde/patches/xnu-12377/w24-sched-clutch-wi-persona.patch"
+    },
+    "patches/xnu-12377/w25-smc-apfs-spi-bt.patch": {
+      "sha256": "f9ddf280b1ed1e1c3277dc622a262ba965d9584abd4eeacbc2f8bc80b97f3f81",
+      "source": "nx789j-hakios-ios26@d2e02af/patches/xnu-12377/w25-smc-apfs-spi-bt.patch"
     },
     "plugins/appstore-corner-fix/RedwoodAppStoreCornerFix.c": {
       "sha256": "e2d96efaa30932611aa1584b471adc8e8a6cf779a5d7c61c3a8b391b82bc58a7",
@@ -918,11 +950,12 @@
     },
     "scripts/check_host.py": {
       "before_edit_sha256": "905955270822cd69d0ead5a1db572d7b7e096c2e749fc4e9113b7c889fcbcb9d",
-      "sha256": "f0a6d00d8ebf0260fe85fc7c396dcdf8cd2e68e3e187e7fab8c853af17c37a15",
+      "sha256": "698f0a992e8cccaef384a71e15b14ca1e41d55a0235aa78aa4a14ce121ce8ce7",
       "source": "split/check_host.py"
     },
     "scripts/kernel/test_cc_fan_host.py": {
-      "sha256": "91e373969c01671cabf6390f111e83b85dd0645805a7b83bbd8803a0bbfa0b2e",
+      "before_edit_sha256": "91e373969c01671cabf6390f111e83b85dd0645805a7b83bbd8803a0bbfa0b2e",
+      "sha256": "19f8d53a235955063c26a85e918c2bc31c5adc5476f00bdf1d30fae272a2dda2",
       "source": "nx789j-hakios-ios26@92b5132c22240d8662f24ece4df5a3ba10f95bf9/scripts/kernel/test_cc_fan_host.py",
       "source_vs_v76": "different-or-new"
     },
@@ -992,6 +1025,14 @@
     "scripts/kernel/test_w22_gamemode_host.py": {
       "sha256": "b0187587124117fb42e08fb8097287ee9b93a92d2ccf9995d17042809cf5beae",
       "source": "nx789j-hakios-ios26@47e13a6/scripts/kernel/test_w22_gamemode_host.py"
+    },
+    "scripts/kernel/test_w24_sched_wi_host.py": {
+      "sha256": "f7281d7e76ca878ddf3b7d95d69441f91a8fb0de95a4441f7cb6b3750419be8d",
+      "source": "nx789j-hakios-ios26@6303fde/scripts/kernel/test_w24_sched_wi_host.py"
+    },
+    "scripts/kernel/test_w25_smc_apfs_spi_bt_host.py": {
+      "sha256": "f532b1b347f57571939ad29ff52e045e5d0895669554ad80606f63dade03c8d5",
+      "source": "nx789j-hakios-ios26@d2e02af/scripts/kernel/test_w25_smc_apfs_spi_bt_host.py"
     },
     "scripts/release/114g-reference.json": {
       "sha256": "8f843af9b049cc56992aeaa74a3bf9e58860b2c9eda8610e84468558857cb6e3",
@@ -1243,12 +1284,14 @@
       "source_vs_v76": "different-or-new"
     },
     "userland/cc_fan/RedwoodFanModule.m": {
-      "sha256": "e7f40694707e43a2434bc111cfc6a69a762d492f33e2e21f8baf53c55e2cdf7a",
+      "before_edit_sha256": "e7f40694707e43a2434bc111cfc6a69a762d492f33e2e21f8baf53c55e2cdf7a",
+      "sha256": "5b2974e2983340b16e09b848fbcec9f262119035aee3608229075318f896a252",
       "source": "nx789j-hakios-ios26@92b5132c22240d8662f24ece4df5a3ba10f95bf9/userland/cc_fan/RedwoodFanModule.m",
       "source_vs_v76": "different-or-new"
     },
     "userland/cc_fan/rw_fan_core.h": {
-      "sha256": "fa84acd92ff2595385b285e1d8832657e8265272d05eee02c3ae97839c0d7ac0",
+      "before_edit_sha256": "fa84acd92ff2595385b285e1d8832657e8265272d05eee02c3ae97839c0d7ac0",
+      "sha256": "9e3f76ef0ea42c7a32ef9eddc475d4e34eb5f5dd126ce483447e3f7937d29d52",
       "source": "nx789j-hakios-ios26@92b5132c22240d8662f24ece4df5a3ba10f95bf9/userland/cc_fan/rw_fan_core.h",
       "source_vs_v76": "same"
     },

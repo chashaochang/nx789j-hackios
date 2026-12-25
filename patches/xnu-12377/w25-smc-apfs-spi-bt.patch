@@ -1,0 +1,275 @@
+--- a/iokit/Kernel/RedwoodSMC.cpp
++++ b/iokit/Kernel/RedwoodSMC.cpp
+@@ -7,9 +7,26 @@
+ #include <IOKit/IOPlatformExpert.h>
+ #include <libkern/OSByteOrder.h>
+ 
+-#define RW_SMC_STRUCT_SIZE  0xA8
+-#define RW_SMC_STATUS_OFF   0x28
+-#define RW_SMC_KEY_NOTFOUND 0x84
++#define RW_SMC_STRUCT_SIZE      0xA8
++#define RW_SMC_KEY_OFF          0x00
++#define RW_SMC_DATASIZE_OFF     0x1C
++#define RW_SMC_DATATYPE_OFF     0x20
++#define RW_SMC_DATAATTR_OFF     0x24
++#define RW_SMC_STATUS_OFF       0x28
++#define RW_SMC_CMD_OFF          0x2A
++#define RW_SMC_BYTES_OFF        0x30
++
++#define RW_SMC_CMD_READ_KEY     5
++#define RW_SMC_CMD_KEY_INDEX    8
++#define RW_SMC_CMD_KEY_INFO     9
++
++#define RW_SMC_OK               0x00
++#define RW_SMC_KEY_NOTFOUND     0x84
++#define RW_SMC_INDEX_RANGE_ERR  0xB8
++
++#define RW_SMC_KEY_COUNT        0x234B4559u /* '#KEY' */
++#define RW_SMC_TYPE_UI32        0x75693332u /* 'ui32' */
++#define RW_SMC_ATTR_READ        0x80
+ 
+ class AppleSMCUserClient : public IOUserClient
+ {
+@@ -30,16 +47,37 @@
+ 	case 0:
+ 	case 1:
+ 		return kIOReturnSuccess;
+-	case 2:
++	case 2: {
+ 		if (args->structureInput == NULL || args->structureOutput == NULL ||
+ 		    args->structureInputSize != RW_SMC_STRUCT_SIZE ||
+ 		    args->structureOutputSize < RW_SMC_STRUCT_SIZE) {
+ 			return kIOReturnBadArgument;
+ 		}
+-		memcpy(args->structureOutput, args->structureInput, RW_SMC_STRUCT_SIZE);
+-		((uint8_t *)args->structureOutput)[RW_SMC_STATUS_OFF] = RW_SMC_KEY_NOTFOUND;
++		const uint8_t * in = (const uint8_t *)args->structureInput;
++		uint8_t * out = (uint8_t *)args->structureOutput;
++		uint32_t key = 0;
++		memcpy(&key, in + RW_SMC_KEY_OFF, sizeof(key));
++		uint8_t cmd = in[RW_SMC_CMD_OFF];
++
++		memcpy(out, in, RW_SMC_STRUCT_SIZE);
++		if (cmd == RW_SMC_CMD_KEY_INDEX) {
++			out[RW_SMC_STATUS_OFF] = RW_SMC_INDEX_RANGE_ERR;
++		} else if (key == RW_SMC_KEY_COUNT && cmd == RW_SMC_CMD_KEY_INFO) {
++			uint32_t sz = 4;
++			uint32_t ty = RW_SMC_TYPE_UI32;
++			memcpy(out + RW_SMC_DATASIZE_OFF, &sz, sizeof(sz));
++			memcpy(out + RW_SMC_DATATYPE_OFF, &ty, sizeof(ty));
++			out[RW_SMC_DATAATTR_OFF] = RW_SMC_ATTR_READ;
++			out[RW_SMC_STATUS_OFF] = RW_SMC_OK;
++		} else if (key == RW_SMC_KEY_COUNT && cmd == RW_SMC_CMD_READ_KEY) {
++			memset(out + RW_SMC_BYTES_OFF, 0, 4);
++			out[RW_SMC_STATUS_OFF] = RW_SMC_OK;
++		} else {
++			out[RW_SMC_STATUS_OFF] = RW_SMC_KEY_NOTFOUND;
++		}
+ 		args->structureOutputSize = RW_SMC_STRUCT_SIZE;
+ 		return kIOReturnSuccess;
++	}
+ 	default:
+ 		return kIOReturnUnsupported;
+ 	}
+--- a/bsd/miscfs/apfs/apfs_lib.c
++++ b/bsd/miscfs/apfs/apfs_lib.c
+@@ -1321,7 +1321,9 @@
+ 	uint64_t obj_id;
+ 	uint8_t  type;
+ 	bool     with_nlh;
++	bool     with_off;
+ 	uint32_t nlh;
++	uint64_t off;
+ };
+ 
+ /* Below 0: the key sorts before the target; 0 or more: at it or after. */
+@@ -1340,6 +1342,9 @@
+ 	if (t->with_nlh && kl >= 12 && le32(k + 8) < t->nlh) {
+ 		return -1;
+ 	}
++	if (t->with_off && kl >= 16 && le64(k + 8) < t->off) {
++		return -1;
++	}
+ 	return 0;
+ }
+ 
+@@ -2317,6 +2322,36 @@
+ 	if (it->fext) {
+ 		return fext_seek(&vol->fext, id, off, &it->cur);
+ 	}
++	/*
++	 * The extent that may cover `off` is the one before the first that starts past it.  It is
++	 * in the leaf the seek lands in, because a child's key is the smallest in it.  Reading a
++	 * file of n extents from its first extent each time takes n * n steps, with the volume's
++	 * lock held.
++	 */
++	if (off < UINT64_MAX) {
++		struct seek_target t = {
++			.obj_id = id, .type = APFS_TYPE_FILE_EXTENT, .with_off = true, .off = off + 1
++		};
++		struct apfs_cursor at;
++		struct apfs_rec rec;
++		int error = seek_to(&vol->tree, &t, &it->cur);
++
++		if (error) {
++			return error;
++		}
++		if (!it->cur.done && it->cur.index[it->cur.depth] > 0) {
++			it->cur.index[it->cur.depth]--;
++			at = it->cur;
++			error = apfs_cursor_next(&at, &rec);
++			if (error) {
++				return error;
++			}
++			if (rec.obj_id == id && rec.type == APFS_TYPE_FILE_EXTENT) {
++				return 0;
++			}
++		}
++	}
++	/* no extent of this stream starts at or before `off` in that leaf: from its first one */
+ 	return apfs_seek(&vol->tree, id, APFS_TYPE_FILE_EXTENT, &it->cur);
+ }
+ 
+--- a/bsd/miscfs/apfs/apfs_write.c
++++ b/bsd/miscfs/apfs/apfs_write.c
+@@ -348,9 +348,7 @@
+ 	}
+ 
+ 	/*
+-	 * An extent at a time.  Looking one up walks the stream's extents from the front, so a
+-	 * write across a badly fragmented file costs more than it looks -- which is fine for what
+-	 * this is for (a file of a few extents written whole) and would not be for a filesystem.
++	 * An extent at a time, each looked up by its offset.
+ 	 */
+ 	while (left > 0) {
+ 		struct apfs_extent ext;
+--- a/osfmk/arm64/gic_v3_irq.c
++++ b/osfmk/arm64/gic_v3_irq.c
+@@ -229,14 +229,29 @@
+ 
+ /*
+  * A driver takes an SPI: edge- or level-triggered, Group 1, the default priority, routed to the
+- * processor this runs on, and enabled. The handler runs in interrupt context, with interrupts off,
+- * before the interrupt is ended; for a level-triggered one it has to quiet the source or mask the
+- * interrupt (gic_v3_spi_mask()). Thread context.
++ * online cluster-0 processor (or the calling processor if none), and enabled. The handler runs
++ * in interrupt context, with interrupts off, before the interrupt is ended; for a level-triggered
++ * one it has to quiet the source or mask the interrupt (gic_v3_spi_mask()). Thread context.
+  */
++static uint64_t
++gic_spi_default_route(void)
++{
++	int last = ml_get_max_cpu_number();
++
++	for (int i = 0; i <= last && i < MAX_CPUS; i++) {
++		cpu_data_t *c = cpu_datap(i);
++
++		if (c != NULL && gicr_cpu_base[i] != 0 && ((c->cpu_phys_id >> 16) & 0xffu) == 0u) {
++			return (uint64_t)c->cpu_phys_id & 0x00ffffffull;
++		}
++	}
++	return __builtin_arm_rsr64("MPIDR_EL1") & 0xff00ffffffull;
++}
++
+ kern_return_t
+ gic_v3_spi_attach(uint32_t intid, bool edge, void (*handler)(void *context, uint32_t intid), void *context)
+ {
+-	uint64_t mpidr = __builtin_arm_rsr64("MPIDR_EL1");
++	uint64_t route = gic_spi_default_route();
+ 	struct gic_spi *slot = NULL;
+ 	uint32_t config;
+ 
+@@ -272,7 +287,7 @@
+ 	config = gic_read32(gicd_base + GICD_ICFGR(intid / 16)) & ~(3u << (intid % 16 * 2));
+ 	gic_write32(gicd_base + GICD_ICFGR(intid / 16), config | (edge ? 2u : 0u) << (intid % 16 * 2));
+ 	/* GICD_IROUTER: Aff3 in [39:32], Aff2.Aff1.Aff0 in [23:0]; bit 31 (any processor) clear */
+-	*(volatile uint64_t *)(gicd_base + GICD_IROUTER(intid)) = (mpidr & 0xff00000000ull) | (mpidr & 0xffffff);
++	*(volatile uint64_t *)(gicd_base + GICD_IROUTER(intid)) = route;
+ 	gic_distributor_settle();
+ 	gic_v3_spi_unmask(intid);
+ 	return KERN_SUCCESS;
+--- a/bsd/dev/redwood_bt.c
++++ b/bsd/dev/redwood_bt.c
+@@ -3208,6 +3208,30 @@
+ static struct redwood_bt_h4_cmd_reasm g_h4_tx_cmd_reasm;
+ static struct redwood_bt_adv_cache g_h4_adv_cache;
+ static rw_bt_le_scan_t g_bt_le_scan;
++/* W25 (K90 D1): WCN7850/QCC2072 LE_Set_Event_Mask (0x2001) bit-40 -> bit-9 adaptation when PAwR unsupported. */
++static uint8_t g_bt_le_features[8];
++static bool g_bt_le_features_known = false;
++static uint32_t g_bt_le_mask_edits = 0u;
++
++static inline bool
++rw_bt_adapt_le_event_mask(const uint8_t *cmd, uint32_t len, uint8_t out[12],
++    bool features_known, const uint8_t features[8])
++{
++	if (cmd == NULL || out == NULL || len != 12u ||
++	    cmd[0] != 0x01u || cmd[1] != 0x01u || cmd[2] != 0x20u || cmd[3] != 8u) {
++		return false;
++	}
++	if (features_known && features != NULL && (features[5] & 0x18u) != 0u) {
++		return false;
++	}
++	if ((cmd[9] & 0x01u) == 0u) {
++		return false;
++	}
++	memcpy(out, cmd, 12u);
++	out[9] &= (uint8_t)~0x01u;
++	out[5] |= 0x02u;
++	return true;
++}
+ static uint8_t g_bt_le_scan_pend[260];
+ static uint32_t g_bt_le_scan_pend_len;
+ static uint64_t g_bt_le_scan_cmd_at;
+@@ -3982,6 +4006,15 @@
+ 					g_bt.rx_ibs_dropped += (g_h4_rx_asm.ibs_dropped - ibs_before);
+ 				}
+ 				if (done) {
++					if (flen >= 15u &&
++					    g_h4_rx_asm.buf[0] == QCA_HCI_PKT_EVT &&
++					    g_h4_rx_asm.buf[1] == QCA_HCI_EVT_CMD_COMPLETE &&
++					    g_h4_rx_asm.buf[4] == 0x03u &&
++					    g_h4_rx_asm.buf[5] == 0x20u &&
++					    g_h4_rx_asm.buf[6] == 0x00u) {
++						memcpy(g_bt_le_features, g_h4_rx_asm.buf + 7u, 8u);
++						g_bt_le_features_known = true;
++					}
+ 					if (__atomic_load_n(&g_bt_le_scan_en, __ATOMIC_ACQUIRE) != 0u &&
+ 					    flen >= 7u &&
+ 					    g_h4_rx_asm.buf[0] == QCA_HCI_PKT_EVT &&
+@@ -4902,6 +4935,8 @@
+ 	rw_bt_scan_init(&g_bt_le_scan, 0u);
+ 	g_bt_le_scan_pend_len = 0u;
+ 	g_bt_le_scan_cmd_at = 0ULL;
++	memset(g_bt_le_features, 0, sizeof(g_bt_le_features));
++	g_bt_le_features_known = false;
+ }
+ 
+ static void
+@@ -5265,6 +5300,26 @@
+ 			if (bt_coex_maybe_clamp_h4_cmd(cmd_ptr, cmd_n, coex_buf, sizeof(coex_buf))) {
+ 				cmd_ptr = coex_buf;
+ 			}
++			uint8_t le_mask_buf[12];
++			if (cmd_n >= 4u && cmd_ptr[0] == QCA_HCI_PKT_CMD &&
++			    cmd_ptr[1] == 0x03u && cmd_ptr[2] == 0x0cu && cmd_ptr[3] == 0u) {
++				lck_mtx_lock(&g_h4_lock);
++				memset(g_bt_le_features, 0, sizeof(g_bt_le_features));
++				g_bt_le_features_known = false;
++				lck_mtx_unlock(&g_h4_lock);
++			} else {
++				bool feat_known;
++				uint8_t feat_snap[8];
++				lck_mtx_lock(&g_h4_lock);
++				feat_known = g_bt_le_features_known;
++				memcpy(feat_snap, g_bt_le_features, sizeof(feat_snap));
++				lck_mtx_unlock(&g_h4_lock);
++				if (rw_bt_adapt_le_event_mask(cmd_ptr, cmd_n, le_mask_buf, feat_known, feat_snap)) {
++					cmd_ptr = le_mask_buf;
++					cmd_n = 12u;
++					__atomic_add_fetch(&g_bt_le_mask_edits, 1u, __ATOMIC_RELAXED);
++				}
++			}
+ 			uint8_t scan_ctrl[260];
+ 			uint32_t scan_ctrl_len = 0u;
+ 			bool scan_intercepted = false;
