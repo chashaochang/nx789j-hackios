@@ -1,0 +1,285 @@
+--- a/osfmk/arm64/loader_return.c
++++ b/osfmk/arm64/loader_return.c
+@@ -341,6 +341,57 @@
+ 	}
+ }
+ 
++/* The log's last WANT characters in chronological write order, before/after wrap or linearization. */
++static uint32_t
++loader_log_copy_tail(char *to, uint32_t want)
++{
++	const char *ring = loader_log + LOADER_LOG_HEAD;
++	bool turned = loader_log_wrapped && !loader_log_linear;
++	uint32_t at = loader_log_ring_at;
++	uint32_t have = turned ? LOADER_LOG_RING : loader_log_len;
++
++	if (to == NULL || want == 0u || have == 0u) {
++		return 0u;
++	}
++	if (want > have) {
++		want = have;
++	}
++	if (!turned) {
++		__builtin_memcpy(to, loader_log + have - want, want);
++	} else if (want <= at) {
++		__builtin_memcpy(to, ring + at - want, want);
++	} else {
++		uint32_t head_take = want - at;
++		__builtin_memcpy(to, ring + LOADER_LOG_RING - head_take, head_take);
++		__builtin_memcpy(to + head_take, ring, at);
++	}
++	return want;
++}
++
++uint32_t loader_log_copy_tail_locked(char *to, uint32_t want);
++uint32_t
++loader_log_copy_tail_locked(char *to, uint32_t want)
++{
++	uint32_t got = 0u;
++	bool locked = false;
++	uint64_t daif;
++
++	if (to == NULL || want == 0u) {
++		return 0u;
++	}
++	daif = __builtin_arm_rsr64("DAIF");
++	__builtin_arm_wsr("DAIFSet", DAIFSC_STANDARD_DISABLE);
++	for (int tries = 0; tries < 200000 && !locked; tries++) {
++		locked = os_atomic_cmpxchg(&loader_log_lock, 0, 1, acquire);
++	}
++	if (locked) {
++		got = loader_log_copy_tail(to, want);
++		os_atomic_store(&loader_log_lock, 0, release);
++	}
++	__builtin_arm_wsr64("DAIF", daif);
++	return got;
++}
++
+ /* Oldest first: the head, a note about what was dropped, then the ring from its oldest character. */
+ static void
+ loader_log_linearize(void)
+--- a/bsd/dev/hakios_dada_dpu.c
++++ b/bsd/dev/hakios_dada_dpu.c
+@@ -676,6 +676,88 @@
+ static uint32_t panel_saved_ar;
+ static uint32_t panel_bl_ok, panel_bl_err, panel_bl_skip, panel_bl_vbsync;
+ static uint32_t panel_off_cnt, panel_on_cnt, panel_blank_cnt;
++
++/* ---- Pure W26 DPU wake/sleep breadcrumb ring (host-testable, FP_ARITH=0, 0 polling) ---- */
++#define DPU_WAKE_CRUMB_MAX 16u
++
++struct dpu_wake_crumb {
++	uint32_t seq;
++	uint32_t dbv;
++	int16_t  rc_slp;
++	int16_t  rc_on;
++	uint8_t  dir;             /* 0=off, 1=on */
++	uint8_t  flags;           /* bit0=woke_from_sleep, bit1=dark_handover, bit2=in_sleep_after, bit3=kept_off */
++	uint16_t pad;
++};
++
++struct dpu_wake_ring {
++	uint32_t head;
++	uint32_t count;
++	uint32_t wake_errs;
++	struct dpu_wake_crumb items[DPU_WAKE_CRUMB_MAX];
++};
++
++static struct dpu_wake_ring panel_wake_ring;
++
++static inline void
++dada_dpu_wake_crumb_record(struct dpu_wake_ring *r, uint8_t dir, bool woke_from_sleep,
++    bool dark_handover, bool in_sleep_after, bool kept_off, int rc_slp, int rc_on, uint32_t dbv)
++{
++	if (r == NULL) {
++		return;
++	}
++	uint32_t idx = r->head % DPU_WAKE_CRUMB_MAX;
++	uint32_t seq = r->head + 1u;
++	struct dpu_wake_crumb *c = &r->items[idx];
++	c->seq = seq;
++	c->dbv = dbv;
++	c->rc_slp = (int16_t)(rc_slp < -32768 ? -32768 : (rc_slp > 32767 ? 32767 : rc_slp));
++	c->rc_on = (int16_t)(rc_on < -32768 ? -32768 : (rc_on > 32767 ? 32767 : rc_on));
++	c->dir = dir ? 1u : 0u;
++	c->flags = (uint8_t)((woke_from_sleep ? 1u : 0u) | (dark_handover ? 2u : 0u) |
++	    (in_sleep_after ? 4u : 0u) | (kept_off ? 8u : 0u));
++	c->pad = 0u;
++	r->head = seq;
++	if (r->count < DPU_WAKE_CRUMB_MAX) {
++		r->count++;
++	}
++	if (dir && (rc_slp != 0 || rc_on != 0)) {
++		r->wake_errs++;
++	}
++}
++
++static inline bool
++dada_dpu_wake_should_stay_off(int rc_slp, int rc_on, bool panel_in_sleep_after)
++{
++	return (rc_slp != 0 || rc_on != 0) && panel_in_sleep_after;
++}
++
++static inline size_t
++dada_dpu_wake_diag_fmt(const struct dpu_wake_ring *r, uint32_t on_cnt, uint32_t off_cnt,
++    uint32_t blank_cnt, bool panel_off_now, bool in_sleep_now, char *out, size_t cap)
++{
++	if (r == NULL || out == NULL || cap == 0u) {
++		return 0u;
++	}
++	int n = snprintf(out, cap, "on=%u off=%u blank=%u werr=%u poff=%u slp=%u n=%u",
++	    on_cnt, off_cnt, blank_cnt, r->wake_errs,
++	    panel_off_now ? 1u : 0u, in_sleep_now ? 1u : 0u, r->count);
++	size_t at = (n > 0 && (size_t)n < cap) ? (size_t)n : (cap - 1u);
++	uint32_t start = (r->head >= r->count) ? (r->head - r->count) : 0u;
++	for (uint32_t i = 0u; i < r->count && at + 1u < cap; i++) {
++		const struct dpu_wake_crumb *c = &r->items[(start + i) % DPU_WAKE_CRUMB_MAX];
++		n = snprintf(out + at, cap - at, " #%u:%c/%d,%d/f%x/b%u",
++		    c->seq, c->dir ? 'W' : 'S', (int)c->rc_slp, (int)c->rc_on,
++		    (unsigned)c->flags, c->dbv);
++		if (n <= 0 || (size_t)n >= cap - at) {
++			break;
++		}
++		at += (size_t)n;
++	}
++	out[at] = '\0';
++	return at;
++}
++/* ---- End pure W26 DPU wake/sleep breadcrumb ring --------------------------------------- */
+ static TUNABLE(uint32_t, panel_power_on, "fb_power", 2);
+ static TUNABLE(uint32_t, v26_dark_coalesce, "v26_dark_coalesce", 1);
+ #ifdef KERNEL
+@@ -1249,6 +1331,11 @@
+ #endif
+ 			/* Read back DCS 0x0A on every screen-off to confirm DISON=0 (never reuse stale wake cache). */
+ 			panel_read_power_mode_locked("off");
++			dada_dpu_wake_crumb_record(&panel_wake_ring, 0u, false, false,
++			    panel_in_sleep, true, 0, rc, 0u);
++		} else {
++			dada_dpu_wake_crumb_record(&panel_wake_ring, 0u, false, false,
++			    panel_in_sleep, panel_off, 0, rc, 0u);
+ 		}
+ 	} else {
+ 		static const struct panel_dcs_cmd dark_bl_cmds[2] = {
+@@ -1256,15 +1343,21 @@
+ 			{ 3, { 0x51, 0x00, 0x00 }, 0 },
+ 		};
+ 		bool woke_from_sleep = panel_in_sleep;
++		bool dh_used = false;
++		int rc_slp = 0;
+ 		uint32_t dbv = panel_bl != 0 ? panel_bl : 900u;
+ 		const struct panel_dcs_cmd bcmds[2] = {
+ 			{ 2, { 0xfe, 0x00, 0x00 }, 0 },
+ 			{ 3, { 0x51, (uint8_t)(dbv >> 8), (uint8_t)dbv }, 0 },
+ 		};
++#ifdef KERNEL
++		dh_used = dark_handover;
++#endif
+ 
+ 		if (panel_in_sleep) {
+-			rc = panel_dcs_run(slpout_cmds, 4, true, true);
+-			if (rc == 0) {
++			rc_slp = panel_dcs_run(slpout_cmds, 4, true, true);
++			rc = rc_slp;
++			if (rc_slp == 0) {
+ 				panel_in_sleep = false;
+ 			}
+ 		}
+@@ -1282,7 +1375,8 @@
+ 				{ 2, { 0x29, 0x00, 0x00 }, 20 },
+ 			};
+ 			if (panel_in_sleep) {
+-				if (panel_dcs_run(slpout_cmds, 4, true, true) == 0) {
++				rc_slp = panel_dcs_run(slpout_cmds, 4, true, true);
++				if (rc_slp == 0) {
+ 					panel_in_sleep = false;
+ 				}
+ 			}
+@@ -1296,31 +1390,44 @@
+ 				rc = panel_dcs_run(on_long, 1, true, true);
+ 			}
+ 		}
+-#ifdef KERNEL
+-		if (dark_handover) {
+-			panel_bl_blanked = true;
+-			bl_fallback_gen = panel_bl_fallback_arm_locked();
+-		} else
+-#endif
+-		{
+-			(void)panel_dcs_run(bcmds, 2, true, true);
+-			panel_bl_blanked = false;
+-		}
+-		if (panel_on_cnt == 0u || (woke_from_sleep && panel_on_cnt <= 2u)) {
+-			panel_read_power_mode_locked("on");
++		if (rc != 0 || rc_slp != 0) {
++			panel_read_power_mode_locked("wake-err");
+ 		}
+-		panel_resume_ar_locked();
+-		panel_off = false;
+-		panel_on_cnt++;
+-		pcc_reapply_locked();
+-		if (woke_from_sleep) {
++		if (dada_dpu_wake_should_stay_off(rc_slp, rc, panel_in_sleep)) {
++			/* Keep panel_off=true so the next power-button wake retries SLPOUT/DISON instead of short-circuiting. */
++			say("panel: wake failed while still asleep (rc_slp=%d rc_on=%d); keeping panel_off=true for retry\n",
++			    rc_slp, rc);
++			dada_dpu_wake_crumb_record(&panel_wake_ring, 1u, woke_from_sleep, dh_used,
++			    panel_in_sleep, true, rc_slp, rc, 0u);
++		} else {
+ #ifdef KERNEL
+-			if (panel_verify_async_arm_locked(&async_verify_gen)) {
+-				schedule_async_verify = true;
++			if (dark_handover) {
++				panel_bl_blanked = true;
++				bl_fallback_gen = panel_bl_fallback_arm_locked();
+ 			} else
+ #endif
+ 			{
+-				panel_verify_120hz_locked();
++				(void)panel_dcs_run(bcmds, 2, true, true);
++				panel_bl_blanked = false;
++			}
++			if (panel_on_cnt == 0u || (woke_from_sleep && panel_on_cnt <= 2u)) {
++				panel_read_power_mode_locked("on");
++			}
++			panel_resume_ar_locked();
++			panel_off = false;
++			panel_on_cnt++;
++			pcc_reapply_locked();
++			dada_dpu_wake_crumb_record(&panel_wake_ring, 1u, woke_from_sleep, dh_used,
++			    panel_in_sleep, false, rc_slp, rc, dh_used ? 0u : dbv);
++			if (woke_from_sleep) {
++#ifdef KERNEL
++				if (panel_verify_async_arm_locked(&async_verify_gen)) {
++					schedule_async_verify = true;
++				} else
++#endif
++				{
++					panel_verify_120hz_locked();
++				}
+ 			}
+ 		}
+ 	}
+@@ -1614,6 +1721,22 @@
+ 	return error;
+ }
+ 
++static int
++sysctl_nx789j_dpu_wake_diag(__unused struct sysctl_oid *oidp, __unused void *arg1,
++    __unused int arg2, struct sysctl_req *req)
++{
++	char buf[640];
++	size_t n;
++	lck_mtx_lock(&panel_lock);
++	n = dada_dpu_wake_diag_fmt(&panel_wake_ring, panel_on_cnt, panel_off_cnt,
++	    panel_blank_cnt, panel_off, panel_in_sleep, buf, sizeof(buf));
++	lck_mtx_unlock(&panel_lock);
++	return SYSCTL_OUT(req, buf, n + 1u);
++}
++
++SYSCTL_PROC(_hw, OID_AUTO, nx789j_dpu_wake_diag, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
++    NULL, 0, sysctl_nx789j_dpu_wake_diag, "A", "Read-only DPU sleep/wake breadcrumb ring");
++
+ SYSCTL_PROC(_hw, OID_AUTO, nx789j_panel_power, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+     NULL, 0, sysctl_nx789j_panel_power, "I", "NX789J OLED panel power (0=off, 1=on)");
+ 

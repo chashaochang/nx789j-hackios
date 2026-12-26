@@ -318,4 +318,25 @@ rw_bh_should_strip_unknown_specifier_id(const char *id_str)
            strcmp(id_str, "PPC_BATTERY_HEALTH_UNKNOWN") == 0;
 }
 
+static inline int32_t
+rw_bh_clamp_level_pct(int32_t pct, int32_t fallback_pct)
+{
+    if (pct >= 0 && pct <= 100) {
+        return pct;
+    }
+    if (fallback_pct < 0) {
+        return 0;
+    }
+    return fallback_pct > 100 ? 100 : fallback_pct;
+}
+
+static inline const char *
+rw_bh_charging_icon_status(bool external_connected, bool is_charging, bool fully_charged)
+{
+    if (external_connected || is_charging) {
+        return (fully_charged && !is_charging) ? "Charging Completed" : "Charging";
+    }
+    return "Disconnected";
+}
+
 #endif /* RW_BATTERY_HEALTH_CORE_H */

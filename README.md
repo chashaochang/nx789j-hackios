@@ -19,7 +19,11 @@
 
 ## 更新说明
 
-- **2026-12-25（`w25_smc_apfs_spi` 与 `NativeMetal` Wave 4 — 暂未真机验证）**：新增 `w25` 内核补丁（`RedwoodSMC` `#KEY`/`0xB8` 避免 `Powerlog` 死循环遍历、APFS 按偏移 O(log N) extent 查找、GICv3 SPI 默认路由到在线 cluster-0 核、WCN7860 蓝牙 `LE_Set_Event_Mask` bit-40 适配）和宿主测试；伴生 GPU 仓同步至 `bad4c04`（Wave 4：PR `#121/#122/#128`）。**这两项均已完成离线编译和宿主测试，尚未刷机/真机验证。**
+- **2026-12-26（`w26_combo`、防揣兜睡死热修、电池页 W26、11 组用户态补齐与 `NativeMetal` Wave 6）**：
+  - **已真机验证**：`inject26.c` / `libredwood26_bot34` 防揣兜息屏按不亮热修（见 [`patches/userland/inject26-pocket-wake-drop-0ms-lock.patch`](patches/userland/inject26-pocket-wake-drop-0ms-lock.patch)，息屏吸收触摸不再伪造 0-ms 锁屏键）；`RedwoodBatteryHealth` W26（无 Powerlog 快速兜底 + 原生充电图标）；伴生 GPU 仓同步至 [`ade3784`](https://github.com/chashaochang/NativeMetal-Adreno830/commit/ade3784d4f0a27e44691c2a6d1a1497faf2fdb44)（Wave 4–6 `4a61012`）；补齐 11 组已审计用户态源码与宿主单测（37 文件：`cc_usbmode`、`storage_fix`、`replay_fix`、`usb_apple_mux`、`spotlight_icons`、`pkr110_port`、`xcode_dev`、`gap10` CLI、`ios_hyper_port`、`display_align`/`lockdown_fix` 单测）。
+  - **已刷入并冷启通过（待补最终截屏 / 双卡插卡复核）**：`w26_combo`（`w24_sched_wi` + `w25_smc_apfs_spi` + `w26-dualsim-slot2-uim-prov.patch` 卡槽 2 `GW_SEC=0x02` `QMI_UIM 0x0038` 按槽独立激活），冷启全硬件子系统绿灯、零崩溃、无 SMC/Powerlog 空转，卡 1 5G SA 驻网正常；卡槽 2 当前物理空槽待插双卡实测。
+  - **纯离线审计（未刷机）**：新增 `w26-sleep-wake-diag-logtail.patch`（日志尾部拷贝 + DPU 唤醒环形面包屑诊断补丁）与对应宿主测试。
+- **2026-12-25（`w25_smc_apfs_spi` 与 `NativeMetal` Wave 4 — 已随 `w26_combo` / `4a61012` 上机）**：`w25`（`RedwoodSMC` `#KEY`/`0xB8`、APFS 按偏移 O(log N) extent 查找、GICv3 SPI 默认路由 cluster-0 核、蓝牙 `LE_Set_Event_Mask` bit-40 适配）已合入 `w26_combo` 完成冷启初验；`NativeMetal` Wave 4 已随 Wave 5–6（`4a61012`）真机验证。
 - **2026-12-25（`w23` + `w24` 上游同步、调度与风扇加固 — 已真机验证）**：合入 `w23_upstream`（`GIT-LINCC` Wave 56/57 后台 `CPUMON` 2-strike 守卫、App Store 原生环境对齐及 Wi-Fi/蜂窝/风扇/手电筒/马达加固，和 `pkr110` `BlastDo` 截断修复）；合入 `w24`（`cc_fan` 无毛刺切档与 `_pendingStallReset`、`w24_sched_wi` `sched_clutch` 交互性算术修复 + 合成器线程组保护 + `work_interval`/`persona` 接口对齐）。
 - **2026-12-25（实机截图补充）**：新增 6 张实机截图（屏幕使用时间、114 GiB 储存空间、侧滑返回设置、原生壁纸画廊、主屏自定义样式、一键切回安卓 17），总计 27 张。
 - **2026-12-25（`w22` 游戏模式与省电 + GPU 同步 `b0e5dfa` — 已真机验证）**：新增 `w22_gamemode` 原生游戏模式内核桥接与 GPU `active_floor` 封顶修复，音频插件新增游戏内自动暂停被动 16 kHz 嘿 Siri 监听、退游秒恢复；新增 `RedwoodSBHyper` 修主屏自定义天气图标空白；伴生 GPU 仓同步三波上游优化（`b0e5dfa`）。
@@ -143,8 +147,8 @@ Siri 对话和亮光场景相机取景器截图后续陆续补齐。
 
 源码收录范围说明（以 `SOURCES.json` 为准）：
 
-- **本仓已收录源码**：GPU 伴生仓入口、红魔战控、游戏空间、控制中心（风扇［含 `w24` 加固］ / RGB / 性能模块）、侧滑返回、实体按键动效、原生壁纸画廊、App Store 图标圆角、`DisplayAlign`、`mg-screenclass`、`MTLB` 兼容层、`RedwoodSBHyper`、双向一键切系统、Iris 视频编解码、`M2Scaler`、`cam3ad`、音频插件（含 `w22` 游戏内嘿 Siri 门控）、`gap10`（电池健康等）及内核补丁（含 `w22`–`w25` 补丁与对应宿主测试）。
-- **仅真机验证、源码暂未导出到本仓**：`RedwoodSiriAuth`、`boot_apply.sh`、`inject_store26`、`RedwoodEnterpriseTrust`、`RedwoodStorageFix`、`RedwoodUSBModeModule`、`libredwood26_sharing`、`RedwoodAudioRemixFix`、`redwood_gnssd`、`libredwood26_spotlight_icons` 等，待复核后再逐步补导。
+- **本仓已收录源码**：GPU 伴生仓入口、红魔战控、游戏空间、控制中心（风扇［含 `w24` 加固］ / RGB / 性能 / USB 模式）、侧滑返回、实体按键动效、原生壁纸画廊、App Store 图标圆角、`DisplayAlign`、`mg-screenclass`、`MTLB` 兼容层、`RedwoodSBHyper`、`RedwoodStorageFix`、`replay_fix`、`redwood_usbmuxd`、`RedwoodSpotlightIcons`、`pkr110_port`、`xcode_dev`、双向一键切系统、Iris 视频编解码、`M2Scaler`、`cam3ad`、音频插件（含 `w22` 游戏内嘿 Siri 门控）、`gap10`（电池健康 W26 与预检/NFC/OTG/传感器 CLI）、`inject26.c` 息屏防睡死补丁及内核补丁（含 `w22`–`w26` 补丁与对应宿主测试）。
+- **仅真机验证、源码暂未导出到本仓**：`RedwoodSiriAuth`、`boot_apply.sh`、`inject_store26`、`RedwoodEnterpriseTrust`、`redwood_gnssd`、`inject_powerlog26`（当前停泊）及部分 `cam3ad` 原厂胶水文件，待复核后再逐步补导。
 
 ## 当前可用情况
 
@@ -156,7 +160,7 @@ Siri 对话和亮光场景相机取景器截图后续陆续补齐。
 
 ## 目前存在的问题
 
-- **揣兜 / 息屏后偶发无法点亮屏幕（睡死，不建议当主力机）**：放口袋或息屏一段时间后，不定时出现拿出来按电源键无法亮屏，只能强制重启恢复；目前尚未抓到实机崩溃或死锁日志定位根因。
+- **揣兜 / 息屏后偶发无法点亮屏幕（用户态已热修，内核加固待合）**：已抓取实机堆栈与统一日志定位到 `libredwood26_bot34`（`inject26.c`）在锁屏后 `0..500 ms` 窗口把误触合成为时间戳相同的 `0 ms` 锁屏键 DOWN+UP 对，在 SpringBoard `NSSortDescriptor("timestamp")` 排序反转后导致 `SBLockHardwareButton` 永久锁死 `buttonActiveAssertion`、拦截后续所有真实电源键。用户态已热修并真机验收（连续 5 次物理键亮灭屏正常，见 [`patches/userland/inject26-pocket-wake-drop-0ms-lock.patch`](patches/userland/inject26-pocket-wake-drop-0ms-lock.patch)）；离线诊断补丁 `w26-sleep-wake-diag-logtail.patch` 与触控暗屏休眠上限内核加固待后续合入。
 - **大型 3D 游戏耗电偏高 & 日常待机偏费电**：实测《王者荣耀》120 帧玩 10–12 分钟最初掉电约 10%（高负载整机约 4–5+ W）；合入 `NativeMetal` 三波上游优化（`b0e5dfa`）后已降至约 **7%**。`w22` 刚刚上线游戏空间静音/关灯、游戏内暂停被动「嘿 Siri」麦克风与 `w22_gamemode` 原生游戏模式内核桥接，待长局复测。由于缺少高通闭源 IFPC 帧间断电、开源图形栈/调度与原厂驱动的能效差距，以及日常开启「嘿 Siri」无 Apple AOP 协处理器需周期唤醒主处理器/ADSP，续航仍明显不如原厂安卓。
 - **非红魔官方底包**：本机 Slot B 跑的是第三方移植的 Android 17 HyperOS 底包（`NX789J_HyperOS_12.3` + KernelSU + DualBoot v10），不是红魔官方系统；相机 `.so`（含 `0x66c` AWB ABI）、双向一键切系统与 Android 17 LUN 4 盘符漂移均未在红魔官方 ROM 上测试，原厂 ROM 用户可能遇到不同行为。
 - **「电池用量」历史曲线暂未可用**：电池健康（最大容量和循环计数）已原生正常显示，但电池用量依赖的 `PerfPowerServices` 在真机 `launchctl kickstart` 时偶发断连重启，目前用 `/var/jb/.powerlog_disabled` 停泊保护。

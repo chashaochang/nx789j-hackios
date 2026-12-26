@@ -1,0 +1,28 @@
+# Fix: drop screen-off touches (TOUCH_MODE_WAKE=0xfe / TOUCH_MODE_OFF=0xff)
+# instead of emitting 0-ms synthetic REDWOOD_BUTTON_LOCK DOWN+UP pairs.
+#
+# Equal DOWN/UP timestamps can invert in SpringBoard
+# -[SBPressGestureRecognizer _processDelayablePresses:] NSSortDescriptor("timestamp"),
+# dropping UP and leaving SBLockHardwareButton.buttonActiveAssertion wedged.
+# Applies to inject26.c (libredwood26_bot34.dylib).
+--- a/inject26.c
++++ b/inject26.c
+@@ -468,17 +468,12 @@
+-		} else if (t.type == REDWOOD_TOUCH_DOWN && (touch_mode & 0xff) == TOUCH_MODE_WAKE && buttons != NULL) {
+-			/*
+-			 * The display is off and a tap is to wake it. The lock button is what wakes it here:
+-			 * press it for the finger, and keep the rest of this touch to ourselves.
+-			 */
+-			struct redwood_touch press = { .time = t.time, .type = REDWOOD_BUTTON_DOWN, .finger = REDWOOD_BUTTON_LOCK };
+-
+-			send_button(buttons, &press);
+-			press.type = REDWOOD_BUTTON_UP;
+-			send_button(buttons, &press);
++		} else if (t.type == REDWOOD_TOUCH_DOWN && (touch_mode & 0xfe) == TOUCH_MODE_WAKE) {
++			/*
++			 * Display is off (TOUCH_MODE_WAKE=0xfe or TOUCH_MODE_OFF=0xff). Absorb the touch
++			 * without synthesizing 0-ms Lock DOWN+UP pairs: equal timestamps invert in iOS 26
++			 * SBPressGestureRecognizer NSSortDescriptor("timestamp") and permanently wedge
++			 * SBLockHardwareButton.buttonActiveAssertion.
++			 */
+ 			waking |= 1u << (t.finger & 31);

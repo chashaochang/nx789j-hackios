@@ -1,0 +1,487 @@
+--- a/bsd/dev/hakios_nx789j_modem.c
++++ b/bsd/dev/hakios_nx789j_modem.c
+@@ -7352,6 +7352,7 @@
+ #define QMI_UIM_CHANGE_PROV_SESS        0x0038U
+ #define QMI_UIM_EVENT_MASK_M2           0x00000011U /* bit0=CARD_STATUS | bit4=SLOT_STATUS */
+ #define QMI_UIM_SESS_TYPE_GW_PRI        0x00U
++#define QMI_UIM_SESS_TYPE_GW_SEC        0x02U
+ 
+ #define QMI_UIM_CARD_ABSENT             0U
+ #define QMI_UIM_CARD_PRESENT            1U
+@@ -7466,6 +7467,15 @@
+ 	struct mpss_m2_uim_app_info gw_pri_app;
+ 	struct mpss_m2_uim_app_info slot0_first_usim;
+ 	bool     pin_stop_flag;
++	int8_t   slot1_validity; /* -1=absent, 0=unknown, 1=valid, -2=malformed */
++	int8_t   slot1_busy;     /* -1=absent, 0=not-busy, 1=busy, -2=malformed */
++	uint8_t  slot1_card_state;
++	uint8_t  slot1_upin_state;
++	uint8_t  slot1_err_code;
++	uint8_t  slot1_num_apps;
++	struct mpss_m2_uim_app_info gw_sec_app;
++	struct mpss_m2_uim_app_info slot1_first_usim;
++	bool     slot1_pin_stop_flag;
+ };
+ 
+ struct mpss_m2_uim_state {
+@@ -7479,6 +7489,12 @@
+ 	int32_t  prov_err;
+ 	uint16_t prov_txn;
+ 	enum mpss_m2_prov_decision last_prov_decision;
++	bool     prov_attempted_s1;     /* one-shot per MPSS session for slot 2; NEVER retried */
++	bool     prov_resp_rx_s1;
++	int32_t  prov_res_s1;
++	int32_t  prov_err_s1;
++	uint16_t prov_txn_s1;
++	enum mpss_m2_prov_decision last_prov_decision_s1;
+ 	uint32_t status_rx_cnt;
+ 	uint32_t ind_rx_cnt;
+ 	struct mpss_m2_uim_card_status card;
+@@ -7988,7 +8004,7 @@
+ }
+ 
+ static int8_t
+-m2_uim_parse_slot0_flag(const uint8_t *v, uint16_t len, uint8_t max_slots)
++m2_uim_parse_slot_flag(const uint8_t *v, uint16_t len, uint8_t max_slots, uint8_t slot_idx)
+ {
+ 	if (v == NULL) {
+ 		return -1; /* TLV absent */
+@@ -7996,13 +8012,19 @@
+ 	if (len < 1U || v[0] > max_slots || (uint32_t)len != 1U + (uint32_t)v[0]) {
+ 		return -2; /* malformed */
+ 	}
+-	if (v[0] == 0U) {
+-		return -1; /* empty array */
++	if (slot_idx >= v[0]) {
++		return -1; /* slot absent in array */
+ 	}
+-	if (v[1] > 1U) {
++	if (v[1U + (uint32_t)slot_idx] > 1U) {
+ 		return -2; /* out-of-range flag */
+ 	}
+-	return (int8_t)v[1];
++	return (int8_t)v[1U + (uint32_t)slot_idx];
++}
++
++static int8_t
++m2_uim_parse_slot0_flag(const uint8_t *v, uint16_t len, uint8_t max_slots)
++{
++	return m2_uim_parse_slot_flag(v, len, max_slots, 0U);
+ }
+ 
+ static uint8_t
+@@ -8034,6 +8056,8 @@
+ 	out->idx_1x_sec = 0xFFFFU;
+ 	out->slot0_validity = -1;
+ 	out->slot0_busy = -1;
++	out->slot1_validity = -1;
++	out->slot1_busy = -1;
+ 
+ 	if (!m2_validate_tlv_stream(tlvs, tlv_len, !is_ind, NULL, NULL)) {
+ 		return false;
+@@ -8102,6 +8126,8 @@
+ 	out->idx_1x_sec = use->x1_sec;
+ 	out->slot0_validity = m2_uim_parse_slot0_flag(val_v, val_l, ext_ok ? 5U : 5U);
+ 	out->slot0_busy = m2_uim_parse_slot0_flag(busy_v, busy_l, 5U);
++	out->slot1_validity = m2_uim_parse_slot_flag(val_v, val_l, 5U, 1U);
++	out->slot1_busy = m2_uim_parse_slot_flag(busy_v, busy_l, 5U, 1U);
+ 
+ 	/* Extract slot 0 summary, GW primary app, and first USIM candidate on slot 0 */
+ 	uint32_t off = 0U;
+@@ -8117,6 +8143,11 @@
+ 			out->slot0_upin_state = upin;
+ 			out->slot0_err_code = c_err;
+ 			out->slot0_num_apps = n_apps;
++		} else if (s == 1U) {
++			out->slot1_card_state = c_state;
++			out->slot1_upin_state = upin;
++			out->slot1_err_code = c_err;
++			out->slot1_num_apps = n_apps;
+ 		}
+ 		for (uint8_t a = 0U; a < n_apps; a++) {
+ 			uint8_t a_type = use->cards[off + 0U];
+@@ -8148,9 +8179,15 @@
+ 			if (idx == use->gw_pri) {
+ 				out->gw_pri_app = ai;
+ 			}
++			if (idx == use->gw_sec) {
++				out->gw_sec_app = ai;
++			}
+ 			if (s == 0U && a_type == QMI_UIM_APP_USIM && !out->slot0_first_usim.present) {
+ 				out->slot0_first_usim = ai;
+ 			}
++			if (s == 1U && a_type == QMI_UIM_APP_USIM && !out->slot1_first_usim.present) {
++				out->slot1_first_usim = ai;
++			}
+ 			if (s == 0U && (a_type == QMI_UIM_APP_USIM || idx == use->gw_pri)) {
+ 				if (eff_pin == QMI_UIM_PIN_NOT_VERIFIED ||
+ 				    eff_pin == QMI_UIM_PIN_BLOCKED ||
+@@ -8161,6 +8198,16 @@
+ 					out->pin_stop_flag = true;
+ 				}
+ 			}
++			if (s == 1U && (a_type == QMI_UIM_APP_USIM || idx == use->gw_sec)) {
++				if (eff_pin == QMI_UIM_PIN_NOT_VERIFIED ||
++				    eff_pin == QMI_UIM_PIN_BLOCKED ||
++				    eff_pin == QMI_UIM_PIN_PERM_BLOCKED ||
++				    a_state == QMI_UIM_APP_ST_PIN1_REQ ||
++				    a_state == QMI_UIM_APP_ST_PUK1_REQ ||
++				    a_state == QMI_UIM_APP_ST_BLOCKED) {
++					out->slot1_pin_stop_flag = true;
++				}
++			}
+ 			off += 14U + (uint32_t)aid_len;
+ 		}
+ 	}
+@@ -8171,31 +8218,56 @@
+  * Strict provisioning policy gate for UIM_CHANGE_PROVISIONING_SESSION (0x0038).
+  * ONLY returns M2_PROV_ALLOW when EVERY safety prerequisite holds; never retries, never sends PIN.
+  */
++static uint32_t
++mpss_m2_uim_prov_cb_mask(uint8_t slot, uint8_t session_type)
++{
++	if (slot == 2U || session_type == QMI_UIM_SESS_TYPE_GW_SEC || session_type == 7U) {
++		return 0x2U;
++	}
++	if (slot == 1U || session_type == QMI_UIM_SESS_TYPE_GW_PRI || session_type == 6U) {
++		return 0x1U;
++	}
++	return 0x3U;
++}
++
+ static enum mpss_m2_prov_decision
+-mpss_m2_uim_eval_prov(const struct mpss_m2_uim_state *u)
++mpss_m2_uim_eval_prov_slot(const struct mpss_m2_uim_state *u, uint8_t slot_idx)
+ {
++	if (slot_idx > 1U) {
++		return M2_PROV_DENY_SLOT_INVALID;
++	}
+ 	const struct mpss_m2_uim_card_status *c = &u->card;
+-	const struct mpss_m2_uim_app_info *usim = &c->slot0_first_usim;
++	bool attempted = (slot_idx == 0U) ? u->prov_attempted : u->prov_attempted_s1;
++	int8_t validity = (slot_idx == 0U) ? c->slot0_validity : c->slot1_validity;
++	int8_t busy = (slot_idx == 0U) ? c->slot0_busy : c->slot1_busy;
++	uint8_t card_state = (slot_idx == 0U) ? c->slot0_card_state : c->slot1_card_state;
++	uint8_t err_code = (slot_idx == 0U) ? c->slot0_err_code : c->slot1_err_code;
++	uint16_t gw_idx = (slot_idx == 0U) ? c->idx_gw_pri : c->idx_gw_sec;
++	const struct mpss_m2_uim_app_info *usim = (slot_idx == 0U) ?
++	    &c->slot0_first_usim : &c->slot1_first_usim;
+ 
+ 	if (!u->prov_enabled) {
+ 		return M2_PROV_DENY_DISABLED;
+ 	}
+-	if (u->prov_attempted) {
++	if (attempted) {
+ 		return M2_PROV_DENY_ALREADY_ATTEMPTED;
+ 	}
+ 	if (!c->valid || c->num_cards == 0U) {
+ 		return M2_PROV_DENY_NO_STATUS;
+ 	}
+-	if (c->slot0_validity == 0 || c->slot0_validity < -1) {
++	if (slot_idx == 1U && c->num_cards < 2U) {
++		return M2_PROV_DENY_NO_CARD;
++	}
++	if (validity == 0 || validity < -1) {
+ 		return M2_PROV_DENY_SLOT_INVALID;
+ 	}
+-	if (c->slot0_busy == 1 || c->slot0_busy < -1) {
++	if (busy == 1 || busy < -1) {
+ 		return M2_PROV_DENY_SLOT_BUSY;
+ 	}
+-	if (c->slot0_card_state != QMI_UIM_CARD_PRESENT || c->slot0_err_code != 0U) {
++	if (card_state != QMI_UIM_CARD_PRESENT || err_code != 0U) {
+ 		return M2_PROV_DENY_NO_CARD;
+ 	}
+-	if (c->idx_gw_pri != 0xFFFFU) {
++	if (gw_idx != 0xFFFFU) {
+ 		return M2_PROV_DENY_ALREADY_ASSIGNED;
+ 	}
+ 	if (!usim->present || usim->app_type != QMI_UIM_APP_USIM) {
+@@ -8221,6 +8293,12 @@
+ 	return M2_PROV_ALLOW;
+ }
+ 
++static enum mpss_m2_prov_decision
++mpss_m2_uim_eval_prov(const struct mpss_m2_uim_state *u)
++{
++	return mpss_m2_uim_eval_prov_slot(u, 0U);
++}
++
+ static bool
+ mpss_m2_uim_encode_event_reg(uint32_t mask, uint8_t *out, uint32_t cap, uint32_t *len_out)
+ {
+@@ -8242,14 +8320,17 @@
+  *   TLV 0x10: Application Information { u8 slot (1-based = 1), u8 aid_len, u8 aid[aid_len] }
+  */
+ static bool
+-mpss_m2_uim_encode_change_prov(uint8_t slot_1based, const uint8_t *aid, uint8_t aid_len,
+-    uint8_t *out, uint32_t cap, uint32_t *len_out)
++mpss_m2_uim_encode_change_prov_sess(uint8_t session_type, uint8_t slot_1based,
++    const uint8_t *aid, uint8_t aid_len, uint8_t *out, uint32_t cap, uint32_t *len_out)
+ {
+ 	uint32_t pos = 7U;
+-	uint8_t sess[2] = { QMI_UIM_SESS_TYPE_GW_PRI, 1U };
++	uint8_t sess[2] = { session_type, 1U };
+ 	uint8_t app_info[34];
+ 
+-	if (out == NULL || len_out == NULL || aid == NULL || slot_1based == 0U ||
++	if ((session_type != QMI_UIM_SESS_TYPE_GW_PRI &&
++	     session_type != QMI_UIM_SESS_TYPE_GW_SEC) ||
++	    out == NULL || len_out == NULL || aid == NULL ||
++	    slot_1based < 1U || slot_1based > 2U ||
+ 	    aid_len == 0U || aid_len > 32U || cap < 48U) {
+ 		return false;
+ 	}
+@@ -8264,6 +8345,14 @@
+ 	return true;
+ }
+ 
++static bool
++mpss_m2_uim_encode_change_prov(uint8_t slot_1based, const uint8_t *aid, uint8_t aid_len,
++    uint8_t *out, uint32_t cap, uint32_t *len_out)
++{
++	return mpss_m2_uim_encode_change_prov_sess(QMI_UIM_SESS_TYPE_GW_PRI, slot_1based,
++	    aid, aid_len, out, cap, len_out);
++}
++
+ /* ---- M2-2. QMI NAS indication registration & TLV parsers ---- */
+ 
+ static bool
+@@ -11144,6 +11233,7 @@
+ 	uint32_t                 ipa_applied_v6;
+ 	uint32_t                 ipa_applied_mtu[HAKIOS_IPA_PDP_MAX];
+ 	bool                     m2_prov_attempted_ever;
++	bool                     m2_prov_attempted_ever_s1;
+ 	bool                     m2_dms_online_attempted_ever;
+ 	bool                     m2_dms_online_sent_this_boot;
+ 	bool                     m2_dms_lpm_resp_rx;
+@@ -11766,9 +11856,10 @@
+ static volatile uint32_t mpss_bb_uim_prov_req = 0U;
+ 
+ static void
+-m1_bb_uim_prov_cb(__unused void *opaque, __unused uint8_t slot, __unused uint8_t session_type)
++m1_bb_uim_prov_cb(__unused void *opaque, uint8_t slot, uint8_t session_type)
+ {
+-	__atomic_store_n(&mpss_bb_uim_prov_req, 1U, __ATOMIC_RELEASE);
++	uint32_t mask = mpss_m2_uim_prov_cb_mask(slot, session_type);
++	__atomic_fetch_or(&mpss_bb_uim_prov_req, mask, __ATOMIC_RELEASE);
+ 	mpss_m1_wake();
+ }
+ 
+@@ -12286,39 +12377,58 @@
+ {
+ 	struct mpss_m2_uim_state *u = &ctx->m2.uim;
+ 	struct mpss_qmi_sess *q = &ctx->qmi;
+-	enum mpss_m2_prov_decision dec;
+-	uint8_t pkt[64];
+-	uint32_t plen = 0U;
+ 
+ 	if ((!ctx->m2_enabled && !ctx->bb_bridge_active) || !q->uim_found) {
+ 		return;
+ 	}
+-	dec = mpss_m2_uim_eval_prov(u);
+-	if (dec != u->last_prov_decision) {
+-		u->last_prov_decision = dec;
+-		if (dec == M2_PROV_DENY_PIN_REQUIRED || dec == M2_PROV_DENY_PIN_BLOCKED) {
+-			say("mpss-m2:   UIM provisioning STOPPED (%s; NEVER sending PIN)\n",
+-			    mpss_m2_prov_decision_name(dec));
+-		} else if (u->prov_enabled && dec != M2_PROV_ALLOW) {
+-			say("mpss-m2:   UIM provisioning gate=%s\n", mpss_m2_prov_decision_name(dec));
+-		}
+-	}
+-	if (dec != M2_PROV_ALLOW) {
+-		return;
+-	}
+-	const struct mpss_m2_uim_app_info *usim = &u->card.slot0_first_usim;
+-	if (!mpss_m2_uim_encode_change_prov(1U, usim->aid, usim->aid_len, pkt, (uint32_t)sizeof(pkt), &plen)) {
+-		u->last_prov_decision = M2_PROV_DENY_BAD_AID;
+-		return;
+-	}
+-	/* One-shot: mark attempted BEFORE sending (and persist across SSR) so failure is NEVER retried */
+-	u->prov_attempted = true;
+-	ctx->m2_prov_attempted_ever = true;
+-	u->prov_txn = 0x2100U;
+-	int err = m1_send_qmi(m1_cb_qmi_tx, ctx, QRTR_LOCAL_PORT_UIM, q->uim_node, q->uim_port,
+-	    QMI_FLAG_REQ, u->prov_txn, QMI_UIM_CHANGE_PROV_SESS, pkt, plen);
+-	say("mpss-m2:   UIM CHANGE_PROVISIONING_SESSION (GW primary -> slot=1 app=%u, aid_len=%u) sent rc=%d (one-shot)\n",
+-	    usim->app_idx, usim->aid_len, err);
++	for (uint8_t slot_idx = 0U; slot_idx < 2U; slot_idx++) {
++		enum mpss_m2_prov_decision dec = mpss_m2_uim_eval_prov_slot(u, slot_idx);
++		enum mpss_m2_prov_decision *last_dec = (slot_idx == 0U) ?
++		    &u->last_prov_decision : &u->last_prov_decision_s1;
++		const char *role = (slot_idx == 0U) ? "GW primary" : "GW secondary";
++		uint8_t sess_type = (slot_idx == 0U) ? QMI_UIM_SESS_TYPE_GW_PRI : QMI_UIM_SESS_TYPE_GW_SEC;
++		uint8_t slot_1based = (uint8_t)(slot_idx + 1U);
++		uint8_t pkt[64];
++		uint32_t plen = 0U;
++
++		if (dec != *last_dec) {
++			*last_dec = dec;
++			if (dec == M2_PROV_DENY_PIN_REQUIRED || dec == M2_PROV_DENY_PIN_BLOCKED) {
++				say("mpss-m2:   UIM slot=%u provisioning STOPPED (%s; NEVER sending PIN)\n",
++				    slot_1based, mpss_m2_prov_decision_name(dec));
++			} else if (u->prov_enabled && dec != M2_PROV_ALLOW) {
++				say("mpss-m2:   UIM slot=%u provisioning gate=%s\n",
++				    slot_1based, mpss_m2_prov_decision_name(dec));
++			}
++		}
++		if (dec != M2_PROV_ALLOW) {
++			continue;
++		}
++		const struct mpss_m2_uim_app_info *usim = (slot_idx == 0U) ?
++		    &u->card.slot0_first_usim : &u->card.slot1_first_usim;
++		if (!mpss_m2_uim_encode_change_prov_sess(sess_type, slot_1based,
++		    usim->aid, usim->aid_len, pkt, (uint32_t)sizeof(pkt), &plen)) {
++			*last_dec = M2_PROV_DENY_BAD_AID;
++			continue;
++		}
++		/* One-shot: mark attempted BEFORE sending (and persist across SSR) so failure is NEVER retried */
++		uint16_t txn;
++		if (slot_idx == 0U) {
++			u->prov_attempted = true;
++			ctx->m2_prov_attempted_ever = true;
++			u->prov_txn = 0x2100U;
++			txn = u->prov_txn;
++		} else {
++			u->prov_attempted_s1 = true;
++			ctx->m2_prov_attempted_ever_s1 = true;
++			u->prov_txn_s1 = 0x2110U;
++			txn = u->prov_txn_s1;
++		}
++		int err = m1_send_qmi(m1_cb_qmi_tx, ctx, QRTR_LOCAL_PORT_UIM, q->uim_node, q->uim_port,
++		    QMI_FLAG_REQ, txn, QMI_UIM_CHANGE_PROV_SESS, pkt, plen);
++		say("mpss-m2:   UIM CHANGE_PROVISIONING_SESSION (%s -> slot=%u app=%u, aid_len=%u) sent rc=%d (one-shot)\n",
++		    role, slot_1based, usim->app_idx, usim->aid_len, err);
++	}
+ }
+ 
+ static void
+@@ -12341,18 +12451,28 @@
+ 	}
+ 	if (msg_id == QMI_UIM_CHANGE_PROV_SESS && flags == QMI_FLAG_RESP) {
+ 		uint16_t res = 0U, err = 0U;
+-		if (txn != u->prov_txn) {
+-			return;
+-		}
+-		(void)m2_validate_tlv_stream(tlvs, tlv_len, true, &res, &err);
+-		u->prov_resp_rx = true;
+-		u->prov_res = (int32_t)res;
+-		u->prov_err = (int32_t)err;
+-		say("mpss-m2:   UIM CHANGE_PROVISIONING_SESSION resp: res=%u err=%u%s\n",
+-		    res, err, res != 0U ? " (failed, NOT retrying)" : " (OK -> refreshing card status)");
+-		if (res == 0U) {
+-			qmi_send_empty_req(&ctx->gl, QRTR_LOCAL_PORT_UIM, q->uim_node, q->uim_port,
+-			    0x2101U, QMI_UIM_GET_CARD_STATUS);
++		if (txn == u->prov_txn) {
++			(void)m2_validate_tlv_stream(tlvs, tlv_len, true, &res, &err);
++			u->prov_resp_rx = true;
++			u->prov_res = (int32_t)res;
++			u->prov_err = (int32_t)err;
++			say("mpss-m2:   UIM CHANGE_PROVISIONING_SESSION (slot=1) resp: res=%u err=%u%s\n",
++			    res, err, res != 0U ? " (failed, NOT retrying)" : " (OK -> refreshing card status)");
++			if (res == 0U) {
++				qmi_send_empty_req(&ctx->gl, QRTR_LOCAL_PORT_UIM, q->uim_node, q->uim_port,
++				    0x2101U, QMI_UIM_GET_CARD_STATUS);
++			}
++		} else if (txn == u->prov_txn_s1) {
++			(void)m2_validate_tlv_stream(tlvs, tlv_len, true, &res, &err);
++			u->prov_resp_rx_s1 = true;
++			u->prov_res_s1 = (int32_t)res;
++			u->prov_err_s1 = (int32_t)err;
++			say("mpss-m2:   UIM CHANGE_PROVISIONING_SESSION (slot=2) resp: res=%u err=%u%s\n",
++			    res, err, res != 0U ? " (failed, NOT retrying)" : " (OK -> refreshing card status)");
++			if (res == 0U) {
++				qmi_send_empty_req(&ctx->gl, QRTR_LOCAL_PORT_UIM, q->uim_node, q->uim_port,
++				    0x2111U, QMI_UIM_GET_CARD_STATUS);
++			}
+ 		}
+ 		return;
+ 	}
+@@ -12377,10 +12497,15 @@
+ 		}
+ 		const struct mpss_m2_uim_app_info *ra = parsed.gw_pri_app.present ?
+ 		    &parsed.gw_pri_app : &parsed.slot0_first_usim;
+-		say("mpss-m2:   UIM %s fmt=%s cards=%u s0(card=%u err=%u val=%d busy=%d apps=%u) gw=0x%04x/0x%04x app(usim=%u st=%u pin=%s)\n",
++		const struct mpss_m2_uim_app_info *ra1 = parsed.gw_sec_app.present ?
++		    &parsed.gw_sec_app : &parsed.slot1_first_usim;
++		say("mpss-m2:   UIM %s fmt=%s cards=%u s0(card=%u err=%u val=%d busy=%d apps=%u) s1(card=%u err=%u val=%d busy=%d st=%u) gw=0x%04x/0x%04x app(usim=%u st=%u pin=%s)\n",
+ 		    is_ind ? "IND" : "CARD", parsed.is_extended ? "ext" : "leg",
+ 		    parsed.num_cards, parsed.slot0_card_state, parsed.slot0_err_code,
+ 		    (int)parsed.slot0_validity, (int)parsed.slot0_busy, parsed.slot0_num_apps,
++		    parsed.slot1_card_state, parsed.slot1_err_code,
++		    (int)parsed.slot1_validity, (int)parsed.slot1_busy,
++		    ra1->present ? ra1->app_state : 0U,
+ 		    parsed.idx_gw_pri, parsed.idx_gw_sec,
+ 		    parsed.slot0_first_usim.present ? 1U : 0U,
+ 		    ra->present ? ra->app_state : 0U,
+@@ -13462,7 +13587,22 @@
+ 			    obs->uim_card.slot0_first_usim.app_type == QMI_UIM_APP_USIM &&
+ 			    obs->uim_card.slot0_first_usim.app_state == QMI_UIM_APP_ST_DETECTED &&
+ 			    !obs->uim_card.pin_stop_flag) {
+-				__atomic_store_n(&mpss_bb_uim_prov_req, 1U, __ATOMIC_RELEASE);
++				__atomic_fetch_or(&mpss_bb_uim_prov_req, 1U, __ATOMIC_RELEASE);
++			}
++			if (obs->uim_card.num_cards < 2U || obs->uim_card.slot1_card_state != QMI_UIM_CARD_PRESENT) {
++				if (ctx->m2.uim.prov_attempted_s1 || ctx->m2_prov_attempted_ever_s1) {
++					ctx->m2.uim.prov_attempted_s1 = false;
++					ctx->m2_prov_attempted_ever_s1 = false;
++					say("mpss-m2:   UIM slot 2 removed -> re-arming one-shot hot-plug provisioning\n");
++				}
++			} else if (ctx->m2.uim.prov_enabled && !ctx->m2.uim.prov_attempted_s1 &&
++			    obs->uim_card.slot1_err_code == 0U &&
++			    obs->uim_card.idx_gw_sec == 0xFFFFU &&
++			    obs->uim_card.slot1_first_usim.present &&
++			    obs->uim_card.slot1_first_usim.app_type == QMI_UIM_APP_USIM &&
++			    obs->uim_card.slot1_first_usim.app_state == QMI_UIM_APP_ST_DETECTED &&
++			    !obs->uim_card.slot1_pin_stop_flag) {
++				__atomic_fetch_or(&mpss_bb_uim_prov_req, 2U, __ATOMIC_RELEASE);
+ 			}
+ 		}
+ 	}
+@@ -13851,6 +13991,8 @@
+ 			m2_stats = ctx->m2;
+ 			memset(m2_stats.uim.card.gw_pri_app.aid, 0, sizeof(m2_stats.uim.card.gw_pri_app.aid));
+ 			memset(m2_stats.uim.card.slot0_first_usim.aid, 0, sizeof(m2_stats.uim.card.slot0_first_usim.aid));
++			memset(m2_stats.uim.card.gw_sec_app.aid, 0, sizeof(m2_stats.uim.card.gw_sec_app.aid));
++			memset(m2_stats.uim.card.slot1_first_usim.aid, 0, sizeof(m2_stats.uim.card.slot1_first_usim.aid));
+ 		}
+ 		m2_stats.health = hsnap;
+ 		strlcpy(l2_stats.state, state, sizeof(l2_stats.state));
+@@ -14298,12 +14440,18 @@
+ 		ctx->m2.uim.prov_res = -1;
+ 		ctx->m2.uim.prov_err = -1;
+ 		ctx->m2.uim.last_prov_decision = ctx->m2.uim.prov_enabled ? M2_PROV_DENY_NO_STATUS : M2_PROV_DENY_DISABLED;
++		ctx->m2.uim.prov_attempted_s1 = ctx->m2_prov_attempted_ever_s1;
++		ctx->m2.uim.prov_res_s1 = -1;
++		ctx->m2.uim.prov_err_s1 = -1;
++		ctx->m2.uim.last_prov_decision_s1 = ctx->m2.uim.prov_enabled ? M2_PROV_DENY_NO_STATUS : M2_PROV_DENY_DISABLED;
+ 		ctx->m2.uim.card.idx_gw_pri = 0xFFFFU;
+ 		ctx->m2.uim.card.idx_gw_sec = 0xFFFFU;
+ 		ctx->m2.uim.card.idx_1x_pri = 0xFFFFU;
+ 		ctx->m2.uim.card.idx_1x_sec = 0xFFFFU;
+ 		ctx->m2.uim.card.slot0_validity = -1;
+ 		ctx->m2.uim.card.slot0_busy = -1;
++		ctx->m2.uim.card.slot1_validity = -1;
++		ctx->m2.uim.card.slot1_busy = -1;
+ 		ctx->m2.nas.active = m2_en;
+ 		ctx->m2.nas.lte_rsrp = MPSS_M2_SIG_UNAVAIL;
+ 		ctx->m2.nas.lte_snr_deci = MPSS_M2_SIG_UNAVAIL;
+@@ -14781,7 +14929,7 @@
+ 					{
+ 						static uint64_t last_uim_prov_q_ms = 0ULL;
+ 						if (qmip->uim_found && ctx->m2.uim.prov_enabled &&
+-						    !ctx->m2.uim.prov_attempted &&
++						    (!ctx->m2.uim.prov_attempted || !ctx->m2.uim.prov_attempted_s1) &&
+ 						    (last_uim_prov_q_ms == 0ULL || now - last_uim_prov_q_ms >= 500ULL) &&
+ 						    __atomic_exchange_n(&mpss_bb_uim_prov_req, 0U, __ATOMIC_ACQ_REL) != 0U) {
+ 							did_work = true;
+@@ -14789,7 +14937,8 @@
+ 							qmi_send_empty_req(glp, QRTR_LOCAL_PORT_UIM,
+ 							    qmip->uim_node, qmip->uim_port,
+ 							    0x2102U, QMI_UIM_GET_CARD_STATUS);
+-						} else if (!ctx->m2.uim.prov_enabled || ctx->m2.uim.prov_attempted) {
++						} else if (!ctx->m2.uim.prov_enabled ||
++						    (ctx->m2.uim.prov_attempted && ctx->m2.uim.prov_attempted_s1)) {
+ 							(void)__atomic_exchange_n(&mpss_bb_uim_prov_req, 0U, __ATOMIC_ACQ_REL);
+ 						}
+ 					}
