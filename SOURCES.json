@@ -932,6 +932,10 @@
       "sha256": "a3a903d5486cc30c996e6375e7b050bfa248952b6247522632cf83c62040801e",
       "source": "development/patches/xnu-12377/w26-sleep-wake-diag-logtail.patch"
     },
+    "patches/xnu-12377/w27-stock-parity-w62-w70-fan3.patch": {
+      "sha256": "1cbade4f9ab97338595af1ca2409d38f784066ce0de07aec7a7aeda23215340a",
+      "source": "local/w27-stock-parity-w62-w70-fan3"
+    },
     "plugins/appstore-corner-fix/RedwoodAppStoreCornerFix.c": {
       "sha256": "e2d96efaa30932611aa1584b471adc8e8a6cf779a5d7c61c3a8b391b82bc58a7",
       "source": "external/appstore-corner-fix/RedwoodAppStoreCornerFix.c"

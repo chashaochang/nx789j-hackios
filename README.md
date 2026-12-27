@@ -19,9 +19,12 @@
 
 ## 更新说明
 
+- **2026-12-27（`w27_full` 原厂对齐合波 + Phase-3 Smart Auto 风扇 + `recent_qmi` 诊断 — 已真机验收）**：
+  - 合入上游 `GIT-LINCC` Phase-3 Smart Auto 风扇（开机默认 `g_auto_mode=2`、15 s 冷启宽限、真高功率快充判别、息屏 40.0..44.0 °C 被动友好曲线与 ≥44.0 °C 即时拉满）、**Wave-62**（2S PD/PPS 温控 FCC 与旁路充电，严守 `pmic_wr=0`）、**Wave-63**（双 1115K SmartPA 与低延迟游戏音频）、**Wave-64**（AW86927 Boost/VBAT-comp 与 CoreHaptics 锐度）、**Wave-65**（RM692H5 动态降刷 `120→60→30 Hz`、HBM、平滑调光与 ACL）、**Wave-66 / Wave-69**（6 档平滑游戏温控斜坡、智能风扇防启停抖动与 `BG<=10` Prime 隔离 / 突发 `UT 11..20` 放行）、**Wave-70**（暗屏与锁屏前边缘误触防唤醒卡死）以及只读 `hw.nx789j_bb_recent_qmi` 元数据环诊断 sysctl（零 payload/PII）。
+  - 补丁见 [`patches/xnu-12377/w27-stock-parity-w62-w70-fan3.patch`](patches/xnu-12377/w27-stock-parity-w62-w70-fan3.patch)（18 文件，`FP_ARITH=0 / UDIVTI3=0 / PAC_BAD=0`，全套宿主 ASan/UBSan/TSan 全绿）；冷启稳态（13 min）实测负载 `0.98`、SoC `44.9 °C` / 电池 `39.0 °C (L0)`、Smart Auto 风扇 `8,000 RPM`（`err=0 stall=0`）、5G SA 4 格、Wi-Fi 5 GHz `rddm=0`、`CrashReporter` 零 `.ips`。
 - **2026-12-26（`w26_combo`、防揣兜睡死热修、电池页 W26、11 组用户态补齐与 `NativeMetal` Wave 6）**：
   - **已真机验证**：`inject26.c` / `libredwood26_bot34` 防揣兜息屏按不亮热修（见 [`patches/userland/inject26-pocket-wake-drop-0ms-lock.patch`](patches/userland/inject26-pocket-wake-drop-0ms-lock.patch)，息屏吸收触摸不再伪造 0-ms 锁屏键）；`RedwoodBatteryHealth` W26（无 Powerlog 快速兜底 + 原生充电图标）；伴生 GPU 仓同步至 [`ade3784`](https://github.com/chashaochang/NativeMetal-Adreno830/commit/ade3784d4f0a27e44691c2a6d1a1497faf2fdb44)（Wave 4–6 `4a61012`）；补齐 11 组已审计用户态源码与宿主单测（37 文件：`cc_usbmode`、`storage_fix`、`replay_fix`、`usb_apple_mux`、`spotlight_icons`、`pkr110_port`、`xcode_dev`、`gap10` CLI、`ios_hyper_port`、`display_align`/`lockdown_fix` 单测）。
-  - **已刷入并冷启通过（待补最终截屏 / 双卡插卡复核）**：`w26_combo`（`w24_sched_wi` + `w25_smc_apfs_spi` + `w26-dualsim-slot2-uim-prov.patch` 卡槽 2 `GW_SEC=0x02` `QMI_UIM 0x0038` 按槽独立激活），冷启全硬件子系统绿灯、零崩溃、无 SMC/Powerlog 空转，卡 1 5G SA 驻网正常；卡槽 2 当前物理空槽待插双卡实测。
+  - **已刷入并完成 BT / 蜂窝 / 相机验收（仅卡槽 2 待插双卡实测）**：`w26_combo`（`w24_sched_wi` + `w25_smc_apfs_spi` + `w26-dualsim-slot2-uim-prov.patch` 卡槽 2 `GW_SEC=0x02` `QMI_UIM 0x0038` 按槽独立激活），冷启全硬件子系统绿灯、零崩溃、无 SMC/Powerlog 空转，卡 1 5G SA 驻网正常；卡槽 2 当前物理空槽待插双卡实测。
   - **纯离线审计（未刷机）**：新增 `w26-sleep-wake-diag-logtail.patch`（日志尾部拷贝 + DPU 唤醒环形面包屑诊断补丁）与对应宿主测试。
 - **2026-12-25（`w25_smc_apfs_spi` 与 `NativeMetal` Wave 4 — 已随 `w26_combo` / `4a61012` 上机）**：`w25`（`RedwoodSMC` `#KEY`/`0xB8`、APFS 按偏移 O(log N) extent 查找、GICv3 SPI 默认路由 cluster-0 核、蓝牙 `LE_Set_Event_Mask` bit-40 适配）已合入 `w26_combo` 完成冷启初验；`NativeMetal` Wave 4 已随 Wave 5–6（`4a61012`）真机验证。
 - **2026-12-25（`w23` + `w24` 上游同步、调度与风扇加固 — 已真机验证）**：合入 `w23_upstream`（`GIT-LINCC` Wave 56/57 后台 `CPUMON` 2-strike 守卫、App Store 原生环境对齐及 Wi-Fi/蜂窝/风扇/手电筒/马达加固，和 `pkr110` `BlastDo` 截断修复）；合入 `w24`（`cc_fan` 无毛刺切档与 `_pendingStallReset`、`w24_sched_wi` `sched_clutch` 交互性算术修复 + 合成器线程组保护 + `work_interval`/`persona` 接口对齐）。
@@ -147,7 +150,7 @@ Siri 对话和亮光场景相机取景器截图后续陆续补齐。
 
 源码收录范围说明（以 `SOURCES.json` 为准）：
 
-- **本仓已收录源码**：GPU 伴生仓入口、红魔战控、游戏空间、控制中心（风扇［含 `w24` 加固］ / RGB / 性能 / USB 模式）、侧滑返回、实体按键动效、原生壁纸画廊、App Store 图标圆角、`DisplayAlign`、`mg-screenclass`、`MTLB` 兼容层、`RedwoodSBHyper`、`RedwoodStorageFix`、`replay_fix`、`redwood_usbmuxd`、`RedwoodSpotlightIcons`、`pkr110_port`、`xcode_dev`、双向一键切系统、Iris 视频编解码、`M2Scaler`、`cam3ad`、音频插件（含 `w22` 游戏内嘿 Siri 门控）、`gap10`（电池健康 W26 与预检/NFC/OTG/传感器 CLI）、`inject26.c` 息屏防睡死补丁及内核补丁（含 `w22`–`w26` 补丁与对应宿主测试）。
+- **本仓已收录源码**：GPU 伴生仓入口、红魔战控、游戏空间、控制中心（风扇［含 `w24` 加固］ / RGB / 性能 / USB 模式）、侧滑返回、实体按键动效、原生壁纸画廊、App Store 图标圆角、`DisplayAlign`、`mg-screenclass`、`MTLB` 兼容层、`RedwoodSBHyper`、`RedwoodStorageFix`、`replay_fix`、`redwood_usbmuxd`、`RedwoodSpotlightIcons`、`pkr110_port`、`xcode_dev`、双向一键切系统、Iris 视频编解码、`M2Scaler`、`cam3ad`、音频插件（含 `w22` 游戏内嘿 Siri 门控）、`gap10`（电池健康 W26 与预检/NFC/OTG/传感器 CLI）、`inject26.c` 息屏防睡死补丁及内核补丁（含 `w22`–`w27` 补丁与对应宿主测试）。
 - **仅真机验证、源码暂未导出到本仓**：`RedwoodSiriAuth`、`boot_apply.sh`、`inject_store26`、`RedwoodEnterpriseTrust`、`redwood_gnssd`、`inject_powerlog26`（当前停泊）及部分 `cam3ad` 原厂胶水文件，待复核后再逐步补导。
 
 ## 当前可用情况
