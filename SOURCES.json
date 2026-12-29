@@ -7,7 +7,7 @@
     },
     "CHANGELOG.md": {
       "before_edit_sha256": "0506f2f057408aff8bd948213a0754bc5caffde760eacdf9ea1e245c11a92c29",
-      "sha256": "6fb9adef5fb39769d1824fd94aafaad92c281e4a6f3072779c08896af2831b61",
+      "sha256": "da25a89c4859a2426e7526f7c7c1125383431cbe3730133c9165922148629f2d",
       "source": "development/CHANGELOG.md"
     },
     "DISCLAIMER.md": {
@@ -70,17 +70,17 @@
     },
     "NativeMetal.lock": {
       "before_edit_sha256": "b31c1bd2cd950c985b141922b493a3fab91ef05ef9dc051162d38fa162f6c627",
-      "sha256": "ea5fe3b67474dc97d6ad76505a45275521db7d3a1eaf2e546b848e8c81f101a6",
+      "sha256": "4f2386c1af5a4c41572d9cab1ec257a9d9cdb772f59740299c63a02e7f47c9ae",
       "source": "NativeMetal main"
     },
     "README.md": {
       "before_edit_sha256": "835deaddba45f864e5236ef14c4649e1d0ef4732df17e9ce983c0cdd71bf7e59",
-      "sha256": "1623ecc65d53ac3d68f41874a206efe24b1f1d6921fbd7dd311798d9afb5cbc9",
+      "sha256": "2d88bfecf97276ebff71e19062fa502627b6058c570c2a733c29d500822ae778",
       "source": "development/README.md"
     },
     "README_EN.md": {
       "before_edit_sha256": "6923e2ea587f8ef5b2f2a2f1c08393f7d2f0c7f3054c1d14f0dbb1d6edc1a957",
-      "sha256": "e50bb8030b87971f550368fbb217b7f1112cba5014f9c377f4e90e64feb52e44",
+      "sha256": "d2ebede9ad182535c819fc82c43f049bdbb3f9cc1aa02f0026adfc187099f1cd",
       "source": "development/README_EN.md"
     },
     "docs/BUILD_AND_DEPENDENCIES.md": {
@@ -1228,6 +1228,10 @@
       "before_edit_sha256": "b886c5a3346c68ecb3057362f879805ebfb38558708afdc3d97a90feaedc537c",
       "sha256": "cc567340076bb4d359f648f71fd6dbcf6cb81452b554ff48dfabc3275a850e1b",
       "source": "nx789j-hakios-ios26@92b5132c22240d8662f24ece4df5a3ba10f95bf9/scripts/userland/build_store26_loh.py#linker"
+    },
+    "userland/apns_phase_c/build_nacd_deps_mac.sh": {
+      "source": "nx789j-w28-w34o-sync",
+      "sha256": "9672a2c7c537b3ef00329df7abe83e52329e204a57adc0f7e45ab70bcae46007"
     },
     "userland/audio_plugin.c": {
       "before_edit_sha256": "2238d9cd5d7c472fd701301da92e209abee8d857260bf966a679578fe279b3c9",

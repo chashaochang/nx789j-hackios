@@ -145,5 +145,5 @@
   - **双向隔空投送（`awdl0`）**：`librw_w2p.dylib`（仅 `wifip2pd` 内放行 `sandbox_check`）、`w34o_awdl` SCC-STA 信道共享与 5 s 扫描礼让 + 热重启清理 `rddm_at`/`wlan_fw_faulted`；纯冷启实测 `awdl0` 与 `en0` 并发 0% 丢包、双向 2 MiB TCP/IPv6 校验一致、`ZERO_IPS`。
   - **无线 CoreDevice + 自动 DDI 挂载 + `installapp`**：更新 `rw-ddi-activate`、`inject_lockdown26.m` 与 `com.apple.installcoordination_proxy.plist`，冷启自动挂载 `27B52`、暴露 `64` 项能力与 `installapp`。
   - **游戏空间 v2 / 自动通话录音 / ST54J NFC / Phase C APNs**：同步 `userland/redmagic_control/`、`userland/callrec/` + `audio_plugin.c`、`userland/nfc_bridge/`、`userland/apns_phase_c/` 与 `nx789j_ir.{c,h}`。
-  - **Apple 账户 / iCloud / 弹窗治理**：同步 `apple-auth-store-v1-md.patch` 与 `store26-icloud-cn-and-ids-pnr-guard.patch`（`.icloud.com.cn` 对齐消除续期风暴；`identityservicesd` `ids_pnr_guard` 阻断全部 48 项 `alloy.*` 触发的 `ICLOUD_SMS_CONSENT`/iMessage/FaceTime 弹窗）；伴生 GPU 仓更新至 `5563169`（Wave 7A/7B/7C `0199bfb`）。
+  - **Apple 账户 / iCloud / 弹窗治理**：同步 `apple-auth-store-v1-md.patch` 与 `store26-icloud-cn-and-ids-pnr-guard.patch`（`.icloud.com.cn` 对齐消除续期风暴；`identityservicesd` `ids_pnr_guard` 阻断全部 48 项 `alloy.*` 触发的 `ICLOUD_SMS_CONSENT`/iMessage/FaceTime 弹窗）；伴生 GPU 仓更新至 `6c8f7a4`（Wave 7A–8 `061ff44`，含 PR `#152` `NMV2AirMemCache` 与 PR `#149` `O(1)` pass hoist，真机 `STAGE3_OVERALL=PASS`）。
 - **硬件安全底线**：全波次严守 `pmic_wr=0`（零写入 PMIC `0x1ee`/`s7i`），所有新增/修改内核对象均为 `FP_ARITH=0`、`0 ___udivti3`、`-Werror` 零警告。
