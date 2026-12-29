@@ -1,0 +1,3862 @@
+--- a/bsd/dev/hakios_dada_dpu.c
++++ b/bsd/dev/hakios_dada_dpu.c
+@@ -1114,6 +1114,88 @@
+ static uint32_t panel_saved_ar;
+ static uint32_t panel_bl_ok, panel_bl_err, panel_bl_skip, panel_bl_vbsync;
+ static uint32_t panel_off_cnt, panel_on_cnt, panel_blank_cnt;
++
++/* ---- Pure W26 DPU wake/sleep breadcrumb ring (host-testable, FP_ARITH=0, 0 polling) ---- */
++#define DPU_WAKE_CRUMB_MAX 16u
++
++struct dpu_wake_crumb {
++	uint32_t seq;
++	uint32_t dbv;
++	int16_t  rc_slp;
++	int16_t  rc_on;
++	uint8_t  dir;             /* 0=off, 1=on */
++	uint8_t  flags;           /* bit0=woke_from_sleep, bit1=dark_handover, bit2=in_sleep_after, bit3=kept_off */
++	uint16_t pad;
++};
++
++struct dpu_wake_ring {
++	uint32_t head;
++	uint32_t count;
++	uint32_t wake_errs;
++	struct dpu_wake_crumb items[DPU_WAKE_CRUMB_MAX];
++};
++
++static struct dpu_wake_ring panel_wake_ring;
++
++static inline void
++dada_dpu_wake_crumb_record(struct dpu_wake_ring *r, uint8_t dir, bool woke_from_sleep,
++    bool dark_handover, bool in_sleep_after, bool kept_off, int rc_slp, int rc_on, uint32_t dbv)
++{
++	if (r == NULL) {
++		return;
++	}
++	uint32_t idx = r->head % DPU_WAKE_CRUMB_MAX;
++	uint32_t seq = r->head + 1u;
++	struct dpu_wake_crumb *c = &r->items[idx];
++	c->seq = seq;
++	c->dbv = dbv;
++	c->rc_slp = (int16_t)(rc_slp < -32768 ? -32768 : (rc_slp > 32767 ? 32767 : rc_slp));
++	c->rc_on = (int16_t)(rc_on < -32768 ? -32768 : (rc_on > 32767 ? 32767 : rc_on));
++	c->dir = dir ? 1u : 0u;
++	c->flags = (uint8_t)((woke_from_sleep ? 1u : 0u) | (dark_handover ? 2u : 0u) |
++	    (in_sleep_after ? 4u : 0u) | (kept_off ? 8u : 0u));
++	c->pad = 0u;
++	r->head = seq;
++	if (r->count < DPU_WAKE_CRUMB_MAX) {
++		r->count++;
++	}
++	if (dir && (rc_slp != 0 || rc_on != 0)) {
++		r->wake_errs++;
++	}
++}
++
++static inline bool
++dada_dpu_wake_should_stay_off(int rc_slp, int rc_on, bool panel_in_sleep_after)
++{
++	return (rc_slp != 0 || rc_on != 0) && panel_in_sleep_after;
++}
++
++static inline size_t
++dada_dpu_wake_diag_fmt(const struct dpu_wake_ring *r, uint32_t on_cnt, uint32_t off_cnt,
++    uint32_t blank_cnt, bool panel_off_now, bool in_sleep_now, char *out, size_t cap)
++{
++	if (r == NULL || out == NULL || cap == 0u) {
++		return 0u;
++	}
++	int n = snprintf(out, cap, "on=%u off=%u blank=%u werr=%u poff=%u slp=%u n=%u",
++	    on_cnt, off_cnt, blank_cnt, r->wake_errs,
++	    panel_off_now ? 1u : 0u, in_sleep_now ? 1u : 0u, r->count);
++	size_t at = (n > 0 && (size_t)n < cap) ? (size_t)n : (cap - 1u);
++	uint32_t start = (r->head >= r->count) ? (r->head - r->count) : 0u;
++	for (uint32_t i = 0u; i < r->count && at + 1u < cap; i++) {
++		const struct dpu_wake_crumb *c = &r->items[(start + i) % DPU_WAKE_CRUMB_MAX];
++		n = snprintf(out + at, cap - at, " #%u:%c/%d,%d/f%x/b%u",
++		    c->seq, c->dir ? 'W' : 'S', (int)c->rc_slp, (int)c->rc_on,
++		    (unsigned)c->flags, c->dbv);
++		if (n <= 0 || (size_t)n >= cap - at) {
++			break;
++		}
++		at += (size_t)n;
++	}
++	out[at] = '\0';
++	return at;
++}
++/* ---- End pure W26 DPU wake/sleep breadcrumb ring --------------------------------------- */
+ static TUNABLE(uint32_t, panel_power_on, "fb_power", 2);
+ static TUNABLE(uint32_t, v26_dark_coalesce, "v26_dark_coalesce", 1);
+ #ifdef KERNEL
+@@ -1781,6 +1863,11 @@
+ #endif
+ 			/* Read back DCS 0x0A on every screen-off to confirm DISON=0 (never reuse stale wake cache). */
+ 			panel_read_power_mode_locked("off");
++			dada_dpu_wake_crumb_record(&panel_wake_ring, 0u, false, false,
++			    panel_in_sleep, true, 0, rc, 0u);
++		} else {
++			dada_dpu_wake_crumb_record(&panel_wake_ring, 0u, false, false,
++			    panel_in_sleep, panel_off, 0, rc, 0u);
+ 		}
+ 	} else {
+ 		static const struct panel_dcs_cmd dark_bl_cmds[2] = {
+@@ -1788,9 +1875,12 @@
+ 			{ 3, { 0x51, 0x00, 0x00 }, 0 },
+ 		};
+ 		bool woke_from_sleep = panel_in_sleep;
++		bool dh_used = false;
++		int rc_slp = 0;
+ 		uint32_t dbv = panel_bl != 0 ? panel_bl : 900u;
+ #ifdef KERNEL
+ 		uint32_t wake_phys = dpu_w65_low_floor_dbv(dbv, panel_low_floor_cfg != 0u);
++		dh_used = dark_handover;
+ #else
+ 		uint32_t wake_phys = dbv;
+ #endif
+@@ -1800,8 +1890,9 @@
+ 		};
+ 
+ 		if (panel_in_sleep) {
+-			rc = panel_dcs_run(slpout_cmds, 4, true, true);
+-			if (rc == 0) {
++			rc_slp = panel_dcs_run(slpout_cmds, 4, true, true);
++			rc = rc_slp;
++			if (rc_slp == 0) {
+ 				panel_in_sleep = false;
+ 			}
+ 		}
+@@ -1819,7 +1910,8 @@
+ 				{ 2, { 0x29, 0x00, 0x00 }, 20 },
+ 			};
+ 			if (panel_in_sleep) {
+-				if (panel_dcs_run(slpout_cmds, 4, true, true) == 0) {
++				rc_slp = panel_dcs_run(slpout_cmds, 4, true, true);
++				if (rc_slp == 0) {
+ 					panel_in_sleep = false;
+ 				}
+ 			}
+@@ -1833,57 +1925,70 @@
+ 				rc = panel_dcs_run(on_long, 1, true, true);
+ 			}
+ 		}
+-#ifdef KERNEL
+-		if (dark_handover) {
+-			panel_bl_blanked = true;
+-			panel_phys_dbv_applied = 0u;
+-			panel_dim_applied = 0x20u;
+-			bl_fallback_gen = panel_bl_fallback_arm_locked();
+-		} else
+-#endif
+-		{
+-			(void)panel_dcs_run(bcmds, 2, true, true);
+-			panel_bl_blanked = false;
+-#ifdef KERNEL
+-			panel_phys_dbv_applied = wake_phys;
+-			panel_dim_applied = 0x20u;
+-#endif
++		if (rc != 0 || rc_slp != 0) {
++			panel_read_power_mode_locked("wake-err");
+ 		}
++		if (dada_dpu_wake_should_stay_off(rc_slp, rc, panel_in_sleep)) {
++			/* Keep panel_off=true so the next power-button wake retries SLPOUT/DISON instead of short-circuiting. */
++			say("panel: wake failed while still asleep (rc_slp=%d rc_on=%d); keeping panel_off=true for retry\n",
++			    rc_slp, rc);
++			dada_dpu_wake_crumb_record(&panel_wake_ring, 1u, woke_from_sleep, dh_used,
++			    panel_in_sleep, true, rc_slp, rc, 0u);
++		} else {
+ #ifdef KERNEL
+-		if (!woke_from_sleep) {
+-			/* Re-arm ACL/dim when waking from shallow display-off (non-SLPIN). */
+-			uint8_t want_acl = dpu_w65_acl_cmd_byte(panel_acl_cfg);
+-			uint8_t want_dim = dpu_w65_dim_cmd_byte(panel_dim_cfg != 0u, false);
+-			const struct panel_dcs_cmd pcmds[3] = {
+-				{ 2, { 0xfe, 0x00, 0x00 }, 0 },
+-				{ 2, { 0x55, want_acl, 0x00 }, 0 },
+-				{ 2, { 0x53, want_dim, 0x00 }, 0 },
+-			};
+-			if (panel_dcs_run(pcmds, 3, true, true) == 0) {
+-				panel_acl_applied = want_acl;
+-				panel_dim_applied = want_dim;
+-			}
+-		}
++			if (dark_handover) {
++				panel_bl_blanked = true;
++				panel_phys_dbv_applied = 0u;
++				panel_dim_applied = 0x20u;
++				bl_fallback_gen = panel_bl_fallback_arm_locked();
++			} else
+ #endif
+-		if (panel_on_cnt == 0u || (woke_from_sleep && panel_on_cnt <= 2u)) {
+-			panel_read_power_mode_locked("on");
+-		}
+-		panel_resume_ar_locked();
+-		panel_off = false;
+-		panel_on_cnt++;
+-		pcc_reapply_locked();
++			{
++				(void)panel_dcs_run(bcmds, 2, true, true);
++				panel_bl_blanked = false;
+ #ifdef KERNEL
+-		dpu_flip_tr.last_active_ms = dpu_w65_now_ms();
+-		dpu_w65_arm_idle_timer(DPU_W65_IDLE_STEP1_MS);
++				panel_phys_dbv_applied = wake_phys;
++				panel_dim_applied = 0x20u;
+ #endif
+-		if (woke_from_sleep) {
++			}
+ #ifdef KERNEL
+-			if (panel_verify_async_arm_locked(&async_verify_gen)) {
+-				schedule_async_verify = true;
+-			} else
++			if (!woke_from_sleep) {
++				/* Re-arm ACL/dim when waking from shallow display-off (non-SLPIN). */
++				uint8_t want_acl = dpu_w65_acl_cmd_byte(panel_acl_cfg);
++				uint8_t want_dim = dpu_w65_dim_cmd_byte(panel_dim_cfg != 0u, false);
++				const struct panel_dcs_cmd pcmds[3] = {
++					{ 2, { 0xfe, 0x00, 0x00 }, 0 },
++					{ 2, { 0x55, want_acl, 0x00 }, 0 },
++					{ 2, { 0x53, want_dim, 0x00 }, 0 },
++				};
++				if (panel_dcs_run(pcmds, 3, true, true) == 0) {
++					panel_acl_applied = want_acl;
++					panel_dim_applied = want_dim;
++				}
++			}
+ #endif
+-			{
+-				panel_verify_120hz_locked();
++			if (panel_on_cnt == 0u || (woke_from_sleep && panel_on_cnt <= 2u)) {
++				panel_read_power_mode_locked("on");
++			}
++			panel_resume_ar_locked();
++			panel_off = false;
++			panel_on_cnt++;
++			pcc_reapply_locked();
++#ifdef KERNEL
++			dpu_flip_tr.last_active_ms = dpu_w65_now_ms();
++			dpu_w65_arm_idle_timer(DPU_W65_IDLE_STEP1_MS);
++#endif
++			dada_dpu_wake_crumb_record(&panel_wake_ring, 1u, woke_from_sleep, dh_used,
++			    panel_in_sleep, false, rc_slp, rc, dh_used ? 0u : wake_phys);
++			if (woke_from_sleep) {
++#ifdef KERNEL
++				if (panel_verify_async_arm_locked(&async_verify_gen)) {
++					schedule_async_verify = true;
++				} else
++#endif
++				{
++					panel_verify_120hz_locked();
++				}
+ 			}
+ 		}
+ 	}
+@@ -2215,6 +2320,22 @@
+ 	return error;
+ }
+ 
++static int
++sysctl_nx789j_dpu_wake_diag(__unused struct sysctl_oid *oidp, __unused void *arg1,
++    __unused int arg2, struct sysctl_req *req)
++{
++	char buf[640];
++	size_t n;
++	lck_mtx_lock(&panel_lock);
++	n = dada_dpu_wake_diag_fmt(&panel_wake_ring, panel_on_cnt, panel_off_cnt,
++	    panel_blank_cnt, panel_off, panel_in_sleep, buf, sizeof(buf));
++	lck_mtx_unlock(&panel_lock);
++	return SYSCTL_OUT(req, buf, n + 1u);
++}
++
++SYSCTL_PROC(_hw, OID_AUTO, nx789j_dpu_wake_diag, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
++    NULL, 0, sysctl_nx789j_dpu_wake_diag, "A", "Read-only DPU sleep/wake breadcrumb ring");
++
+ SYSCTL_PROC(_hw, OID_AUTO, nx789j_panel_power, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+     NULL, 0, sysctl_nx789j_panel_power, "I", "NX789J OLED panel power (0=off, 1=on)");
+ 
+--- a/bsd/dev/hakios_dada_wifi.c
++++ b/bsd/dev/hakios_dada_wifi.c
+@@ -3530,9 +3530,6 @@
+ 	}
+ 	if (block <= 512ULL) {
+ 		bzero(p, (size_t)block);
+-#if defined(__aarch64__)
+-		__builtin_arm_dsb(0xf);
+-#endif
+ 		return p;
+ 	}
+ 	/* Leading hal_rx_desc + headroom guard (512 B strictly covers 32-64 B headroom + 400 B hal_rx_desc). */
+@@ -3548,9 +3545,7 @@
+ 			bzero(p + tail_off, (size_t)(tail_end - tail_off));
+ 		}
+ 	}
+-#if defined(__aarch64__)
+-	__builtin_arm_dsb(0xf);
+-#endif
++	/* Wave-60: omit redundant dsb sy here; plat_dma_map() issues dsb oshst before handing SKB to WCN7860. */
+ 	return p;
+ }
+ 
+@@ -3671,6 +3666,10 @@
+ static bool rddm_scanned;
+ static const uint8_t *rddm_seg0_va;
+ static uint64_t rddm_seg0_pa;
++#define RDDM_CAND_MAX 64u
++static const uint8_t *rddm_cand_va[RDDM_CAND_MAX];
++static uint64_t rddm_cand_pa[RDDM_CAND_MAX];
++static uint32_t rddm_cand_cnt;
+ 
+ /* Wave-53 persistent RDDM / FW-fault telemetry & instant 5G failover state (zero-PII). */
+ LCK_GRP_DECLARE(wifi_rddm_lck_grp, "dwifi_rddm");
+@@ -3884,31 +3883,122 @@
+ 	uint64_t at = 0, start = 0, scan_len = hp.used;
+ 	unsigned shown = 0, run = 0;
+ 
+-	if (rddm_seg0_va != NULL) {
+-		uint32_t ver = 0, hlen = 0;
+-		memcpy(&ver, rddm_seg0_va, 4);
+-		memcpy(&hlen, rddm_seg0_va + 4, 4);
+-		say("rddm: seg0 pa=%#llx ver=%#x hlen=%#x\n", (unsigned long long)rddm_seg0_pa, ver, hlen);
+-		if (ver != 1 || hlen < 0x48 || hlen > 0x400) {
+-			say("rddm: seg0 not populated (no RDDM captured); skipping full DMA heap scan\n");
+-			return;
++	if (rddm_seg0_va != NULL || rddm_cand_cnt > 0u) {
++		const uint8_t *hit_va = NULL;
++		uint64_t hit_pa = 0;
++		uint32_t hit_ver = 0, hit_hlen = 0;
++
++		if (rddm_seg0_va != NULL) {
++			uint32_t ver = 0, hlen = 0;
++			memcpy(&ver, rddm_seg0_va, 4);
++			memcpy(&hlen, rddm_seg0_va + 4, 4);
++			say("rddm: seg0 pa=%#llx ver=%#x hlen=%#x (cands=%u)\n",
++			    (unsigned long long)rddm_seg0_pa, ver, hlen, rddm_cand_cnt);
++			if (ver == 1 && hlen >= 0x48 && hlen <= 0x400) {
++				hit_va = rddm_seg0_va;
++				hit_pa = rddm_seg0_pa;
++				hit_ver = ver;
++				hit_hlen = hlen;
++			}
+ 		}
+-		{
++		if (hit_va == NULL) {
++			uint32_t cnt = __atomic_load_n(&rddm_cand_cnt, __ATOMIC_ACQUIRE);
++			if (cnt > RDDM_CAND_MAX) {
++				cnt = RDDM_CAND_MAX;
++			}
++			for (uint32_t idx = 0; idx < cnt; idx++) {
++				const uint8_t *va = rddm_cand_va[idx];
++				uint32_t ver = 0, hlen = 0;
++				bool printable = false;
++				if (va == NULL) {
++					continue;
++				}
++				memcpy(&ver, va, 4);
++				memcpy(&hlen, va + 4, 4);
++				if (ver != 1 || hlen < 0x48 || hlen > 0x400) {
++					continue;
++				}
++				for (size_t j = 0; j < 16u; j++) {
++					uint8_t ch = va[hlen + j];
++					if (ch >= 0x20 && ch < 0x7f) {
++						printable = true;
++						break;
++					}
++				}
++				if (printable) {
++					hit_va = va;
++					hit_pa = rddm_cand_pa[idx];
++					hit_ver = ver;
++					hit_hlen = hlen;
++					say("rddm: cand[%u] pa=%#llx ver=%#x hlen=%#x\n",
++					    idx, (unsigned long long)hit_pa, hit_ver, hit_hlen);
++					break;
++				}
++			}
++		}
++		if (hit_va != NULL) {
+ 			char sfr[128];
+ 			size_t k = 0;
+ 			for (size_t j = 0; j < 0x78 && k + 1 < sizeof(sfr); j++) {
+-				uint8_t ch = rddm_seg0_va[hlen + j];
++				uint8_t ch = hit_va[hit_hlen + j];
+ 				sfr[k++] = (ch >= 0x20 && ch < 0x7f) ? (char)ch : '.';
+ 			}
+ 			sfr[k] = 0;
+-			say("rddm: Q6-SFR (+%#x): %s\n", hlen, sfr);
++			say("rddm: Q6-SFR (+%#x): %s\n", hit_hlen, sfr);
+ 			lck_mtx_lock(&wifi_rddm_lock);
+ 			wifi_w53_sanitize_ascii(wifi_rddm_sfr, sizeof(wifi_rddm_sfr), sfr, k);
+ 			__atomic_store_n(&wifi_rddm_sfr_valid, 1u, __ATOMIC_RELEASE);
+ 			lck_mtx_unlock(&wifi_rddm_lock);
++			mem = (const char *)hit_va;
++			scan_len = 512u << 10;
++		} else {
++			/* Fallback: scan all 512 KiB candidate segments for assert strings */
++			uint32_t cnt = __atomic_load_n(&rddm_cand_cnt, __ATOMIC_ACQUIRE);
++			if (cnt > RDDM_CAND_MAX) {
++				cnt = RDDM_CAND_MAX;
++			}
++			static const char *const fkeys[] = { ".c:", "ssert", "FATAL" };
++			say("rddm: no BHIe v1 header in %u 512KiB segs; scanning for assert strings\n", cnt);
++			for (uint32_t idx = 0; idx < cnt && shown < 16; idx++) {
++				const char *smem = (const char *)rddm_cand_va[idx];
++				if (smem == NULL) {
++					continue;
++				}
++				run = 0;
++				for (uint64_t sat = 0; sat < (512u << 10) && shown < 16; sat++) {
++					char c = smem[sat];
++					if (c >= 0x20 && c < 0x7f) {
++						if (run++ == 0) {
++							start = sat;
++						}
++						continue;
++					}
++					if (run >= 12) {
++						char line[160];
++						size_t n = MIN((size_t)run, sizeof(line) - 1);
++						memcpy(line, smem + start, n);
++						line[n] = 0;
++						for (size_t k = 0; k < sizeof(fkeys) / sizeof(fkeys[0]); k++) {
++							if (has(line, fkeys[k])) {
++								if (shown == 0u) {
++									wifi_save_rddm_hint(line, true);
++									lck_mtx_lock(&wifi_rddm_lock);
++									wifi_w53_sanitize_ascii(wifi_rddm_sfr, sizeof(wifi_rddm_sfr), line, n);
++									__atomic_store_n(&wifi_rddm_sfr_valid, 1u, __ATOMIC_RELEASE);
++									lck_mtx_unlock(&wifi_rddm_lock);
++								}
++								say("rddm: cand[%u]+%#llx: %s\n", idx, start, line);
++								shown++;
++								break;
++							}
++						}
++					}
++					run = 0;
++				}
++			}
++			say("rddm: fallback %u strings\n", shown);
++			return;
+ 		}
+-		mem = (const char *)rddm_seg0_va;
+-		scan_len = 512u << 10;
+ 	} else {
+ 		if (mem == NULL || hp.size == 0 || scan_len == 0) {
+ 			return;
+@@ -3978,8 +4068,42 @@
+ 				say("stuck pins: gpio%u cfg 0x%x in_out 0x%x\n", pins[i], rd(tlmm + 0x1000UL * pins[i]),
+ 				    rd(tlmm + 0x1000UL * pins[i] + 4));
+ 			}
++		}
++	}
++}
++
++size_t hakios_dada_wifi_copy_trail(char *buf, size_t cap);
++
++size_t
++hakios_dada_wifi_copy_trail(char *buf, size_t cap)
++{
++	uint32_t total, start, k;
++	size_t off = 0;
++
++	if (buf == NULL || cap < 2u) {
++		return 0u;
++	}
++	buf[0] = '\0';
++	total = trail_next;
++	if (total == 0u) {
++		return 0u;
++	}
++	start = total > 24u ? total - 24u : 0u;
++	for (k = start; k < total && off + 2u < cap; k++) {
++		uint32_t idx = k % TRAIL_LINES;
++		int w = snprintf(buf + off, cap - off, "[%llu] %s\n",
++		    (unsigned long long)trail_ms[idx], trail[idx]);
++		if (w <= 0) {
++			break;
+ 		}
++		if ((size_t)w >= cap - off) {
++			off = cap - 1u;
++			break;
++		}
++		off += (size_t)w;
+ 	}
++	buf[off] = '\0';
++	return off;
+ }
+ 
+ /*
+@@ -4422,9 +4546,17 @@
+ 	void *p = hp_alloc(n, bus);
+ 
+ 	if (n >= (256u << 10)) {
+-		if (rddm_seg0_va == NULL && n == (512u << 10) && p != NULL) {
+-			rddm_seg0_va = (const uint8_t *)p;
+-			rddm_seg0_pa = bus ? *bus : 0ULL;
++		if (n == (512u << 10) && p != NULL) {
++			if (rddm_seg0_va == NULL) {
++				rddm_seg0_va = (const uint8_t *)p;
++				rddm_seg0_pa = bus ? *bus : 0ULL;
++			}
++			if (rddm_cand_cnt < RDDM_CAND_MAX) {
++				uint32_t idx = rddm_cand_cnt;
++				rddm_cand_va[idx] = (const uint8_t *)p;
++				rddm_cand_pa[idx] = bus ? *bus : 0ULL;
++				__atomic_store_n(&rddm_cand_cnt, idx + 1u, __ATOMIC_RELEASE);
++			}
+ 		}
+ 		/* Wave-4: log only >=2 MiB allocations by default (cuts 38 -> 4 COM6 lines); dadawifi_verbose=1 logs all. */
+ 		if (n >= (2u << 20) || hakios_dada_wifi_verbose() != 0) {
+@@ -4437,9 +4569,17 @@
+ static void
+ plat_dma_free(size_t n __unused, void *p, uint64_t bus __unused)
+ {
+-	if (p != NULL && (const uint8_t *)p == rddm_seg0_va) {
+-		rddm_seg0_va = NULL;
+-		rddm_seg0_pa = 0;
++	if (p != NULL) {
++		if ((const uint8_t *)p == rddm_seg0_va) {
++			rddm_seg0_va = NULL;
++			rddm_seg0_pa = 0;
++		}
++		for (uint32_t idx = 0; idx < rddm_cand_cnt && idx < RDDM_CAND_MAX; idx++) {
++			if (rddm_cand_va[idx] == (const uint8_t *)p) {
++				rddm_cand_va[idx] = NULL;
++				rddm_cand_pa[idx] = 0;
++			}
++		}
+ 	}
+ 	hp_free(p);
+ }
+@@ -4452,8 +4592,13 @@
+ 	if (p == NULL || !wifi_dma_range_valid((uint64_t)hp.base_va, hp.size, (uint64_t)(vm_offset_t)p, (uint64_t)n, &off)) {
+ 		return 0;               /* only memory already in the window is reachable; nothing is bounced */
+ 	}
+-	/* Order Normal-NC CPU stores (TX payload / zeroed hal_rx_desc) before WCN7860 DMA or PCIe doorbell MMIO */
++	/* Wave-60: Outer-Shareable store barrier orders Normal-NC CPU stores before WCN7860 DMA / PCIe doorbell MMIO
++	 * without stalling unrelated cacheable loads (replaces heavier full-system dsb sy per packet). */
++#if defined(__aarch64__)
++	__asm__ volatile("dsb oshst" ::: "memory");
++#else
+ 	__builtin_arm_dsb(0xf);
++#endif
+ 	return hp.base_pa + off;
+ }
+ 
+@@ -5450,6 +5595,25 @@
+ 		}
+ 	}
+ 	say("ath12k: the cycle returns\n");
++}
++
++void hakios_dada_wifi_on_restarted(void);
++
++void
++hakios_dada_wifi_on_restarted(void)
++{
++	extern void hakios_dada_wlan_on_fw_recovered(void) __attribute__((weak));
++	uint64_t had_rddm = __atomic_exchange_n(&rddm_at, 0ULL, __ATOMIC_ACQ_REL);
++	rddm_scanned = false;
++	__atomic_store_n(&wifi_fw_fault_pending, 0u, __ATOMIC_RELEASE);
++	__atomic_store_n(&wifi_fw_fault_notified, 0u, __ATOMIC_RELEASE);
++	if (had_rddm != 0ULL) {
++		say("ath12k: firmware hot-reset recovery complete: clearing RDDM latch (prev rddm_at=%llu)\n",
++		    (unsigned long long)had_rddm);
++	}
++	if (hakios_dada_wlan_on_fw_recovered != NULL) {
++		hakios_dada_wlan_on_fw_recovered();
++	}
+ }
+ 
+ /* a mark from the driver's own code (tools/ath12k-cbc.py), said through this file's log rather than the shim's */
+@@ -5949,6 +6113,30 @@
+ 	return dark_wake_at_ms;
+ }
+ /* ---- End pure Wave-9 weak-hold rising-edge counter & dark-wake release helper ------------------- */
++
++/* ---- Pure Wave-60 dark-screen active download micro-gap cap (host-testable, FP_ARITH=0) --------- */
++static inline uint32_t
++wifi_wave60_dark_burst_cap_us(uint32_t sleep_us, uint32_t leeway_us, bool poll_custom,
++    uint32_t stage, bool dark, uint32_t quiet, uint32_t *leeway_out)
++{
++	uint32_t out_us = sleep_us;
++	uint32_t out_lw = leeway_us;
++
++	/*
++	 * During active screen-off downloads (associated dark traffic that JUST moved, quiet < 2),
++	 * hold 150 us for 2 ticks (300 us total) instead of dropping straight to 2000 us on air gaps.
++	 * Idle dark standby (quiet >= 2) and multicast-filtered ticks (quiet preserved >= 8) stay 100% untouched.
++	 */
++	if (!poll_custom && dark && stage >= 8u && quiet < 2u && out_us > 150u) {
++		out_us = 150u;
++		out_lw = 0u;
++	}
++	if (leeway_out != NULL) {
++		*leeway_out = out_lw;
++	}
++	return out_us;
++}
++/* ---- End pure Wave-60 dark-screen active download micro-gap cap ------------------------------- */
+ 
+ /* ---- Pure Wave-17 dark-wake pre-warm probe & beacon-safe SLPOUT holdover (host-testable, FP_ARITH=0) */
+ #define WIFI_DARK_WAKE_PROBE_MIN_MS     15000u  /* Only send on-channel wake probe after >=15 s dark standby */
+@@ -6351,6 +6539,8 @@
+ 			}
+ 			sleep_us_now = wifi_wave8_coldboot_cap_us(sleep_us_now, lw_us, poll_custom,
+ 			    eff_stage, dark, &lw_us, NULL);
++			sleep_us_now = wifi_wave60_dark_burst_cap_us(sleep_us_now, lw_us, poll_custom,
++			    eff_stage, dark, quiet, &lw_us);
+ 			if (wifi_poll_wait_us(sleep_us_now, lw_us)) {
+ 				quiet = 0;
+ 			} else if (quiet < 0xfffffff0u) {
+--- a/bsd/dev/redwood_buttons.c
++++ b/bsd/dev/redwood_buttons.c
+@@ -491,6 +491,9 @@
+ 		return;
+ 	}
+ 	if (held_ns >= REDWOOD_DARK_WD_PRESS_MIN_NS && held_ns <= REDWOOD_DARK_WD_PRESS_MAX_NS) {
++		if (st->pending_unack) {
++			redwood_dark_wd_count_unack(st, now_ns);
++		}
+ 		st->pending_unack = true;
+ 		st->pending_release_ns = now_ns;
+ 	}
+--- a/bsd/dev/nx789j_iris_hfi.c
++++ b/bsd/dev/nx789j_iris_hfi.c
+@@ -448,6 +448,45 @@
+ 		*id = g_iris.next_packet_id;
+ 	}
+ 	return added && iris_cmdq_write(&b);
++}
++
++static uint32_t
++iris_iova_alloc_span(uint32_t *base_out, uint32_t *size_out, uint32_t req_size)
++{
++	uint32_t aligned = iris_iova_align_up(req_size);
++	if (aligned == 0u) {
++		return 0u;
++	}
++	uint32_t base = iris_iova_arena_alloc(&g_iris.iova_arena, aligned);
++	if (base == 0u) {
++		return 0u;
++	}
++	iris_dma_pool_evict_range(base, aligned);
++	if (base_out != NULL) {
++		*base_out = base;
++	}
++	if (size_out != NULL) {
++		*size_out = aligned;
++	}
++	return base;
++}
++
++static void
++iris_iova_free_span(uint32_t *base_io, uint32_t *size_io)
++{
++	if (base_io == NULL || *base_io == 0u) {
++		return;
++	}
++	uint32_t b = *base_io;
++	uint32_t sz = (size_io != NULL) ? *size_io : 0u;
++	if (sz != 0u) {
++		iris_dma_pool_evict_range(b, sz);
++	}
++	iris_iova_arena_free(&g_iris.iova_arena, b);
++	*base_io = 0u;
++	if (size_io != NULL) {
++		*size_io = 0u;
++	}
+ }
+ 
+ static bool
+@@ -489,6 +528,13 @@
+ 	}
+ 	if (!iris_dma_batch_end()) {
+ 		freed = false;
++	}
++	if (freed) {
++		iris_iova_free_span(&s->iova_slab_base, &s->iova_slab_size);
++		iris_iova_free_span(&s->iova_dpb_base, &s->iova_dpb_size);
++		iris_iova_free_span(&s->iova_bs_base, &s->iova_bs_size);
++		iris_iova_free_span(&s->iova_raw_base, &s->iova_raw_size);
++		s->dpb_iova_base = 0u;
+ 	}
+ 	return freed;
+ }
+@@ -925,7 +971,6 @@
+ 	}
+ 
+ 	uint32_t raw_target = count < IRIS_RAW_POOL_COUNT ? IRIS_RAW_POOL_COUNT : count;
+-	uint32_t intern_base = IRIS_IOVA_INTERNAL_BASE + (s->session_id - 1u) * IRIS_IOVA_SESSION_STRIDE;
+ 	uint32_t min_y_stride = is_10bit ? iris_align(coded_w * 2u, 256u) : iris_align(coded_w, 128u);
+ 	uint32_t new_y_stride = iris_dec_choose_aligned_stride(min_y_stride, s->pref_out_stride,
+ 	    is_10bit ? 256u : 128u);
+@@ -958,7 +1003,7 @@
+ 		return EOPNOTSUPP;
+ 	}
+ 
+-	uint32_t dpb_iova = s->intern_dpb.iova ? s->intern_dpb.iova : s->dpb_iova_base;
++	uint32_t dpb_iova = s->iova_dpb_base;
+ 	bool need_dpb_alloc = (s->intern_dpb.kva == 0);
+ 	bool raw_geom_changed = (is_10bit != s->is_10bit) ||
+ 	    new_y_stride != s->y_stride || new_y_scanlines != s->y_scanlines ||
+@@ -971,25 +1016,27 @@
+ 	iris_dma_batch_begin();
+ 	if (dpb_geom_changed) {
+ 		uint64_t dpb_bytes = (uint64_t)new_dpb_frame * dpb_cnt;
+-		if (dpb_bytes > IRIS_IOVA_SESSION_STRIDE || dpb_iova < intern_base) {
++		if (dpb_bytes > IRIS_IOVA_SESSION_STRIDE) {
+ 			(void)iris_dma_batch_end();
+-			iris_say("dec psc dpb bounds sid=%u dpb_bytes=%llu iova=0x%x\n",
+-			    s->wire_session_id, (unsigned long long)dpb_bytes, dpb_iova);
++			iris_say("dec psc dpb bounds sid=%u dpb_bytes=%llu\n",
++			    s->wire_session_id, (unsigned long long)dpb_bytes);
+ 			s->psc_rejected = true;
+ 			return EOPNOTSUPP;
+ 		}
+ 		uint32_t dpb_sz = iris_align((uint32_t)dpb_bytes, 65536u);
+-		if ((uint64_t)(dpb_iova - intern_base) + dpb_sz > IRIS_IOVA_SESSION_STRIDE) {
+-			(void)iris_dma_batch_end();
+-			iris_say("dec psc dpb iova overflow sid=%u off=0x%x sz=0x%x\n",
+-			    s->wire_session_id, dpb_iova - intern_base, dpb_sz);
+-			s->psc_rejected = true;
+-			return EOPNOTSUPP;
+-		}
+ 		if (!iris_dma_free_unmap(&s->intern_dpb)) {
+ 			(void)iris_dma_batch_end();
+ 			return EIO;
+ 		}
++		if (dpb_iova == 0u || dpb_sz > s->iova_dpb_size) {
++			iris_iova_free_span(&s->iova_dpb_base, &s->iova_dpb_size);
++			dpb_iova = iris_iova_alloc_span(&s->iova_dpb_base, &s->iova_dpb_size, dpb_sz);
++			s->dpb_iova_base = dpb_iova;
++			if (dpb_iova == 0u) {
++				(void)iris_dma_batch_end();
++				return ENOMEM;
++			}
++		}
+ 		if (raw_geom_changed) {
+ 			for (uint32_t i = 0; i < s->raw_count; i++) {
+ 				if (!iris_dma_free_unmap(&s->raw[i])) {
+@@ -999,6 +1046,7 @@
+ 				s->raw_state[i] = IRIS_BUF_HOST;
+ 			}
+ 			s->raw_count = 0;
++			iris_iova_free_span(&s->iova_raw_base, &s->iova_raw_size);
+ 			s->y_stride = new_y_stride;
+ 			s->uv_stride = new_uv_stride;
+ 			s->y_scanlines = new_y_scanlines;
+@@ -1013,21 +1061,25 @@
+ 		}
+ 	} else if (dpb_cnt > s->intern_dpb.size / s->dpb_frame_size) {
+ 		uint64_t dpb_bytes = (uint64_t)s->dpb_frame_size * dpb_cnt;
+-		if (dpb_bytes > IRIS_IOVA_SESSION_STRIDE || dpb_iova < intern_base) {
++		if (dpb_bytes > IRIS_IOVA_SESSION_STRIDE) {
+ 			(void)iris_dma_batch_end();
+ 			s->psc_rejected = true;
+ 			return EOPNOTSUPP;
+ 		}
+ 		uint32_t dpb_sz = iris_align((uint32_t)dpb_bytes, 65536u);
+-		if ((uint64_t)(dpb_iova - intern_base) + dpb_sz > IRIS_IOVA_SESSION_STRIDE) {
+-			(void)iris_dma_batch_end();
+-			s->psc_rejected = true;
+-			return EOPNOTSUPP;
+-		}
+ 		if (!iris_dma_free_unmap(&s->intern_dpb)) {
+ 			(void)iris_dma_batch_end();
+ 			return EIO;
+ 		}
++		if (dpb_iova == 0u || dpb_sz > s->iova_dpb_size) {
++			iris_iova_free_span(&s->iova_dpb_base, &s->iova_dpb_size);
++			dpb_iova = iris_iova_alloc_span(&s->iova_dpb_base, &s->iova_dpb_size, dpb_sz);
++			s->dpb_iova_base = dpb_iova;
++			if (dpb_iova == 0u) {
++				(void)iris_dma_batch_end();
++				return ENOMEM;
++			}
++		}
+ 		if (!iris_dma_alloc_map(&s->intern_dpb, dpb_iova, dpb_sz, false)) {
+ 			(void)iris_dma_batch_end();
+ 			return ENOMEM;
+@@ -1038,10 +1090,31 @@
+ 		s->psc_rejected = true;
+ 		return EOPNOTSUPP;
+ 	}
++	uint64_t raw_need64 = (uint64_t)raw_target * (uint64_t)s->raw_frame_size;
++	if (raw_need64 > IRIS_IOVA_RAW_SESSION_STRIDE) {
++		(void)iris_dma_batch_end();
++		s->psc_rejected = true;
++		return EOPNOTSUPP;
++	}
++	uint32_t raw_need = iris_align((uint32_t)raw_need64, 65536u);
++	if (s->iova_raw_base == 0u || raw_need > s->iova_raw_size) {
++		for (uint32_t i = 0; i < s->raw_count; i++) {
++			if (!iris_dma_free_unmap(&s->raw[i])) {
++				(void)iris_dma_batch_end();
++				return EIO;
++			}
++			s->raw_state[i] = IRIS_BUF_HOST;
++		}
++		s->raw_count = 0;
++		iris_iova_free_span(&s->iova_raw_base, &s->iova_raw_size);
++		if (iris_iova_alloc_span(&s->iova_raw_base, &s->iova_raw_size, raw_need) == 0u) {
++			(void)iris_dma_batch_end();
++			return ENOMEM;
++		}
++	}
+ 	while (s->raw_count < raw_target) {
+ 		uint32_t i = s->raw_count;
+-		uint32_t addr = IRIS_IOVA_RAW_BASE + (s->session_id - 1u) * IRIS_IOVA_RAW_SESSION_STRIDE +
+-		    i * s->raw_frame_size;
++		uint32_t addr = s->iova_raw_base + i * s->raw_frame_size;
+ 		if (!iris_dma_alloc_map(&s->raw[i], addr, s->raw_frame_size, true)) {
+ 			(void)iris_dma_batch_end();
+ 			return ENOMEM;
+@@ -1543,14 +1616,21 @@
+ 	 */
+ 	struct iris_dma_buf *slices[6] = { &s->intern_bin, &s->intern_comv, &s->intern_non_comv,
+ 		&s->intern_line, &s->intern_persist, &s->intern_partial };
+-	uint32_t slot = s->session_id - 1u;
+-	uint32_t cur = IRIS_IOVA_INTERNAL_BASE + slot * IRIS_IOVA_SESSION_STRIDE;
++	uint32_t cur = iris_iova_alloc_span(&s->iova_slab_base, &s->iova_slab_size, (uint32_t)slab_bytes);
+ 	uint32_t bs_sz = iris_bitstream_buf_size(s->width, s->height, s->is_10bit);
+-	uint32_t bs = IRIS_IOVA_BITSTREAM_BASE + slot * IRIS_IOVA_BITSTREAM_STRIDE;
++	uint32_t bs = iris_iova_alloc_span(&s->iova_bs_base, &s->iova_bs_size,
++	    bs_sz < IRIS_MAX_BITSTREAM_BYTES ? IRIS_MAX_BITSTREAM_BYTES : bs_sz);
++	if (cur == 0u || bs == 0u) {
++		iris_iova_free_span(&s->iova_slab_base, &s->iova_slab_size);
++		iris_iova_free_span(&s->iova_bs_base, &s->iova_bs_size);
++		return ENOMEM;
++	}
+ 
+ 	iris_dma_batch_begin();
+ 	if (!iris_dma_alloc_map(&s->intern_slab, cur, (uint32_t)slab_bytes, false)) {
+ 		(void)iris_dma_batch_end();
++		iris_iova_free_span(&s->iova_slab_base, &s->iova_slab_size);
++		iris_iova_free_span(&s->iova_bs_base, &s->iova_bs_size);
+ 		return ENOMEM;
+ 	}
+ 	for (uint32_t i = 0; i < 6u; i++) {
+@@ -1564,17 +1644,23 @@
+ 		slices[i]->cached = false;
+ 		cur += sizes[i];
+ 	}
+-	s->dpb_iova_base = cur;
+ 	if (!iris_dma_alloc_map(&s->bitstream, bs, bs_sz, true)) {
+ 		(void)iris_dma_batch_end();
+ 		return ENOMEM;
+ 	}
+ 	if (s->dec_prealloc_hint) {
++		uint32_t dpb_base = iris_iova_alloc_span(&s->iova_dpb_base, &s->iova_dpb_size, sizes[6]);
++		uint32_t raw_base = iris_iova_alloc_span(&s->iova_raw_base, &s->iova_raw_size,
++		    s->raw_frame_size * IRIS_RAW_POOL_COUNT);
++		s->dpb_iova_base = dpb_base;
++		if (dpb_base == 0u || raw_base == 0u) {
++			(void)iris_dma_batch_end();
++			return ENOMEM;
++		}
+ 		if (!iris_dma_alloc_map(&s->intern_dpb, s->dpb_iova_base, sizes[6], false)) {
+ 			(void)iris_dma_batch_end();
+ 			return ENOMEM;
+ 		}
+-		uint32_t raw_base = IRIS_IOVA_RAW_BASE + slot * IRIS_IOVA_RAW_SESSION_STRIDE;
+ 		for (uint32_t i = 0; i < IRIS_RAW_POOL_COUNT; i++) {
+ 			if (!iris_dma_alloc_map(&s->raw[i], raw_base + i * s->raw_frame_size,
+ 			    s->raw_frame_size, true)) {
+@@ -1887,13 +1973,20 @@
+ 		if (req->input_len == 0 || req->input_len > IRIS_MAX_BITSTREAM_BYTES - 512u ||
+ 		    req->input_user_addr == 0) return EINVAL;
+ 		if (s->bitstream.size < 512u || req->input_len > s->bitstream.size - 512u) {
+-			uint32_t bs_iova = s->bitstream.iova ? s->bitstream.iova :
+-			    (IRIS_IOVA_BITSTREAM_BASE + (s->session_id - 1u) * IRIS_IOVA_BITSTREAM_STRIDE);
++			uint32_t bs_iova = s->iova_bs_base;
+ 			iris_dma_batch_begin();
+ 			if (!iris_dma_free_unmap(&s->bitstream)) {
+ 				(void)iris_dma_batch_end();
+ 				return EIO;
+ 			}
++			if (bs_iova == 0u || s->iova_bs_size < IRIS_MAX_BITSTREAM_BYTES) {
++				iris_iova_free_span(&s->iova_bs_base, &s->iova_bs_size);
++				bs_iova = iris_iova_alloc_span(&s->iova_bs_base, &s->iova_bs_size, IRIS_MAX_BITSTREAM_BYTES);
++				if (bs_iova == 0u) {
++					(void)iris_dma_batch_end();
++					return ENOMEM;
++				}
++			}
+ 			if (!iris_dma_alloc_map(&s->bitstream, bs_iova, IRIS_MAX_BITSTREAM_BYTES, true)) {
+ 				(void)iris_dma_batch_end();
+ 				return ENOMEM;
+--- a/bsd/dev/nx789j_iris_hw.c
++++ b/bsd/dev/nx789j_iris_hw.c
+@@ -992,6 +992,17 @@
+ 	(void)iris_dma_batch_end();
+ }
+ 
++void
++iris_dma_pool_evict_range(uint32_t iova, uint32_t size)
++{
++	if (g_iris.dma_pool_count == 0u || size == 0u) {
++		return;
++	}
++	iris_dma_batch_begin();
++	(void)iris_dma_pool_evict_overlaps_locked(iova, size);
++	(void)iris_dma_batch_end();
++}
++
+ uint32_t
+ iris_dma_pool_live_count(void)
+ {
+--- a/bsd/dev/nx789j_iris_private.h
++++ b/bsd/dev/nx789j_iris_private.h
+@@ -190,6 +190,11 @@
+ #define IRIS_IOVA_SESSION_STRIDE        0x14000000u
+ #define IRIS_IOVA_RAW_BASE              0x80000000u
+ #define IRIS_IOVA_RAW_SESSION_STRIDE    0x18000000u
++/* Wave-31 dynamic first-fit IOVA arena (fits 8+ concurrent 1080p or 4x 4K 10-bit sessions). */
++#define IRIS_IOVA_DYNAMIC_BASE          0x26000000u
++#define IRIS_IOVA_DYNAMIC_END           0xe0000000u
++#define IRIS_IOVA_ALLOC_ALIGN           0x00010000u
++#define IRIS_IOVA_ALLOC_MAX             128u
+ #define IRIS_IOVA_DEV_QTIMER            0xffade000u
+ #define IRIS_PHYS_DEV_QTIMER            0x17421000ULL
+ #define IRIS_IOVA_DEV_QDSS              0xffadf000u
+@@ -383,7 +388,7 @@
+ #define IRIS_BUF_RETURNED                2u
+ #define IRIS_BUF_RETURNED_CORRUPT        3u
+ 
+-#define IRIS_MAX_SESSIONS                4u
++#define IRIS_MAX_SESSIONS                8u
+ #define IRIS_RAW_POOL_COUNT              4u
+ #define IRIS_DPB_POOL_COUNT              6u
+ #define IRIS_RAW_POOL_MAX                16u
+@@ -397,7 +402,7 @@
+ #define IRIS_MAX_RECOVERIES              5u     /* Bounded per-boot VPU SSR self-recovery cap */
+ #define IRIS_UC_MAX_PAGES                (IRIS_IOVA_UC_SIZE / 4096u)
+ #define IRIS_SMMU_MAX_TABLES             2048u
+-#define IRIS_DMA_POOL_MAX                32u
++#define IRIS_DMA_POOL_MAX                64u
+ #define IRIS_DMA_POOL_MAX_BYTES          (256u * 1024u * 1024u)
+ #define IRIS_DMA_BATCH_FREE_MAX          64u
+ #define IRIS_DMA_POOL_MIN_BUF_BYTES      65536u
+@@ -530,6 +535,14 @@
+ 	uint32_t            dpb_frame_size;
+ 	uint32_t            dpb_count;
+ 	uint32_t            dpb_iova_base;      /* Decoder: IOVA base reserved for lazy PSC DPB */
++	uint32_t            iova_slab_base;     /* Wave-31 dynamic IOVA arena spans */
++	uint32_t            iova_slab_size;
++	uint32_t            iova_dpb_base;
++	uint32_t            iova_dpb_size;
++	uint32_t            iova_bs_base;
++	uint32_t            iova_bs_size;
++	uint32_t            iova_raw_base;
++	uint32_t            iova_raw_size;
+ 	uint32_t            pref_out_stride;    /* Decoder: caller preferred aligned output stride */
+ 	uint32_t            raw_count;
+ 	uint32_t            bs_count;           /* Encoder: bitstream pool count */
+@@ -739,7 +752,85 @@
+ 	return m == 0u || m == 1u || (m >= 4u && m <= 10u);
+ }
+ /* REDWOOD_IRIS_W22_PERF_CORE_END */
++
++/* REDWOOD_IRIS_W31_IOVA_ARENA_BEGIN */
++struct iris_iova_entry {
++	uint32_t base;
++	uint32_t size;
++};
++
++struct iris_iova_arena {
++	struct iris_iova_entry entries[IRIS_IOVA_ALLOC_MAX]; /* sorted ascending by base */
++	uint32_t count;
++};
++
++static inline uint32_t
++iris_iova_align_up(uint32_t size)
++{
++	uint64_t a = ((uint64_t)size + (IRIS_IOVA_ALLOC_ALIGN - 1u)) &
++	    ~((uint64_t)(IRIS_IOVA_ALLOC_ALIGN - 1u));
++	if (a == 0ULL || a > (uint64_t)(IRIS_IOVA_DYNAMIC_END - IRIS_IOVA_DYNAMIC_BASE)) {
++		return 0u;
++	}
++	return (uint32_t)a;
++}
++
++static inline uint32_t
++iris_iova_arena_alloc(struct iris_iova_arena *arena, uint32_t req_size)
++{
++	if (arena == NULL || arena->count >= IRIS_IOVA_ALLOC_MAX || req_size == 0u) {
++		return 0u;
++	}
++	uint32_t size = iris_iova_align_up(req_size);
++	if (size == 0u) {
++		return 0u;
++	}
++	uint32_t cursor = IRIS_IOVA_DYNAMIC_BASE;
++	uint32_t ins = arena->count;
++	for (uint32_t i = 0u; i < arena->count; i++) {
++		uint32_t e_base = arena->entries[i].base;
++		if (e_base >= cursor && (uint64_t)(e_base - cursor) >= (uint64_t)size) {
++			ins = i;
++			break;
++		}
++		uint64_t e_end = (uint64_t)e_base + (uint64_t)arena->entries[i].size;
++		if (e_end > (uint64_t)cursor) {
++			cursor = (e_end >= (uint64_t)IRIS_IOVA_DYNAMIC_END) ?
++			    IRIS_IOVA_DYNAMIC_END : (uint32_t)e_end;
++		}
++	}
++	if ((uint64_t)cursor + (uint64_t)size > (uint64_t)IRIS_IOVA_DYNAMIC_END) {
++		return 0u;
++	}
++	for (uint32_t i = arena->count; i > ins; i--) {
++		arena->entries[i] = arena->entries[i - 1u];
++	}
++	arena->entries[ins].base = cursor;
++	arena->entries[ins].size = size;
++	arena->count++;
++	return cursor;
++}
+ 
++static inline void
++iris_iova_arena_free(struct iris_iova_arena *arena, uint32_t base)
++{
++	if (arena == NULL || base == 0u) {
++		return;
++	}
++	for (uint32_t i = 0u; i < arena->count; i++) {
++		if (arena->entries[i].base == base) {
++			for (uint32_t j = i; j + 1u < arena->count; j++) {
++				arena->entries[j] = arena->entries[j + 1u];
++			}
++			arena->count--;
++			arena->entries[arena->count].base = 0u;
++			arena->entries[arena->count].size = 0u;
++			return;
++		}
++	}
++}
++/* REDWOOD_IRIS_W31_IOVA_ARENA_END */
++
+ struct iris_controller {
+ 	bool                    fw_checked;
+ 	bool                    fw_present;
+@@ -776,6 +867,7 @@
+ 	struct iris_dma_buf     smmu_deferred_free[IRIS_DMA_BATCH_FREE_MAX];
+ 	uint32_t                smmu_deferred_count;
+ 	struct iris_dma_pool_entry dma_pool[IRIS_DMA_POOL_MAX];
++	struct iris_iova_arena  iova_arena;
+ 	uint32_t                dma_pool_count;
+ 	uint64_t                dma_pool_bytes;
+ 	uint32_t                dma_pool_seq;
+@@ -846,6 +938,7 @@
+ bool iris_dma_batch_end(void);
+ void iris_dma_pool_purge_pid(int pid);
+ void iris_dma_pool_purge_all(void);
++void iris_dma_pool_evict_range(uint32_t iova, uint32_t size);
+ uint32_t iris_dma_pool_live_count(void);
+ #else
+ static inline void iris_dma_set_owner_pid(int pid) { g_iris.dma_owner_pid = pid; }
+@@ -853,6 +946,7 @@
+ static inline bool iris_dma_batch_end(void) { return true; }
+ static inline void iris_dma_pool_purge_pid(int pid) { (void)pid; }
+ static inline void iris_dma_pool_purge_all(void) {}
++static inline void iris_dma_pool_evict_range(uint32_t iova, uint32_t size) { (void)iova; (void)size; }
+ static inline uint32_t iris_dma_pool_live_count(void) { return 0u; }
+ #endif
+ bool iris_hw_probe_firmware(void);
+--- a/bsd/dev/redwood_input.c
++++ b/bsd/dev/redwood_input.c
+@@ -803,6 +803,11 @@
+ 		nx789j_rgb_init();             /* P1-6: NX789J AW22127 RGB LED (default OFF standby, i2c3@0x6a, rst=gpio173) */
+ 	}
+ 	{
++		extern void nx789j_ir_init(void);
++
++		nx789j_ir_init();              /* Wave-31: NX789J ZTE IR Blaster (standby, QUP2 SE2 spi@888000 / GPIO9) */
++	}
++	{
+ 		extern void redwood_bt_init(void);
+ 
+ 		redwood_bt_init();             /* Step 22 QCC2072 BT Stage 2+3 (0 boot hw writes; auto post-Wi-Fi / hw.nx789j_bt_ctl) */
+--- a/bsd/dev/redwood_nfc.c
++++ b/bsd/dev/redwood_nfc.c
+@@ -183,6 +183,13 @@
+ 		return -EMSGSIZE;
+ 	}
+ 	int rc = ctx->ops.i2c_write(ctx->ops.cookie, ctx->i2c_addr, buf, len);
++	if (rc != 0 && ctx->chip_type == RWNFC_CHIP_ST_ST21) {
++		/* ST21NFC / ST54J sleeps between NCI frames and may NACK the first byte to wake. */
++		for (int retry = 0; retry < 8 && rc != 0; retry++) {
++			nfc_sleep_ms(ctx, 3u);
++			rc = ctx->ops.i2c_write(ctx->ops.cookie, ctx->i2c_addr, buf, len);
++		}
++	}
+ 	if (rc != 0) {
+ 		ctx->i2c_errors++;
+ 		ctx->last_err = rc;
+@@ -218,15 +225,22 @@
+ 		}
+ 	}
+ 
+-	uint32_t max_tries = (timeout_ms >= 20u) ? 16u : 4u;
++	uint32_t max_tries = (timeout_ms >= 20u) ? ((timeout_ms / 2u > 64u) ? 64u : (timeout_ms / 2u)) : 4u;
+ 	for (uint32_t retry = 0u; retry < max_tries; retry++) {
+ 		uint8_t hdr[RWNFC_NCI_HDR_LEN];
+ 		memset(hdr, 0, sizeof(hdr));
+ 		int rc = ctx->ops.i2c_read(ctx->ops.cookie, ctx->i2c_addr, hdr, RWNFC_NCI_HDR_LEN);
+ 		if (rc != 0) {
+ 			if (waited + 2u < timeout_ms && retry + 1u < max_tries) {
+-				nfc_sleep_ms(ctx, 2u);
+-				waited += 2u;
++				if (ctx->chip_type == RWNFC_CHIP_ST_ST21 && ctx->ops.get_irq != NULL) {
++					while (!ctx->ops.get_irq(ctx->ops.cookie) && waited < timeout_ms) {
++						nfc_sleep_ms(ctx, 1u);
++						waited++;
++					}
++				} else {
++					nfc_sleep_ms(ctx, 2u);
++					waited += 2u;
++				}
+ 				continue;
+ 			}
+ 			ctx->i2c_errors++;
+@@ -237,14 +251,28 @@
+ 		if (ctx->chip_type == RWNFC_CHIP_ST_ST21 &&
+ 		    hdr[0] == RWNFC_ST21_IDLE_BYTE && hdr[1] == RWNFC_ST21_IDLE_BYTE &&
+ 		    hdr[2] == RWNFC_ST21_IDLE_BYTE) {
+-			nfc_sleep_ms(ctx, 1u);
+-			waited += 1u;
++			if (ctx->ops.get_irq != NULL) {
++				do {
++					nfc_sleep_ms(ctx, 1u);
++					waited += 1u;
++				} while (!ctx->ops.get_irq(ctx->ops.cookie) && waited < timeout_ms);
++			} else {
++				nfc_sleep_ms(ctx, 1u);
++				waited += 1u;
++			}
+ 			continue;
+ 		}
+ 		if (hdr[0] == 0xffu && hdr[1] == 0xffu && hdr[2] == 0xffu) {
+ 			if (waited + 2u < timeout_ms && retry + 1u < max_tries) {
+-				nfc_sleep_ms(ctx, 2u);
+-				waited += 2u;
++				if (ctx->chip_type == RWNFC_CHIP_ST_ST21 && ctx->ops.get_irq != NULL) {
++					while (!ctx->ops.get_irq(ctx->ops.cookie) && waited < timeout_ms) {
++						nfc_sleep_ms(ctx, 1u);
++						waited++;
++					}
++				} else {
++					nfc_sleep_ms(ctx, 2u);
++					waited += 2u;
++				}
+ 				continue;
+ 			}
+ 			ctx->i2c_errors++;
+@@ -269,6 +297,9 @@
+ 		ctx->rx_frames++;
+ 		if (out_len != NULL) {
+ 			*out_len = total;
++		}
++		if (ctx->chip_type == RWNFC_CHIP_ST_ST21) {
++			nfc_sleep_ms(ctx, 1u);
+ 		}
+ 		return 0;
+ 	}
+@@ -690,6 +721,15 @@
+ 	ctx->nfcc_features = rd_le32(frame + 4u);
+ 	/* NCI 2.0 CORE_INIT_RSP: status[3], feat[4..7], max_conns[8], rt_sz[9..10], max_ctrl_pkt[11] */
+ 	ctx->max_ctrl_payload = (flen > 11u) ? frame[11] : 255u;
++	if (chip == RWNFC_CHIP_ST_ST21 && ctx->ops.get_irq != NULL) {
++		/* Drain any spontaneous post-init NTFs so IRQ returns clean after ctl=1. */
++		uint32_t dlen = 0u;
++		for (int d = 0; d < 4 && ctx->ops.get_irq(ctx->ops.cookie); d++) {
++			if (rwnfc_recv_frame(ctx, frame, sizeof(frame), &dlen, 20u) != 0) {
++				break;
++			}
++		}
++	}
+ 	ctx->nci_ready = true;
+ 	ctx->last_err = 0;
+ 	return 0;
+@@ -801,6 +841,21 @@
+ 	}
+ 	ctx->disc_pending = false;
+ 
++	uint8_t rsp[RWNFC_NCI_MAX_FRAME];
++	uint32_t rlen = 0u;
++	if (ctx->ops.get_irq != NULL) {
++		int saved_err = ctx->last_err;
++		for (int d = 0; d < 4 && ctx->ops.get_irq(ctx->ops.cookie); d++) {
++			if (rwnfc_recv_frame(ctx, rsp, sizeof(rsp), &rlen, 20u) != 0) {
++				break;
++			}
++		}
++		ctx->last_err = saved_err;
++	}
++	if (ctx->chip_type == RWNFC_CHIP_ST_ST21) {
++		nfc_sleep_ms(ctx, 2u);
++	}
++
+ 	/* 1. RF_DISCOVER_MAP_CMD: try T2T+T3T+ISO-DEP+T5T, fallback to T2T+ISO-DEP if T5T/T3T unsupported */
+ 	static const uint8_t map_full[] = {
+ 		0x21u, RWNFC_OID_RF_DISCOVER_MAP, 13u,
+@@ -816,13 +871,25 @@
+ 		RWNFC_PROTO_T2T,     0x01u, RWNFC_IFACE_FRAME,
+ 		RWNFC_PROTO_ISO_DEP, 0x01u, RWNFC_IFACE_ISO_DEP,
+ 	};
+-	uint8_t rsp[RWNFC_NCI_MAX_FRAME];
+-	uint32_t rlen = 0u;
+ 	int rc = rwnfc_xchg_cmd(ctx, map_full, sizeof(map_full), rsp, sizeof(rsp), &rlen, 150u);
+-	if (rc != 0) {
+-		return rc;
++	if ((rc == -EIO || rc == -ETIMEDOUT) && ctx->chip_type == RWNFC_CHIP_ST_ST21) {
++		/* ST54J deep-hibernate recovery: reset + CORE_RESET + CORE_INIT wakes I2C cleanly. */
++		int prc = try_probe_chip(ctx, RWNFC_CHIP_ST_ST21, RWNFC_I2C_ADDR_ST21NFC);
++		if (prc == 0) {
++			nfc_sleep_ms(ctx, 2u);
++			rc = rwnfc_xchg_cmd(ctx, map_full, sizeof(map_full), rsp, sizeof(rsp), &rlen, 150u);
++		}
+ 	}
+-	if (rlen < 4u || rsp[3] != RWNFC_STATUS_OK) {
++	if (rc != 0) {
++		if (ctx->chip_type == RWNFC_CHIP_ST_ST21 && (rc == -EIO || rc == -ETIMEDOUT)) {
++			rc = rwnfc_xchg_cmd(ctx, map_ab, sizeof(map_ab), rsp, sizeof(rsp), &rlen, 150u);
++			if (rc != 0 || rlen < 4u || rsp[3] != RWNFC_STATUS_OK) {
++				return rc != 0 ? rc : -EIO;
++			}
++		} else {
++			return rc;
++		}
++	} else if (rlen < 4u || rsp[3] != RWNFC_STATUS_OK) {
+ 		rc = rwnfc_xchg_cmd(ctx, map_ab, sizeof(map_ab), rsp, sizeof(rsp), &rlen, 150u);
+ 		if (rc != 0 || rlen < 4u || rsp[3] != RWNFC_STATUS_OK) {
+ 			return rc != 0 ? rc : -EIO;
+@@ -847,11 +914,20 @@
+ 		RWNFC_TECH_A_PASSIVE_POLL, 1u,
+ 		RWNFC_TECH_B_PASSIVE_POLL, 1u,
+ 	};
++	if (ctx->chip_type == RWNFC_CHIP_ST_ST21) {
++		nfc_sleep_ms(ctx, 2u);
++	}
+ 	rc = rwnfc_xchg_cmd(ctx, disc_full, sizeof(disc_full), rsp, sizeof(rsp), &rlen, 150u);
+ 	if (rc != 0) {
+-		return rc;
+-	}
+-	if (rlen < 4u || rsp[3] != RWNFC_STATUS_OK) {
++		if (ctx->chip_type == RWNFC_CHIP_ST_ST21 && (rc == -EIO || rc == -ETIMEDOUT)) {
++			rc = rwnfc_xchg_cmd(ctx, disc_ab, sizeof(disc_ab), rsp, sizeof(rsp), &rlen, 150u);
++			if (rc != 0 || rlen < 4u || rsp[3] != RWNFC_STATUS_OK) {
++				return rc != 0 ? rc : -EIO;
++			}
++		} else {
++			return rc;
++		}
++	} else if (rlen < 4u || rsp[3] != RWNFC_STATUS_OK) {
+ 		rc = rwnfc_xchg_cmd(ctx, disc_ab, sizeof(disc_ab), rsp, sizeof(rsp), &rlen, 150u);
+ 		if (rc != 0 || rlen < 4u || rsp[3] != RWNFC_STATUS_OK) {
+ 			return rc != 0 ? rc : -EIO;
+--- a/bsd/dev/redwood_usb_mux.h
++++ b/bsd/dev/redwood_usb_mux.h
+@@ -135,7 +135,7 @@
+ extern void RedwoodUSBMuxStart(void);
+ extern void RedwoodUSBMuxNotifyHost(bool connected);
+ extern int RedwoodUSBMuxIsHostNotified(void);
+-
++extern void RedwoodUSBMuxNotifyNcmLink(bool active);
+ /*
+  * Static lock declarations MUST occupy line numbers distinct from
+  * redwood_usb_data.c (36..39), redwood_usb_mtp.h (127..130), and
+@@ -601,6 +601,9 @@
+ 		const uint32_t *req_conn = (const uint32_t *)(const void *)data;
+ 		lck_mtx_lock(&rwmux_mode_lock);
+ 		RedwoodUSBMuxNotifyHost(*req_conn != 0u);
++		if (*req_conn != 0u && qcom_usb_get_apple_ncm() != 0u && qcom_usb_ncm_link_up() != 0) {
++			RedwoodUSBMuxNotifyNcmLink(true);
++		}
+ 		lck_mtx_unlock(&rwmux_mode_lock);
+ 		return 0;
+ 	}
+--- a/bsd/dev/redwood_usb_ncm.h
++++ b/bsd/dev/redwood_usb_ncm.h
+@@ -468,12 +468,13 @@
+ #include <sys/systm.h>
+ 
+ extern void qcom_usb_wake_worker(void);
++extern void RedwoodUSBMuxNotifyNcmLink(bool active);
+ 
+ static LCK_GRP_DECLARE(rwncm_lck_grp, "redwood-usb-ncm");
+ static LCK_MTX_DECLARE(rwncm_tx_lock, &rwncm_lck_grp);
+ 
+ static const uint8_t rwncm_dev_mac[ETHER_ADDR_LEN] = {
+-	0x02u, 0x78u, 0x9Au, 0x00u, 0x00u, 0x02u
++	0x02u, 0x78u, 0x9Au, 0x00u, 0x00u, 0xFEu
+ };
+ 
+ static ifnet_t rwncm_ifp;
+@@ -800,6 +801,9 @@
+ 					rwncm_bring_up_and_configure_ipv4(ifp);
+ 				}
+ 				rwncm_post_link_event(ifp, cur_link ? KEV_DL_LINK_ON : KEV_DL_LINK_OFF);
++				RedwoodUSBMuxNotifyNcmLink(cur_link &&
++				    qcom_usb_get_mode() == QCOM_USB_MODE_APPLE &&
++				    qcom_usb_get_apple_ncm() != 0u);
+ 				if (cur_link) {
+ 					/* Re-emit 1-shot SPEED_CHANGE + NETWORK_CONNECTION(1) once en1
+ 					 * is UP & addressed so Win11 UsbNcm.sys always transitions Connected. */
+--- a/iokit/Kernel/RedwoodUSBMux.cpp
++++ b/iokit/Kernel/RedwoodUSBMux.cpp
+@@ -14,11 +14,14 @@
+ #include <IOKit/IOLib.h>
+ #include <IOKit/IOPlatformExpert.h>
+ #include <IOKit/IOService.h>
++#include <libkern/c++/OSData.h>
+ #include <libkern/c++/OSString.h>
+ 
+ extern "C" void RedwoodUSBMuxStart(void);
+ extern "C" void RedwoodUSBMuxNotifyHost(bool connected);
+ extern "C" int RedwoodUSBMuxIsHostNotified(void);
++extern "C" void RedwoodUSBMuxNotifyNcmLink(bool active);
++extern "C" int RedwoodUSBMuxIsNcmLinkActive(void);
+ 
+ class AppleUSBDeviceMux : public IOService
+ {
+@@ -34,9 +37,40 @@
+ 
+ OSDefineMetaClassAndStructors(IOUSBDeviceInterface, IOService);
+ 
++/*
++ * Stock iOS 26.6.2 (23G90) /usr/libexec/remoted (ncm_device) matches:
++ *   IOEthernetInterface with IOParentMatch = AppleUSBDeviceNCMData,
++ *   checks IOObjectCopyClass == "AppleUSBDeviceNCMPrivateEthernetInterface",
++ *   reads "BSD Name" ("en1") and "IOLinkStatus" (1=valid, 3=active),
++ *   and listens on IOGeneralInterest for 0xe0018300 (active) / 0xe0018301 (inactive).
++ */
++class AppleUSBDeviceNCMData : public IOService
++{
++	OSDeclareDefaultStructors(AppleUSBDeviceNCMData);
++};
++
++OSDefineMetaClassAndStructors(AppleUSBDeviceNCMData, IOService);
++
++class IOEthernetInterface : public IOService
++{
++	OSDeclareDefaultStructors(IOEthernetInterface);
++};
++
++OSDefineMetaClassAndStructors(IOEthernetInterface, IOService);
++
++class AppleUSBDeviceNCMPrivateEthernetInterface : public IOEthernetInterface
++{
++	OSDeclareDefaultStructors(AppleUSBDeviceNCMPrivateEthernetInterface);
++};
++
++OSDefineMetaClassAndStructors(AppleUSBDeviceNCMPrivateEthernetInterface, IOEthernetInterface);
++
+ static AppleUSBDeviceMux * g_usb_mux = nullptr;
+ static IOUSBDeviceInterface * g_usb_mux_iface = nullptr;
++static AppleUSBDeviceNCMData * g_usb_ncm_data = nullptr;
++static AppleUSBDeviceNCMPrivateEthernetInterface * g_usb_ncm_iface = nullptr;
+ static volatile int g_usb_mux_host_notified = 0;
++static volatile int g_usb_ncm_link_active = 0;
+ 
+ static IOService *
+ mux_publish(IOService * service, IOService * provider, const char * name)
+@@ -61,7 +95,8 @@
+ 	IOService * platform;
+ 	OSString * func_str;
+ 
+-	if (g_usb_mux != nullptr && g_usb_mux_iface != nullptr) {
++	if (g_usb_mux != nullptr && g_usb_mux_iface != nullptr &&
++	    g_usb_ncm_data != nullptr && g_usb_ncm_iface != nullptr) {
+ 		return;
+ 	}
+ 	platform = IOService::getPlatform();
+@@ -104,9 +139,81 @@
+ 		}
+ 		IOLog("RedwoodUSBMux: published AppleUSBDeviceMux + IOUSBDeviceInterface (AppleUSBMux)\n");
+ 	}
++
++	if (g_usb_ncm_data == nullptr) {
++		AppleUSBDeviceNCMData * ncm_data = OSTypeAlloc(AppleUSBDeviceNCMData);
++		if (ncm_data == NULL || !ncm_data->init()) {
++			OSSafeReleaseNULL(ncm_data);
++			IOLog("RedwoodUSBMux: failed to init AppleUSBDeviceNCMData\n");
++			return;
++		}
++		if (OSString * model_str = OSString::withCString("USB")) {
++			ncm_data->setProperty("IOModel", model_str);
++			model_str->release();
++		}
++		ncm_data->setProperty("NetworkInterfaceFlags", 0x20000000ULL, 32);
++		static const uint8_t kNcmDevMac[6] = { 0x02u, 0x78u, 0x9Au, 0x00u, 0x00u, 0xFEu };
++		if (OSData * mac_data = OSData::withBytes(kNcmDevMac, sizeof(kNcmDevMac))) {
++			ncm_data->setProperty("IOMACAddress", mac_data);
++			mac_data->release();
++		}
++		g_usb_ncm_data = (AppleUSBDeviceNCMData *) mux_publish(ncm_data, g_usb_mux, "AppleUSBDeviceNCMData");
++		if (g_usb_ncm_data == nullptr) {
++			IOLog("RedwoodUSBMux: failed to start AppleUSBDeviceNCMData\n");
++			return;
++		}
++	}
++
++	if (g_usb_ncm_iface == nullptr) {
++		AppleUSBDeviceNCMPrivateEthernetInterface * ncm_if = OSTypeAlloc(AppleUSBDeviceNCMPrivateEthernetInterface);
++		if (ncm_if == NULL || !ncm_if->init()) {
++			OSSafeReleaseNULL(ncm_if);
++			IOLog("RedwoodUSBMux: failed to init AppleUSBDeviceNCMPrivateEthernetInterface\n");
++			return;
++		}
++		if (OSString * bsd_str = OSString::withCString("en1")) {
++			ncm_if->setProperty("BSD Name", bsd_str);
++			ncm_if->setProperty("InterfaceName", bsd_str);
++			bsd_str->release();
++		}
++		if (OSString * model_str = OSString::withCString("USB")) {
++			ncm_if->setProperty("IOModel", model_str);
++			model_str->release();
++		}
++		ncm_if->setProperty("IOLinkStatus", 1ULL, 32);
++		ncm_if->setProperty("NetworkInterfaceFlags", 0x20000000ULL, 32);
++		g_usb_ncm_iface = (AppleUSBDeviceNCMPrivateEthernetInterface *) mux_publish(ncm_if, g_usb_ncm_data, "en1");
++		if (g_usb_ncm_iface == nullptr) {
++			IOLog("RedwoodUSBMux: failed to start AppleUSBDeviceNCMPrivateEthernetInterface\n");
++			return;
++		}
++		IOLog("RedwoodUSBMux: published AppleUSBDeviceNCMData + AppleUSBDeviceNCMPrivateEthernetInterface (en1)\n");
++	}
+ }
+ 
+ void
++RedwoodUSBMuxNotifyNcmLink(bool active)
++{
++	int next = active ? 1 : 0;
++	int prev;
++
++	RedwoodUSBMuxStart();
++	if (g_usb_ncm_iface != nullptr) {
++		g_usb_ncm_iface->setProperty("IOLinkStatus", active ? 3ULL : 1ULL, 32);
++	}
++	prev = __atomic_exchange_n(&g_usb_ncm_link_active, next, __ATOMIC_ACQ_REL);
++	if (g_usb_ncm_iface != nullptr && prev != next) {
++		g_usb_ncm_iface->messageClients(active ? 0xe0018300u : 0xe0018301u, NULL);
++	}
++}
++
++int
++RedwoodUSBMuxIsNcmLinkActive(void)
++{
++	return __atomic_load_n(&g_usb_ncm_link_active, __ATOMIC_ACQUIRE);
++}
++
++void
+ RedwoodUSBMuxNotifyHost(bool connected)
+ {
+ 	int next = connected ? 1 : 0;
+@@ -123,6 +230,9 @@
+ 	if (g_usb_mux != nullptr && prev != next) {
+ 		g_usb_mux->messageClients(0xe3ff8201u, (void *)(uintptr_t)next);
+ 	}
++	if (!connected) {
++		RedwoodUSBMuxNotifyNcmLink(false);
++	}
+ }
+ 
+ int
+--- a/bsd/dev/hakios_dada_wlan.c
++++ b/bsd/dev/hakios_dada_wlan.c
+@@ -1703,7 +1703,163 @@
+ SYSCTL_PROC(_hw, OID_AUTO, nx789j_wifi_rddm_info, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
+     0, 0, sysctl_nx789j_wifi_rddm_info, "A",
+     "NX789J WCN7860 read-only non-PII RDDM/Q6-SFR & 5G failover diagnostics");
++
++extern void nw_wifi_awdl_diag(char *buf, int cap) __attribute__((weak));
++
++static int
++sysctl_nx789j_awdl_stats(__unused struct sysctl_oid *oidp, __unused void *arg1,
++    __unused int arg2, struct sysctl_req *req)
++{
++	char buf[384];
++
++	if (req == NULL) {
++		return EINVAL;
++	}
++	if (req->newptr != USER_ADDR_NULL) {
++		return EPERM;
++	}
++	bzero(buf, sizeof(buf));
++	if (nw_wifi_awdl_diag != NULL) {
++		nw_wifi_awdl_diag(buf, (int)sizeof(buf));
++	} else {
++		strlcpy(buf, "unsupported", sizeof(buf));
++	}
++	return SYSCTL_OUT(req, buf, strlen(buf) + 1u);
++}
+ 
++SYSCTL_PROC(_hw, OID_AUTO, nx789j_awdl_stats, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
++    0, 0, sysctl_nx789j_awdl_stats, "A",
++    "NX789J WCN7860 read-only non-PII AWDL radio/vdev/TX/RX diagnostics");
++
++static int g_nx789j_wifi_band = -1;
++
++int hakios_dada_wifi_band(void);
++
++int
++hakios_dada_wifi_band(void)
++{
++	int v = __atomic_load_n(&g_nx789j_wifi_band, __ATOMIC_ACQUIRE);
++
++	if (v < 0) {
++		uint32_t bv = 0;
++		(void)PE_parse_boot_argn("nw_band", &bv, sizeof(bv));
++		v = (bv == 2u || bv == 5u) ? (int)bv : 0;
++		__atomic_store_n(&g_nx789j_wifi_band, v, __ATOMIC_RELEASE);
++	}
++	return v;
++}
++
++static int
++sysctl_nx789j_wifi_band(__unused struct sysctl_oid *oidp, __unused void *arg1,
++    __unused int arg2, struct sysctl_req *req)
++{
++	int val = hakios_dada_wifi_band();
++	int err = sysctl_handle_int(oidp, &val, 0, req);
++
++	if (err || req->newptr == USER_ADDR_NULL) {
++		return err;
++	}
++	if (val != 0 && val != 2 && val != 5) {
++		return EINVAL;
++	}
++	__atomic_store_n(&g_nx789j_wifi_band, val, __ATOMIC_RELEASE);
++	return 0;
++}
++
++SYSCTL_PROC(_hw, OID_AUTO, nx789j_wifi_band, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
++    0, 0, sysctl_nx789j_wifi_band, "I",
++    "NX789J Wi-Fi STA band preference: 0=auto, 2=2.4GHz (AWDL DBS), 5=5GHz");
++
++static int g_nx789j_awdl_allow_scc = 1;
++
++int hakios_dada_wifi_awdl_scc(void);
++
++int
++hakios_dada_wifi_awdl_scc(void)
++{
++	return __atomic_load_n(&g_nx789j_awdl_allow_scc, __ATOMIC_ACQUIRE) ? 1 : 0;
++}
++
++static int
++sysctl_nx789j_awdl_allow_scc(__unused struct sysctl_oid *oidp, __unused void *arg1,
++    __unused int arg2, struct sysctl_req *req)
++{
++	int val = hakios_dada_wifi_awdl_scc();
++	int err = sysctl_handle_int(oidp, &val, 0, req);
++
++	if (err || req->newptr == USER_ADDR_NULL) {
++		return err;
++	}
++	if (val != 0 && val != 1) {
++		return EINVAL;
++	}
++	__atomic_store_n(&g_nx789j_awdl_allow_scc, val, __ATOMIC_RELEASE);
++	return 0;
++}
++
++SYSCTL_PROC(_hw, OID_AUTO, nx789j_awdl_allow_scc, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
++    0, 0, sysctl_nx789j_awdl_allow_scc, "I",
++    "NX789J allow AWDL SCC on 5220 MHz beside STA (0=DBS/solo only, 1=allow SCC)");
++
++extern size_t hakios_dada_wifi_copy_trail(char *buf, size_t cap) __attribute__((weak));
++
++static int
++sysctl_nx789j_wifi_trail(__unused struct sysctl_oid *oidp, __unused void *arg1,
++    __unused int arg2, struct sysctl_req *req)
++{
++	char buf[3584];
++	size_t n = 0;
++
++	if (req == NULL) {
++		return EINVAL;
++	}
++	if (req->newptr != USER_ADDR_NULL) {
++		return EPERM;
++	}
++	bzero(buf, sizeof(buf));
++	if (hakios_dada_wifi_copy_trail != NULL) {
++		n = hakios_dada_wifi_copy_trail(buf, sizeof(buf));
++	} else {
++		n = strlcpy(buf, "unsupported", sizeof(buf));
++	}
++	return SYSCTL_OUT(req, buf, n + 1u);
++}
++
++SYSCTL_PROC(_hw, OID_AUTO, nx789j_wifi_trail, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
++    0, 0, sysctl_nx789j_wifi_trail, "A",
++    "NX789J WCN7860 read-only last 24 dwifi/ath12k trail log lines");
++
++static int g_nx789j_awdl_flags = 0x8918;
++
++int hakios_dada_wifi_awdl_flags(void);
++
++int
++hakios_dada_wifi_awdl_flags(void)
++{
++	return __atomic_load_n(&g_nx789j_awdl_flags, __ATOMIC_ACQUIRE) & 0x1ffff;
++}
++
++static int
++sysctl_nx789j_awdl_flags(__unused struct sysctl_oid *oidp, __unused void *arg1,
++    __unused int arg2, struct sysctl_req *req)
++{
++	int val = hakios_dada_wifi_awdl_flags();
++	int err = sysctl_handle_int(oidp, &val, 0, req);
++
++	if (err || req->newptr == USER_ADDR_NULL) {
++		return err;
++	}
++	if (val < 0 || val > 0x1ffff) {
++		return EINVAL;
++	}
++	__atomic_store_n(&g_nx789j_awdl_flags, val, __ATOMIC_RELEASE);
++	return 0;
++}
++
++SYSCTL_PROC(_hw, OID_AUTO, nx789j_awdl_flags, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
++    0, 0, sysctl_nx789j_awdl_flags, "I",
++    "NX789J AWDL bringup flags (bitmask 0..0x1ffff)");
++
+ /* ---- Pure Wave-1 scan-coalesce & DHCP/RA/handshake guard (host-testable, FP_ARITH=0) ------------ */
+ static inline bool
+ wlan_scan_should_coalesce(uint32_t state, int have_bss, bool named, bool assoc_scan, bool dark,
+@@ -2168,7 +2324,14 @@
+ 			}
+ 		}
+ 	}
++extern int board_awdl_is_running(void);
++
+ 	/* Atomic snapshot equivalent to wlan_unjoined_scan_coalesce_ms(dark, wlan_dark_scan_ms) */
++	if (s.state == NW_STA_UP && !named && have > 0 && board_awdl_is_running()) {
++		__atomic_fetch_add(&scan_coalesced, 1u, __ATOMIC_RELAXED);
++		ms(40u);
++		return 0;
++	}
+ 	if (wlan_scan_should_coalesce_w56(s.state, have, named, assoc_scan != 0, dark,
+ 	    __atomic_load_n(&wlan_dark_scan_ms, __ATOMIC_ACQUIRE), touch_active,
+ 	    what == NULL || what->passive, weak_active, now, up_ms, ack_ms, eff_last_scan, &sleep_ms)) {
+--- a/ath12k/src/nw_awdl.c
++++ b/ath12k/src/nw_awdl.c
+@@ -1,32 +1,28 @@
+ /*
+- * AWDL (Apple Wireless Direct Link) silent-AP virtual interface and raw 802.11
+- * TX/RX bridge for ath12k (QCC2072 / WCN7880), modeled directly on nw_ap.c.
++ * AWDL (Apple Wireless Direct Link) silent-AP + monitor virtual interface and
++ * raw 802.11 TX/RX bridge for ath12k (QCC2072 / WCN7880 / Peach).
+  *
+- * Design & hard safety rules:
+- *   - Default awdl=0: nw_wifi_awdl_enable() is never called, g_awdl_armed
+- *     stays 0, and nw_awdl_run() / nw_awdl_rx() / nw_awdl_tx_complete() /
+- *     nw_awdl_tx_pending() return immediately on a single atomic/byte check
+- *     with zero lock acquisitions, zero allocations, and zero behavior change.
+- *   - Single-channel QCC2072 protection: shares en0 STA's (or SoftAP's) active
+- *     chanctx when already on 5220 MHz (ch 44). If STA or SoftAP is active on a
+- *     different frequency, enable fails cleanly with EBUSY without disrupting
+- *     en0 or adding a conflicting chanctx.
+- *   - Silent AP (NL80211_IFTYPE_AP, offload_flags=0, enable_beacon=false):
+- *     never emits 802.11 beacons. Submits raw 802.11 Action and data frames
+- *     through ath12k_mac_mgmt_tx() (WMI_MGMT_TX_SEND_CMDID).
+- *   - Honest timestamps: ath12k_mgmt_rx_event() does not populate hardware
+- *     TSF (status->mactime), so RX/state always report has_tsf=0 / tsf_us=0
+- *     and let awdl0.c fall back to the monotonic host clock.
+- *   - Monitor RX gap: ath12k_wifi7_dp_mon_process_ring() has no caller in this
+- *     build, so no un-polled monitor vdev is created (avoids filling an
+- *     undrained monitor ring on QCC2072). Action frames arrive via WMI
+- *     WMI_MGMT_RX_EVENTID; raw 802.11 AWDL data RX requires wiring dp_mon.
++ * w34_awdl fixes (modeled on melvincarroz/ios-hyper Peach AWDL):
++ *   1. Brings silent AP vdev UP (WMI_VDEV_UP with bssid = 00:25:00:ff:94:73)
++ *      and installs W.mac via WMI_VDEV_ADD_MAC_ADDR_TO_RX_FILTER_CMDID.
++ *   2. SAR-caps 5 GHz TX power via hakios_dada_wifi_sar() / 2.
++ *   3. Keeps AP + monitor vdevs persistent across wifip2pd off/on toggles
++ *      (avoids WMI vdev delete/recreate asserts on Peach firmware).
++ *   4. Submits raw AWDL Action/Data frames via nw_ath12k_mac_awdl_tx_wmi() with
++ *      explicit chanfreq = 5220 MHz and fixed WMI_TAG_TX_SEND_PARAMS TLV.
++ *   5. Brings up a persistent NL80211_IFTYPE_MONITOR vif on the same 5220 MHz
++ *      chanctx so dp_mon receives raw 802.11 AWDL Data frames (mDNS + HTTPS).
++ *   6. Allows DBS concurrency (2.4 GHz STA + 5220 MHz AWDL) in addition to SCC
++ *      (5220 MHz ch 44 STA + AWDL), refusing only conflicting 5 GHz channels.
++ *   7. Exposes read-only nw_wifi_awdl_diag() for sysctl hw.nx789j_awdl_stats.
+  */
+ #include "lx_pci.h"
+ #include "lx_plat.h"
+ #include <net/mac80211.h>
++#include <net/ieee80211_radiotap.h>
+ #include "core.h"
+ #include "mac.h"
++#include "wmi.h"
+ #include "nw_mac80211.h"
+ #include "nw_sta.h"
+ 
+@@ -53,9 +49,19 @@
+ };
+ 
+ extern struct ieee80211_chanctx_conf *nw_ap_active_chanctx(u32 *freq_mhz_out);
++extern int nw_ath12k_mac_awdl_tx_wmi(struct ath12k *ar, struct ath12k_link_vif *arvif,
++				     struct sk_buff *skb, u32 freq_mhz);
++extern int hakios_dada_wifi_sar(void);
++extern int hakios_dada_wifi_awdl_flags(void);
++extern int nw_ath12k_wmi_vdev_up_36(struct ath12k *ar, u32 vdev_id, const u8 bssid[6]);
++extern int nw_ath12k_dp_rx_process_rxdma_dst(struct ath12k_base *ab, int budget);
++extern int nw_ath12k_dp_rxdma_ring_sel_awdl(struct ath12k_base *ab, int mode);
+ 
+ static const u8 g_awdl_bssid[6] = { 0x00, 0x25, 0x00, 0xff, 0x94, 0x73 };
+ static const u8 g_awdl_oui[3] = { 0x00, 0x17, 0xf2 };
++static const u8 g_awdl_llc[8] = { 0xaa, 0xaa, 0x03, 0x00, 0x17, 0xf2, 0x08, 0x00 };
++static const u8 g_mon_mac[6] = { 0x02, 0x10, 0x5e, 0x17, 0x17, 0x04 };
++static const u8 g_mdns_mcast_mac[6] = { 0x33, 0x33, 0x00, 0x00, 0x00, 0xfb };
+ 
+ /* Leaf spinlock (never sleeps; never held while calling mac80211 or ev.*). */
+ static volatile int g_awdl_lock;
+@@ -110,11 +116,58 @@
+ 
+ static struct {
+ 	int active;
++	int vdevs_ready;
++	int stage;
++	int want_on;
++	int defer_on;
++	u64 defer_since;
++	u8 defer_mac[6];
++	u64 stage_at;
++	int own_ctx;
++	int mon_on;
++	int ap_vdev_id;
++	int mon_vdev_id;
++	int ap_err;
++	int mon_err;
++	int up_err;
++	int filt_err;
++	int bcn_err;
++	int up_done;
++	int filt_done;
++	int mo_data_on;
++	int mcast_filt_done;
++	int nawds_done;
++	int raw_unencry_done;
++	int pdev_promisc_on;
++	const char *mode;
+ 	u8 mac[6];
+ 	u32 freq_mhz;
+ 	struct ieee80211_vif *vif;
++	struct ieee80211_vif *mon_vif;
+ 	struct ieee80211_chanctx_conf *ctx;
+-} W;
++	unsigned tx_req;
++	unsigned tx_ok;
++	unsigned tx_err;
++	unsigned tx_ack;
++	unsigned tx_noack;
++	unsigned tx_comp_ok;
++	unsigned tx_comp_err;
++	u32 last_tx_status;
++	unsigned rxdma_pkts;
++	unsigned rxdma_links;
++	unsigned rxdma_awdl;
++	unsigned rxdma_bad;
++	u32 tsf_last;
++	u64 tsf_high;
++	unsigned rx_act;
++	unsigned rx_dat;
++	unsigned rx_self;
++	unsigned rx_other;
++} W = {
++	.ap_vdev_id = -1,
++	.mon_vdev_id = -1,
++	.mode = "off",
++};
+ 
+ static struct awdl_cmd g_cmdq[NW_AWDL_CMDQ_MAX];
+ static unsigned g_cmd_head, g_cmd_tail, g_cmd_count;
+@@ -210,9 +263,75 @@
+ 	state_cb = g_awdl_ev.state;
+ 	awdl_unlock();
+ 	if (state_cb)
+-		state_cb(running, error, mac, 0ULL); /* honest: no HW TSF */
++		state_cb(running, error, mac, 0ULL); /* honest: no HW TSF unless mactime set */
++}
++
++static void
++awdl_apply_rx_knobs(struct ath12k *ar, u32 vdev_id, int flags)
++{
++	int want_mo;
++
++	if (!ar || !ar->ab || test_bit(ATH12K_FLAG_CRASH_FLUSH, &ar->ab->dev_flags))
++		return;
++	if ((flags & 0x100) && !W.mcast_filt_done) {
++		int ferr = nw_ath12k_wmi_vdev_add_mac_rx_filter(ar, vdev_id,
++		    g_mdns_mcast_mac, W.freq_mhz);
++		W.mcast_filt_done = 1;
++		lx_log(4, "wifi: AWDL mDNS mcast rx_filter err=%d", ferr);
++	}
++	if ((flags & 0x400) && !W.nawds_done) {
++		int p1 = ath12k_wmi_vdev_set_param_cmd(ar, vdev_id,
++		    WMI_VDEV_PARAM_AP_ENABLE_NAWDS, 1);
++		int p2 = ath12k_wmi_vdev_set_param_cmd(ar, vdev_id,
++		    WMI_VDEV_PARAM_MCAST_INDICATE, 1);
++		int p3 = ath12k_wmi_vdev_set_param_cmd(ar, vdev_id,
++		    WMI_VDEV_PARAM_UNKNOWN_DEST_INDICATE, 1);
++		int f1 = nw_ath12k_wmi_vdev_add_mac_rx_filter(ar, vdev_id,
++		    g_awdl_bssid, W.freq_mhz);
++		int f2 = nw_ath12k_wmi_vdev_add_mac_rx_filter(ar, vdev_id,
++		    g_mdns_mcast_mac, W.freq_mhz);
++		W.nawds_done = 1;
++		lx_log(4, "wifi: AWDL nawds/mcast params=%d/%d/%d bssid=%d mdns=%d",
++		    p1, p2, p3, f1, f2);
++	}
++	if ((flags & 0x2000) && !W.raw_unencry_done) {
++		int r1 = ath12k_wmi_vdev_set_param_cmd(ar, vdev_id,
++		    WMI_VDEV_PARAM_RX_DECAP_TYPE, ATH12K_HW_TXRX_RAW);
++		int r2 = ath12k_wmi_vdev_set_param_cmd(ar, vdev_id,
++		    WMI_VDEV_PARAM_DROP_UNENCRY, 0);
++		int r3 = ath12k_wmi_vdev_set_param_cmd(ar, vdev_id,
++		    WMI_VDEV_PARAM_MCAST_INDICATE, 1);
++		int r4 = ath12k_wmi_vdev_set_param_cmd(ar, vdev_id,
++		    WMI_VDEV_PARAM_UNKNOWN_DEST_INDICATE, 1);
++		int f1 = nw_ath12k_wmi_vdev_add_mac_rx_filter(ar, vdev_id,
++		    g_awdl_bssid, W.freq_mhz);
++		W.raw_unencry_done = 1;
++		lx_log(4, "wifi: AWDL raw/unencry params=%d/%d/%d/%d bssid=%d",
++		    r1, r2, r3, r4, f1);
++	}
++	{
++		int want_promisc = (flags & 0x4000) ? 1 : 0;
++		if (want_promisc != W.pdev_promisc_on) {
++			int p1 = ath12k_wmi_pdev_set_param(ar, WMI_PDEV_PARAM_RX_FILTER,
++			    want_promisc ? 0xFFFFFFFFu : 0u, ar->pdev->pdev_id);
++			int p2 = ath12k_wmi_vdev_set_param_cmd(ar, vdev_id,
++			    WMI_VDEV_PARAM_RX_FILTER, 0u);
++			W.pdev_promisc_on = want_promisc;
++			lx_log(4, "wifi: AWDL pdev_rx_filter=%u err=%d/%d",
++			    want_promisc ? 0xFFFFFFFFu : 0u, p1, p2);
++		}
++	}
++	want_mo = ((flags & 0x80) ? 1 : 0) |
++		  ((flags & 0x200) ? 2 : 0) |
++		  ((flags & 0x1000) ? 4 : 0);
++	if (want_mo != W.mo_data_on) {
++		int rerr = nw_ath12k_dp_rxdma_ring_sel_awdl(ar->ab, want_mo);
++		W.mo_data_on = want_mo;
++		lx_log(4, "wifi: AWDL rxdma mo_mode=%d err=%d", want_mo, rerr);
++	}
+ }
+ 
++/* Keep AP + monitor vdevs alive across wifip2pd off/on toggles (Peach FW asserts on delete/recreate). */
+ static void
+ do_awdl_disable(bool notify_state)
+ {
+@@ -222,36 +341,126 @@
+ 	memcpy(mac, W.mac, 6);
+ 	awdl_flush_queues_cancelled();
+ 
++	if (W.pdev_promisc_on != 0 && W.vif) {
++		struct ath12k_vif *ahvif = ath12k_vif_to_ahvif(W.vif);
++		struct ath12k_link_vif *arvif = rcu_dereference(ahvif->link[0]);
++		struct ath12k *ar = arvif ? arvif->ar : NULL;
++		if (ar && ar->ab && !test_bit(ATH12K_FLAG_CRASH_FLUSH, &ar->ab->dev_flags))
++			(void)ath12k_wmi_pdev_set_param(ar, WMI_PDEV_PARAM_RX_FILTER,
++			    0u, ar->pdev->pdev_id);
++		W.pdev_promisc_on = 0;
++	}
++	if (W.mo_data_on != 0 && W.vif) {
++		struct ath12k_vif *ahvif = ath12k_vif_to_ahvif(W.vif);
++		struct ath12k_link_vif *arvif = rcu_dereference(ahvif->link[0]);
++		struct ath12k *ar = arvif ? arvif->ar : NULL;
++		if (ar && ar->ab && !test_bit(ATH12K_FLAG_CRASH_FLUSH, &ar->ab->dev_flags))
++			(void)nw_ath12k_dp_rxdma_ring_sel_awdl(ar->ab, 0);
++		W.mo_data_on = 0;
++	}
++
++	W.want_on = 0;
++	W.defer_on = 0;
++	W.defer_since = 0ULL;
+ 	__atomic_store_n(&g_awdl_active, 0, __ATOMIC_RELEASE);
+ 	W.active = 0;
+-	W.freq_mhz = 0;
++	if (W.vdevs_ready && W.stage == 9)
++		W.stage = 8;
++	if (was_active)
++		lx_log(6, "wifi: AWDL paused (stage=%d, vdevs kept: ap=%d mon=%d)", W.stage, W.ap_vdev_id, W.mon_vdev_id);
++	if (notify_state)
++		awdl_emit_state(0, 0, mac);
++}
+ 
+-	if (W.vif && g_awdl_hw && g_awdl_ops) {
+-		if (W.ctx) {
+-			g_awdl_ops->unassign_vif_chanctx(g_awdl_hw, W.vif,
+-			    &W.vif->bss_conf, W.ctx);
+-			RCU_INIT_POINTER(W.vif->bss_conf.chanctx_conf, NULL);
++static void
++awdl_cleanup_failed_enable(struct ieee80211_vif *vif, struct ieee80211_chanctx_conf *ctx, int own_ctx)
++{
++	if (vif && g_awdl_hw && g_awdl_ops) {
++		if (ctx && rcu_access_pointer(vif->bss_conf.chanctx_conf) == ctx) {
++			g_awdl_ops->unassign_vif_chanctx(g_awdl_hw, vif, &vif->bss_conf, ctx);
++			RCU_INIT_POINTER(vif->bss_conf.chanctx_conf, NULL);
+ 		}
+-		g_awdl_ops->remove_interface(g_awdl_hw, W.vif);
+-		nw_wifi_vif_del(W.vif);
+-		lx_free(W.vif);
+-		W.vif = NULL;
++		g_awdl_ops->remove_interface(g_awdl_hw, vif);
++		nw_wifi_vif_del(vif);
++		lx_free(vif);
+ 	}
+-	if (W.ctx) {
+-		if (nw_wifi_chanctx_unref(W.ctx) == 0 && g_awdl_hw && g_awdl_ops) {
+-			g_awdl_ops->remove_chanctx(g_awdl_hw, W.ctx);
+-			nw_wifi_chanctx_del(W.ctx);
+-			lx_free(W.ctx);
++	if (ctx) {
++		if (nw_wifi_chanctx_unref(ctx) == 0 && own_ctx && g_awdl_hw && g_awdl_ops) {
++			g_awdl_ops->remove_chanctx(g_awdl_hw, ctx);
++			nw_wifi_chanctx_del(ctx);
++			lx_free(ctx);
+ 		}
+-		W.ctx = NULL;
+ 	}
+-	if (was_active)
+-		lx_log(6, "wifi: AWDL silent AP stopped");
+-	if (notify_state)
+-		awdl_emit_state(0, 0, mac);
+ }
+ 
+ static void
++awdl_setup_monitor(struct ieee80211_chanctx_conf *ctx, struct ieee80211_channel *ch)
++{
++	struct ieee80211_vif *mvif;
++	int err;
++
++	if (W.mon_vif)
++		return;
++
++	mvif = lx_alloc(sizeof *mvif + g_awdl_hw->vif_data_size + 64u, 1);
++	if (!mvif) {
++		W.mon_err = ENOMEM;
++		return;
++	}
++	mvif->type = NL80211_IFTYPE_MONITOR;
++	mvif->offload_flags = 0u;
++	mvif->bss_conf.vif = mvif;
++	mvif->bss_conf.link_id = 0;
++	mvif->link_conf[0] = &mvif->bss_conf;
++	memcpy(mvif->addr, g_mon_mac, 6);
++	mvif->addr_valid = true;
++	memcpy(mvif->bss_conf.addr, g_mon_mac, 6);
++	mvif->cab_queue = IEEE80211_INVAL_HW_QUEUE;
++	for (int i = 0; i < IEEE80211_NUM_ACS; i++)
++		mvif->hw_queue[i] = IEEE80211_INVAL_HW_QUEUE;
++
++	err = g_awdl_ops->add_interface(g_awdl_hw, mvif);
++	if (err) {
++		W.mon_err = awdl_pos_err(err);
++		lx_log(4, "wifi: AWDL monitor add_interface failed: %d", err);
++		lx_free(mvif);
++		return;
++	}
++	nw_wifi_vif_add(mvif);
++
++	mvif->bss_conf.chanreq.oper = ctx->def;
++	{
++		int sar = hakios_dada_wifi_sar();
++		int lim = sar > 0 ? sar / 2 : ch->max_power;
++		mvif->bss_conf.txpower = ch->max_power > lim ? lim : ch->max_power;
++		mvif->bss_conf.txpower_type = NL80211_TX_POWER_AUTOMATIC;
++	}
++	rcu_assign_pointer(mvif->bss_conf.chanctx_conf, ctx);
++
++	err = g_awdl_ops->assign_vif_chanctx(g_awdl_hw, mvif, &mvif->bss_conf, ctx);
++	if (err) {
++		W.mon_err = awdl_pos_err(err);
++		lx_log(4, "wifi: AWDL monitor assign_vif_chanctx(%u MHz) failed: %d",
++		    ch->center_freq, err);
++		RCU_INIT_POINTER(mvif->bss_conf.chanctx_conf, NULL);
++		g_awdl_ops->remove_interface(g_awdl_hw, mvif);
++		nw_wifi_vif_del(mvif);
++		lx_free(mvif);
++		return;
++	}
++
++	struct ath12k_vif *mahvif = ath12k_vif_to_ahvif(mvif);
++	struct ath12k_link_vif *marvif = rcu_dereference(mahvif->link[0]);
++	struct ath12k *mar = marvif ? marvif->ar : NULL;
++	W.mon_vif = mvif;
++	W.mon_vdev_id = marvif ? (int)marvif->vdev_id : -1;
++	W.mon_on = (mar && mar->monitor_started) ? 1 : 0;
++	W.mon_err = W.mon_on ? 0 : EIO;
++	lx_log(6, "wifi: AWDL monitor vdev %d on %u MHz (started=%d)",
++	    W.mon_vdev_id, ch->center_freq, W.mon_on);
++}
++
++static void
+ do_awdl_enable(const u8 req_mac[6])
+ {
+ 	u8 want_mac[6];
+@@ -265,57 +474,150 @@
+ 		awdl_derive_mac(want_mac);
+ 
+ 	if (!g_awdl_hw || !g_awdl_hw->wiphy || !g_awdl_ops) {
++		W.ap_err = ENODEV;
+ 		lx_log(4, "wifi: AWDL enable failed: hardware not ready");
+ 		awdl_emit_state(0, ENODEV, want_mac);
+ 		return;
+ 	}
+ 
+-	if (W.active && W.vif) {
+-		if (ether_addr_equal(W.mac, want_mac)) {
++	/* Stage 0 -> 1: start silent AP vdev on 5220 MHz, then settle 600ms between each stage. */
++	if (W.stage == 8 || W.stage == 9) {
++		if (!W.vif) {
++			W.stage = 0;
++			W.vdevs_ready = 0;
++			W.up_done = 0;
++			W.filt_done = 0;
++		} else {
++			int flags = hakios_dada_wifi_awdl_flags();
++			if (!ether_addr_equal(W.mac, want_mac)) {
++				struct ath12k_vif *ahvif = ath12k_vif_to_ahvif(W.vif);
++				struct ath12k_link_vif *arvif = rcu_dereference(ahvif->link[0]);
++				struct ath12k *ar = arvif ? arvif->ar : NULL;
++				memcpy(W.mac, want_mac, 6);
++				if (!(flags & 0x02) && W.filt_done && ar &&
++				    (ar->allocated_vdev_map & (1ULL << arvif->vdev_id))) {
++					int ferr = nw_ath12k_wmi_vdev_add_mac_rx_filter(ar, arvif->vdev_id,
++					    W.mac, W.freq_mhz);
++					W.filt_err = awdl_pos_err(ferr);
++				}
++			}
++			if (!W.mon_vif && !(flags & 0x04)) {
++				W.want_on = 1;
++				W.active = 0;
++				__atomic_store_n(&g_awdl_active, 0, __ATOMIC_RELEASE);
++				W.stage = 1;
++				W.stage_at = lx_now_ms();
++				lx_log(4, "wifi: AWDL re-entering stage=1 to start mon_vdev (flags=0x%x)", flags);
++				return;
++			}
++			if ((!W.up_done && !(flags & 0x01)) || (!W.filt_done && !(flags & 0x02))) {
++				W.want_on = 1;
++				W.active = 0;
++				__atomic_store_n(&g_awdl_active, 0, __ATOMIC_RELEASE);
++				W.stage = 2;
++				W.stage_at = lx_now_ms();
++				lx_log(4, "wifi: AWDL re-entering stage=2 for new flags=0x%x (up_done=%d filt_done=%d)",
++				    flags, W.up_done, W.filt_done);
++				return;
++			}
++			{
++				struct ath12k_vif *ahvif = ath12k_vif_to_ahvif(W.vif);
++				struct ath12k_link_vif *arvif = rcu_dereference(ahvif->link[0]);
++				struct ath12k *ar = arvif ? arvif->ar : NULL;
++				if (ar && (ar->allocated_vdev_map & (1ULL << arvif->vdev_id)))
++					awdl_apply_rx_knobs(ar, arvif->vdev_id, flags);
++			}
++			W.want_on = 1;
++			W.stage = 9;
++			W.active = 1;
++			__atomic_store_n(&g_awdl_active, 1, __ATOMIC_RELEASE);
++			lx_log(4, "wifi: AWDL resumed (stage=9 ap=%d mon=%d mon_on=%d up_done=%d filt_done=%d mac %pM)",
++			    W.ap_vdev_id, W.mon_vdev_id, W.mon_on, W.up_done, W.filt_done, W.mac);
+ 			awdl_emit_state(1, 0, W.mac);
+ 			return;
+ 		}
+-		do_awdl_disable(false);
+ 	}
+ 
+-	/* Single-channel QCC2072 safety: share chanctx only on 5220 MHz (ch 44). */
++	if (W.stage == 1 || W.stage == 2 || W.stage == 3) {
++		W.want_on = 1;
++		memcpy(W.mac, want_mac, 6);
++		return;
++	}
++
++	if (W.stage == 0 && !W.vif && W.defer_since == 0ULL) {
++		extern int nw_sta_is_scanning(void);
++		if (nw_sta_is_scanning()) {
++			W.defer_on = 1;
++			W.defer_since = lx_now_ms();
++			if (W.defer_since == 0ULL)
++				W.defer_since = 1ULL;
++			memcpy(W.defer_mac, want_mac, 6);
++			lx_log(6, "wifi: AWDL deferring initial bringup while STA scan/connect in progress");
++			return;
++		}
++	}
++
++	/*
++	 * Peach (QCC2072) collapses to single-MAC on 5 GHz and asserts (MHI_CB_EE_RDDM)
++	 * if AWDL creates AP + monitor vdevs beside a 5 GHz STA/SoftAP. Only allow DBS
++	 * (2.4 GHz STA/SoftAP on MAC 0 + 5220 MHz AWDL on MAC 1) or solo mode.
++	 */
+ 	struct ieee80211_chanctx_conf *ctx = NULL;
+ 	struct ieee80211_channel *ch = NULL;
++	int own_ctx = 0;
++	const char *mode = "solo";
+ 	u32 peer_freq = 0;
++
+ 	struct ieee80211_chanctx_conf *sta_ctx = nw_sta_active_chanctx(&peer_freq);
+ 	if (sta_ctx && sta_ctx->def.chan) {
+ 		u32 f = sta_ctx->def.chan->center_freq;
+-		if (f != NW_AWDL_FREQ) {
+-			lx_log(4, "wifi: AWDL needs %u MHz (ch 44), STA is on %u MHz; refusing to protect en0",
+-			    NW_AWDL_FREQ, f);
+-			awdl_emit_state(0, EBUSY, want_mac);
+-			return;
++		if (f >= 4900u) {
++			extern int hakios_dada_wifi_awdl_scc(void);
++			if (f == NW_AWDL_FREQ && hakios_dada_wifi_awdl_scc()) {
++				ctx = sta_ctx;
++				ch = ctx->def.chan;
++				nw_wifi_chanctx_ref(ctx);
++				mode = "scc-sta";
++				lx_log(6, "wifi: AWDL SCC sharing STA chanctx on %u MHz", f);
++			} else {
++				W.ap_err = EBUSY;
++				W.stage = 98;
++				W.want_on = 0;
++				W.mode = "busy-5g";
++				lx_log(4, "wifi: AWDL requires DBS (2.4 GHz STA) or solo; refusing beside 5 GHz STA (%u MHz)", f);
++				awdl_emit_state(0, EBUSY, want_mac);
++				return;
++			}
++		} else {
++			mode = "dbs-sta";
++			lx_log(6, "wifi: AWDL DBS beside 2.4 GHz STA (%u MHz)", f);
+ 		}
+-		ctx = sta_ctx;
+-		ch = ctx->def.chan;
+-		nw_wifi_chanctx_ref(ctx);
+-		lx_log(6, "wifi: AWDL SCC sharing STA chanctx on %u MHz", f);
+ 	} else {
+ 		peer_freq = 0;
+ 		struct ieee80211_chanctx_conf *ap_ctx = nw_ap_active_chanctx(&peer_freq);
+ 		if (ap_ctx && ap_ctx->def.chan) {
+ 			u32 f = ap_ctx->def.chan->center_freq;
+-			if (f != NW_AWDL_FREQ) {
+-				lx_log(4, "wifi: AWDL needs %u MHz (ch 44), SoftAP is on %u MHz; refusing",
+-				    NW_AWDL_FREQ, f);
++			if (f >= 4900u) {
++				W.ap_err = EBUSY;
++				W.stage = 98;
++				W.want_on = 0;
++				W.mode = "busy-5g";
++				lx_log(4, "wifi: AWDL requires DBS (2.4 GHz) or solo; refusing beside 5 GHz SoftAP (%u MHz)", f);
+ 				awdl_emit_state(0, EBUSY, want_mac);
+ 				return;
+ 			}
+-			ctx = ap_ctx;
+-			ch = ctx->def.chan;
+-			nw_wifi_chanctx_ref(ctx);
+-			lx_log(6, "wifi: AWDL SCC sharing SoftAP chanctx on %u MHz", f);
++			mode = "dbs-ap";
+ 		}
+ 	}
+ 
++	if (!W.vif)
++		W.vdevs_ready = 0;
++
+ 	if (!ctx) {
+ 		ch = ieee80211_get_channel_khz(g_awdl_hw->wiphy, NW_AWDL_FREQ * 1000u);
+ 		if (!ch || (ch->flags & (IEEE80211_CHAN_DISABLED | IEEE80211_CHAN_RADAR))) {
++			W.ap_err = EINVAL;
++			W.stage = 99;
+ 			lx_log(4, "wifi: AWDL channel %u MHz unavailable (flags=0x%x)",
+ 			    NW_AWDL_FREQ, ch ? ch->flags : 0u);
+ 			awdl_emit_state(0, EINVAL, want_mac);
+@@ -326,6 +628,8 @@
+ 
+ 		ctx = lx_alloc(sizeof *ctx + g_awdl_hw->chanctx_data_size + 16u, 1);
+ 		if (!ctx) {
++			W.ap_err = ENOMEM;
++			W.stage = 99;
+ 			awdl_emit_state(0, ENOMEM, want_mac);
+ 			return;
+ 		}
+@@ -343,17 +647,22 @@
+ 		}
+ 		err = g_awdl_ops->add_chanctx(g_awdl_hw, ctx);
+ 		if (err) {
++			W.ap_err = awdl_pos_err(err);
++			W.stage = 99;
+ 			lx_log(4, "wifi: AWDL add_chanctx(%u MHz) failed: %d", NW_AWDL_FREQ, err);
+ 			lx_free(ctx);
+-			awdl_emit_state(0, awdl_pos_err(err), want_mac);
++			awdl_emit_state(0, W.ap_err, want_mac);
+ 			return;
+ 		}
+ 		(void)nw_wifi_chanctx_add(ctx);
++		own_ctx = 1;
+ 	}
+ 
+ 	struct ieee80211_vif *vif = lx_alloc(sizeof *vif + g_awdl_hw->vif_data_size + 64u, 1);
+ 	if (!vif) {
+-		if (nw_wifi_chanctx_unref(ctx) == 0) {
++		W.ap_err = ENOMEM;
++		W.stage = 99;
++		if (nw_wifi_chanctx_unref(ctx) == 0 && own_ctx) {
+ 			g_awdl_ops->remove_chanctx(g_awdl_hw, ctx);
+ 			nw_wifi_chanctx_del(ctx);
+ 			lx_free(ctx);
+@@ -372,83 +681,282 @@
+ 	memcpy(vif->bss_conf.addr, want_mac, 6);
+ 	memcpy(W.mac, want_mac, 6);
+ 	vif->bss_conf.bssid = W.mac;
++	vif->bss_conf.hidden_ssid = true;
+ 	vif->cab_queue = IEEE80211_INVAL_HW_QUEUE;
+ 	for (int i = 0; i < IEEE80211_NUM_ACS; i++)
+ 		vif->hw_queue[i] = IEEE80211_INVAL_HW_QUEUE;
+ 
+ 	err = g_awdl_ops->add_interface(g_awdl_hw, vif);
+ 	if (err) {
++		W.ap_err = awdl_pos_err(err);
++		W.stage = 99;
+ 		lx_log(4, "wifi: AWDL add_interface failed: %d", err);
+ 		lx_free(vif);
+-		if (nw_wifi_chanctx_unref(ctx) == 0) {
++		if (nw_wifi_chanctx_unref(ctx) == 0 && own_ctx) {
+ 			g_awdl_ops->remove_chanctx(g_awdl_hw, ctx);
+ 			nw_wifi_chanctx_del(ctx);
+ 			lx_free(ctx);
+ 		}
+-		awdl_emit_state(0, awdl_pos_err(err), want_mac);
++		awdl_emit_state(0, W.ap_err, want_mac);
+ 		return;
+ 	}
+ 	nw_wifi_vif_add(vif);
+ 
++	{
++		struct ath12k_vif *ahvif0 = ath12k_vif_to_ahvif(vif);
++		ahvif0->u.ap.hidden_ssid = true;
++		ahvif0->deflink.beacon_interval = 1000u;
++		ahvif0->deflink.dtim_period = 1u;
++	}
++
+ 	vif->bss_conf.chanreq.oper = ctx->def;
+ 	vif->bss_conf.qos = true;
+-	vif->bss_conf.beacon_int = 100u;
++	vif->bss_conf.beacon_int = 1000u;
+ 	vif->bss_conf.dtim_period = 1u;
+-	vif->bss_conf.txpower = ch->max_power;
+-	vif->bss_conf.txpower_type = NL80211_TX_POWER_AUTOMATIC;
++	{
++		int sar = hakios_dada_wifi_sar();
++		int lim = sar > 0 ? sar / 2 : ch->max_power;
++		vif->bss_conf.txpower = ch->max_power > lim ? lim : ch->max_power;
++		vif->bss_conf.txpower_type = NL80211_TX_POWER_AUTOMATIC;
++	}
+ 	rcu_assign_pointer(vif->bss_conf.chanctx_conf, ctx);
+ 
+ 	err = g_awdl_ops->assign_vif_chanctx(g_awdl_hw, vif, &vif->bss_conf, ctx);
+ 	if (err) {
++		W.ap_err = awdl_pos_err(err);
++		W.stage = 99;
+ 		lx_log(4, "wifi: AWDL assign_vif_chanctx(%u MHz) failed: %d", NW_AWDL_FREQ, err);
+-		RCU_INIT_POINTER(vif->bss_conf.chanctx_conf, NULL);
+-		g_awdl_ops->remove_interface(g_awdl_hw, vif);
+-		nw_wifi_vif_del(vif);
+-		lx_free(vif);
+-		if (nw_wifi_chanctx_unref(ctx) == 0) {
+-			g_awdl_ops->remove_chanctx(g_awdl_hw, ctx);
+-			nw_wifi_chanctx_del(ctx);
+-			lx_free(ctx);
+-		}
+-		awdl_emit_state(0, awdl_pos_err(err), want_mac);
++		awdl_cleanup_failed_enable(vif, ctx, own_ctx);
++		awdl_emit_state(0, W.ap_err, want_mac);
+ 		return;
+ 	}
+ 
+-	/* Never set enable_beacon=true: silent AP vdev stays started, not beaconing. */
+ 	struct ath12k_vif *ahvif = ath12k_vif_to_ahvif(vif);
+ 	struct ath12k_link_vif *arvif = rcu_dereference(ahvif->link[0]);
+ 	struct ath12k *ar = arvif ? arvif->ar : NULL;
+ 	if (!ar || !(ar->allocated_vdev_map & (1ULL << arvif->vdev_id))) {
++		W.ap_err = ENODEV;
++		W.stage = 99;
+ 		lx_log(4, "wifi: AWDL vdev not allocated after assign_vif_chanctx");
+-		g_awdl_ops->unassign_vif_chanctx(g_awdl_hw, vif, &vif->bss_conf, ctx);
+-		RCU_INIT_POINTER(vif->bss_conf.chanctx_conf, NULL);
+-		g_awdl_ops->remove_interface(g_awdl_hw, vif);
+-		nw_wifi_vif_del(vif);
+-		lx_free(vif);
+-		if (nw_wifi_chanctx_unref(ctx) == 0) {
+-			g_awdl_ops->remove_chanctx(g_awdl_hw, ctx);
+-			nw_wifi_chanctx_del(ctx);
+-			lx_free(ctx);
+-		}
++		awdl_cleanup_failed_enable(vif, ctx, own_ctx);
+ 		awdl_emit_state(0, ENODEV, want_mac);
+ 		return;
+ 	}
+ 
+ 	W.vif = vif;
+ 	W.ctx = ctx;
++	W.own_ctx = own_ctx;
+ 	W.freq_mhz = ch->center_freq;
+-	W.active = 1;
+-	__atomic_store_n(&g_awdl_active, 1, __ATOMIC_RELEASE);
++	W.ap_vdev_id = (int)arvif->vdev_id;
++	W.ap_err = 0;
++	W.mon_err = 0;
++	W.up_err = 0;
++	W.filt_err = 0;
++	W.bcn_err = 0;
++	W.up_done = 0;
++	W.filt_done = 0;
++	W.mode = mode;
++	W.want_on = 1;
++	W.stage = 1;
++	W.stage_at = lx_now_ms();
+ 
+-	lx_log(6, "wifi: AWDL silent AP active on %u MHz (vdev %u, mac %pM; tsf=host, dp_mon=off)",
+-	    W.freq_mhz, arvif->vdev_id, W.mac);
+-	awdl_emit_state(1, 0, W.mac);
++	lx_log(4, "wifi: AWDL stage 0->1 AP started (%s, %u MHz, ap_vdev=%d, flags=0x%x, mac %pM)",
++	    W.mode, W.freq_mhz, W.ap_vdev_id, hakios_dada_wifi_awdl_flags(), W.mac);
+ }
+ 
++static int
++awdl_install_silent_bcn(struct ath12k_link_vif *arvif, const u8 bssid[6])
++{
++	/* Minimal 54-byte hidden-SSID 5 GHz Beacon frame (1000 TU, TIM offset 48 len 6). */
++	struct sk_buff *bcn = alloc_skb(128u, 0);
++	struct ieee80211_mutable_offsets offs;
++	u8 *p;
++	int ret;
++
++	if (!bcn)
++		return -ENOMEM;
++	memset(&offs, 0, sizeof offs);
++	p = skb_put_zero(bcn, 54u);
++	/* 802.11 Beacon header (24 B) */
++	p[0] = 0x80; p[1] = 0x00;
++	memset(p + 4, 0xff, 6);      /* DA = broadcast */
++	memcpy(p + 10, W.mac, 6);    /* SA = W.mac */
++	memcpy(p + 16, bssid, 6);    /* BSSID */
++	/* Fixed parameters (12 B): timestamp=0, beacon_int=1000 (0x03e8), capab=0x0401 (ESS|ShortSlot) */
++	p[32] = 0xe8; p[33] = 0x03;
++	p[34] = 0x01; p[35] = 0x04;
++	/* SSID IE (2 B): hidden (len 0) */
++	p[36] = WLAN_EID_SSID; p[37] = 0;
++	/* Supported Rates IE (10 B): 5 GHz OFDM rates 6..54 Mbps */
++	p[38] = WLAN_EID_SUPP_RATES; p[39] = 8;
++	p[40] = 0x8c; p[41] = 0x12; p[42] = 0x98; p[43] = 0x24;
++	p[44] = 0xb0; p[45] = 0x48; p[46] = 0x60; p[47] = 0x6c;
++	/* TIM IE (6 B) at offset 48 */
++	p[48] = WLAN_EID_TIM; p[49] = 4;
++	p[50] = 0; p[51] = 1; p[52] = 0; p[53] = 0;
++
++	offs.tim_offset = 48;
++	offs.tim_length = 6;
++	ret = ath12k_wmi_bcn_tmpl(arvif, &offs, bcn, NULL);
++	kfree_skb(bcn);
++	return ret;
++}
++
+ static void
++awdl_step_bringup(void)
++{
++	u64 now = lx_now_ms();
++	int flags = hakios_dada_wifi_awdl_flags();
++
++	if (W.stage == 1 && (now - W.stage_at) >= 600ULL) {
++		struct ath12k_vif *ahvif = W.vif ? ath12k_vif_to_ahvif(W.vif) : NULL;
++		struct ath12k_link_vif *arvif = ahvif ? rcu_dereference(ahvif->link[0]) : NULL;
++		struct ath12k *ar = arvif ? arvif->ar : NULL;
++		if (!ar || test_bit(ATH12K_FLAG_CRASH_FLUSH, &ar->ab->dev_flags)) {
++			W.ap_err = ESHUTDOWN;
++			W.stage = 99;
++			W.want_on = 0;
++			lx_log(4, "wifi: AWDL stage 1->2 aborted: CRASH_FLUSH after AP start");
++			awdl_emit_state(0, ESHUTDOWN, W.mac);
++			return;
++		}
++		if (!(flags & 0x04)) {
++			awdl_setup_monitor(W.ctx, W.ctx ? W.ctx->def.chan : NULL);
++			if (W.mon_err) {
++				W.stage = 99;
++				W.want_on = 0;
++				lx_log(4, "wifi: AWDL stage 1->2 monitor failed (err=%d); stopping at stage 99", W.mon_err);
++				awdl_emit_state(0, W.mon_err, W.mac);
++				return;
++			}
++		} else {
++			W.mon_err = 0;
++		}
++		W.stage = 2;
++		W.stage_at = now;
++		lx_log(4, "wifi: AWDL stage 1->2 done (mon_vdev=%d mon_on=%d flags=0x%x); settling 600ms",
++		    W.mon_vdev_id, W.mon_on, flags);
++		return;
++	}
++
++	if (W.stage == 2 && (now - W.stage_at) >= 600ULL) {
++		struct ath12k_vif *ahvif = W.vif ? ath12k_vif_to_ahvif(W.vif) : NULL;
++		struct ath12k_link_vif *arvif = ahvif ? rcu_dereference(ahvif->link[0]) : NULL;
++		struct ath12k *ar = arvif ? arvif->ar : NULL;
++		if (!ar || !(ar->allocated_vdev_map & (1ULL << arvif->vdev_id))) {
++			W.up_err = ENODEV;
++			W.stage = 99;
++			W.want_on = 0;
++			awdl_emit_state(0, ENODEV, W.mac);
++			return;
++		}
++		if (test_bit(ATH12K_FLAG_CRASH_FLUSH, &ar->ab->dev_flags)) {
++			W.mon_err = ESHUTDOWN;
++			W.stage = 99;
++			W.want_on = 0;
++			lx_log(4, "wifi: AWDL stage 2->3 aborted: CRASH_FLUSH after monitor");
++			awdl_emit_state(0, ESHUTDOWN, W.mac);
++			return;
++		}
++		if (!(flags & 0x01) && !W.up_done) {
++			const u8 *bssid = (flags & 0x20) ? W.mac : g_awdl_bssid;
++			int uerr;
++
++			if (flags & 0x10) {
++				int berr = awdl_install_silent_bcn(arvif, bssid);
++				W.bcn_err = awdl_pos_err(berr);
++				lx_log(4, "wifi: AWDL stage 2 silent bcn_tmpl err=%d", berr);
++			}
++			if (flags & 0x08) {
++				uerr = nw_ath12k_wmi_vdev_up_36(ar, arvif->vdev_id, bssid);
++			} else {
++				struct ath12k_wmi_vdev_up_params up = {
++					.vdev_id = arvif->vdev_id,
++					.aid = 0,
++					.bssid = bssid,
++				};
++				uerr = ath12k_wmi_vdev_up(ar, &up);
++			}
++			W.up_err = awdl_pos_err(uerr);
++			if (uerr) {
++				lx_log(4, "wifi: AWDL stage 2->3 vdev_up failed: %d (flags=0x%x)", uerr, flags);
++				W.stage = 99;
++				W.want_on = 0;
++				awdl_emit_state(0, W.up_err, W.mac);
++				return;
++			}
++			arvif->is_up = true;
++			ether_addr_copy(arvif->bssid, bssid);
++			W.up_done = 1;
++		}
++		W.stage = 3;
++		W.stage_at = now;
++		lx_log(4, "wifi: AWDL stage 2->3 done (up_done=%d up_err=%d bcn_err=%d flags=0x%x); settling 600ms",
++		    W.up_done, W.up_err, W.bcn_err, flags);
++		return;
++	}
++
++	if (W.stage == 3 && (now - W.stage_at) >= 600ULL) {
++		struct ath12k_vif *ahvif = W.vif ? ath12k_vif_to_ahvif(W.vif) : NULL;
++		struct ath12k_link_vif *arvif = ahvif ? rcu_dereference(ahvif->link[0]) : NULL;
++		struct ath12k *ar = arvif ? arvif->ar : NULL;
++		if (!ar || !(ar->allocated_vdev_map & (1ULL << arvif->vdev_id))) {
++			W.filt_err = ENODEV;
++			W.stage = 99;
++			W.want_on = 0;
++			awdl_emit_state(0, ENODEV, W.mac);
++			return;
++		}
++		if (test_bit(ATH12K_FLAG_CRASH_FLUSH, &ar->ab->dev_flags)) {
++			W.up_err = ESHUTDOWN;
++			W.stage = 99;
++			W.want_on = 0;
++			lx_log(4, "wifi: AWDL stage 3->9 aborted: CRASH_FLUSH after vdev_up (up_done=%d flags=0x%x)",
++			    W.up_done, flags);
++			awdl_emit_state(0, ESHUTDOWN, W.mac);
++			return;
++		}
++		if (!(flags & 0x02) && !W.filt_done) {
++			int ferr = nw_ath12k_wmi_vdev_add_mac_rx_filter(ar, arvif->vdev_id, W.mac, W.freq_mhz);
++			W.filt_err = awdl_pos_err(ferr);
++			if (ferr)
++				lx_log(4, "wifi: AWDL stage 3 add_mac_rx_filter failed: %d", ferr);
++			if (ferr == -ESHUTDOWN) {
++				W.stage = 99;
++				W.want_on = 0;
++				awdl_emit_state(0, W.filt_err, W.mac);
++				return;
++			}
++			W.filt_done = 1;
++		}
++		awdl_apply_rx_knobs(ar, arvif->vdev_id, flags);
++
++		W.vdevs_ready = 1;
++		if (W.want_on) {
++			W.stage = 9;
++			W.active = 1;
++			__atomic_store_n(&g_awdl_active, 1, __ATOMIC_RELEASE);
++			lx_log(4, "wifi: AWDL active (stage=9 %s, %u MHz, ap_vdev=%d, mon_vdev=%d, mon_on=%d, up_done=%d, filt_done=%d, up_err=%d, filt_err=%d, bcn_err=%d, flags=0x%x, mac %pM)",
++			    W.mode, W.freq_mhz, W.ap_vdev_id, W.mon_vdev_id, W.mon_on,
++			    W.up_done, W.filt_done, W.up_err, W.filt_err, W.bcn_err, flags, W.mac);
++			awdl_emit_state(1, 0, W.mac);
++		} else {
++			W.stage = 8;
++			W.active = 0;
++			__atomic_store_n(&g_awdl_active, 0, __ATOMIC_RELEASE);
++			lx_log(4, "wifi: AWDL vdevs ready and paused (stage=8 ap_vdev=%d mon_vdev=%d)",
++			    W.ap_vdev_id, W.mon_vdev_id);
++			awdl_emit_state(0, 0, W.mac);
++		}
++	}
++}
++
++static void
+ do_awdl_tx_one(const struct awdl_tx_slot *slot)
+ {
++	W.tx_req++;
+ 	if (!W.active || !W.vif) {
++		W.tx_err++;
+ 		if (slot->token >= 0) {
+ 			awdl_lock();
+ 			awdl_txdone_push_locked((u16)slot->token, NW_AWDL_TX_CANCELLED);
+@@ -467,6 +975,7 @@
+ 	struct ath12k_link_vif *arvif = rcu_dereference(ahvif->link[0]);
+ 	struct ath12k *ar = arvif ? arvif->ar : NULL;
+ 	if (!ar || !(ar->allocated_vdev_map & (1ULL << arvif->vdev_id))) {
++		W.tx_err++;
+ 		if (slot->token >= 0) {
+ 			awdl_lock();
+ 			awdl_txdone_push_locked((u16)slot->token, NW_AWDL_TX_FAILED);
+@@ -477,6 +986,7 @@
+ 
+ 	struct sk_buff *skb = alloc_skb((unsigned)slot->len + 64u, 0);
+ 	if (!skb) {
++		W.tx_err++;
+ 		if (slot->token >= 0) {
+ 			awdl_lock();
+ 			awdl_txdone_push_locked((u16)slot->token, NW_AWDL_TX_FAILED);
+@@ -519,13 +1029,15 @@
+ 			awdl_txdone_push_locked((u16)slot->token, NW_AWDL_TX_FAILED);
+ 		awdl_unlock();
+ 		if (pend_idx < 0) {
++			W.tx_err++;
+ 			kfree_skb(skb);
+ 			return;
+ 		}
+ 	}
+ 
+-	int r = ath12k_mac_mgmt_tx(ar, skb, false);
++	int r = nw_ath12k_mac_awdl_tx_wmi(ar, arvif, skb, W.freq_mhz ? W.freq_mhz : NW_AWDL_FREQ);
+ 	if (r) {
++		W.tx_err++;
+ 		if (pend_idx >= 0) {
+ 			awdl_lock();
+ 			if (g_pending[pend_idx].used && g_pending[pend_idx].skb == skb) {
+@@ -540,6 +1052,7 @@
+ 		kfree_skb(skb);
+ 		return;
+ 	}
++	W.tx_ok++;
+ 	__atomic_fetch_add(&g_awdl_tx_submitted, 1u, __ATOMIC_RELAXED);
+ }
+ 
+@@ -575,6 +1088,17 @@
+ nw_awdl_active_chanctx(u32 *freq_mhz_out)
+ {
+ 	if (W.active && W.ctx) {
++		if (freq_mhz_out)
++			*freq_mhz_out = W.freq_mhz;
++		return W.ctx;
++	}
++	return NULL;
++}
++
++struct ieee80211_chanctx_conf *
++nw_awdl_held_chanctx(u32 *freq_mhz_out)
++{
++	if (W.ctx && W.vif) {
+ 		if (freq_mhz_out)
+ 			*freq_mhz_out = W.freq_mhz;
+ 		return W.ctx;
+@@ -596,8 +1120,34 @@
+ 	awdl_flush_queues_cancelled();
+ 	__atomic_store_n(&g_awdl_active, 0, __ATOMIC_RELEASE);
+ 	W.active = 0;
++	W.vdevs_ready = 0;
++	W.stage = 0;
++	W.want_on = 0;
++	W.defer_on = 0;
++	W.defer_since = 0ULL;
++	W.stage_at = 0;
++	W.own_ctx = 0;
++	W.mon_on = 0;
++	W.up_done = 0;
++	W.filt_done = 0;
++	W.mo_data_on = 0;
++	W.mcast_filt_done = 0;
++	W.nawds_done = 0;
++	W.raw_unencry_done = 0;
++	W.pdev_promisc_on = 0;
++	W.tsf_last = 0;
++	W.tsf_high = 0;
++	W.bcn_err = 0;
++	W.ap_vdev_id = -1;
++	W.mon_vdev_id = -1;
+ 	W.freq_mhz = 0;
++	W.mode = "restarting";
+ 
++	if (W.mon_vif) {
++		nw_wifi_vif_del(W.mon_vif);
++		lx_free(W.mon_vif);
++		W.mon_vif = NULL;
++	}
+ 	if (W.vif) {
+ 		nw_wifi_vif_del(W.vif);
+ 		lx_free(W.vif);
+@@ -630,6 +1180,10 @@
+ 			u16 tok = g_pending[i].token;
+ 			unsigned out = acked < 0 ? NW_AWDL_TX_FAILED :
+ 			    (acked ? NW_AWDL_TX_ACKED : NW_AWDL_TX_UNACKED);
++			if (acked > 0)
++				W.tx_ack++;
++			else
++				W.tx_noack++;
+ 			g_pending[i].used = false;
+ 			g_pending[i].skb = NULL;
+ 			g_pending[i].token = 0;
+@@ -648,35 +1202,94 @@
+ 		return 0;
+ 
+ 	struct ieee80211_rx_status *rs = IEEE80211_SKB_RXCB(skb);
+-	if ((rs->flag & RX_FLAG_8023) || skb->len < 24u)
++	if (rs->flag & RX_FLAG_8023)
+ 		return 0;
++
++	const u8 *data = skb->data;
++	size_t len = skb->len;
++	if (rs->flag & RX_FLAG_RADIOTAP_HE) {
++		if (len < sizeof(struct ieee80211_radiotap_he) + 24u)
++			return 0;
++		data += sizeof(struct ieee80211_radiotap_he);
++		len -= sizeof(struct ieee80211_radiotap_he);
++	}
++	if (len < 24u)
++		return 0;
+ 	if (rs->freq != 0u && rs->freq != NW_AWDL_FREQ)
+ 		return 0;
+ 
+-	const struct ieee80211_hdr *hdr = (const void *)skb->data;
++	const struct ieee80211_hdr *hdr = (const void *)data;
++	if (ether_addr_equal(hdr->addr2, W.mac) || ether_addr_equal(hdr->addr2, g_mon_mac)) {
++		W.rx_self++;
++		return 1;
++	}
++
+ 	bool is_awdl = false;
++	bool is_data = false;
+ 	if (ieee80211_is_action(hdr->frame_control)) {
+ 		if (ether_addr_equal(hdr->addr3, g_awdl_bssid)) {
+ 			is_awdl = true;
+-		} else if (skb->len >= 29u && skb->data[24] == 127u &&
+-		    memcmp(skb->data + 25, g_awdl_oui, 3) == 0) {
++		} else if (len >= 29u && data[24] == 127u &&
++		    memcmp(data + 25, g_awdl_oui, 3) == 0) {
+ 			is_awdl = true;
+ 		}
+-	} else if (ieee80211_is_data(hdr->frame_control) &&
+-	    ether_addr_equal(hdr->addr3, g_awdl_bssid)) {
+-		is_awdl = true;
+-	}
+-	if (!is_awdl)
++	} else if (ieee80211_is_data(hdr->frame_control)) {
++		is_data = true;
++		if (ether_addr_equal(hdr->addr3, g_awdl_bssid)) {
++			is_awdl = true;
++		} else {
++			for (size_t at = 12; at <= 48 && at + sizeof(g_awdl_llc) <= len; at += 2) {
++				if (memcmp(data + at, g_awdl_llc, sizeof(g_awdl_llc)) == 0) {
++					is_awdl = true;
++					break;
++				}
++			}
++		}
++	}
++	if (!is_awdl) {
++		W.rx_other++;
+ 		return 0;
++	}
+ 
++	if (is_data)
++		W.rx_dat++;
++	else
++		W.rx_act++;
++
++	if (rs->mactime != 0ULL) {
++		W.tsf_high = rs->mactime & ~0xffffffffULL;
++		W.tsf_last = (u32)rs->mactime;
++	}
++	if (is_data) {
++		static unsigned dbg_dat;
++		if (dbg_dat < 4u) {
++			const struct ieee80211_hdr *dh = (const void *)data;
++			dbg_dat++;
++			lx_log(4, "awdl-dat#%u len=%u da=%02x:%02x:%02x:%02x:%02x:%02x sa=%02x:%02x:%02x:%02x:%02x:%02x",
++			    dbg_dat, (unsigned)len,
++			    dh->addr1[0], dh->addr1[1], dh->addr1[2], dh->addr1[3], dh->addr1[4], dh->addr1[5],
++			    dh->addr2[0], dh->addr2[1], dh->addr2[2], dh->addr2[3], dh->addr2[4], dh->addr2[5]);
++		}
++	} else {
++		static unsigned dbg_wmi;
++		if (dbg_wmi < 4u) {
++			dbg_wmi++;
++			lx_log(4, "awdl-wmi#%u len=%u tsf=%08x:%08x rssi=%d",
++			    dbg_wmi, (unsigned)len,
++			    (u32)(rs->mactime >> 32), (u32)rs->mactime,
++			    (int)rs->signal);
++		}
++	}
++
+ 	void (*rx_cb)(const uint8_t *, size_t, uint64_t, int, int8_t, int);
+ 	awdl_lock();
+ 	rx_cb = g_awdl_ev.rx;
+ 	awdl_unlock();
+ 	if (rx_cb) {
+ 		int has_rssi = (rs->signal != 0 && !(rs->flag & RX_FLAG_NO_SIGNAL_VAL)) ? 1 : 0;
+-		/* Honest TSF: ath12k_mgmt_rx_event() does not provide status->mactime. */
+-		rx_cb(skb->data, skb->len, 0ULL, 0, (int8_t)rs->signal, has_rssi);
++		int no_hw_tsf = (hakios_dada_wifi_awdl_flags() & 0x10000) ? 1 : 0;
++		int has_tsf = (!no_hw_tsf && rs->mactime != 0ULL) ? 1 : 0;
++		rx_cb(data, len, no_hw_tsf ? 0ULL : rs->mactime, has_tsf, (int8_t)rs->signal, has_rssi);
+ 	}
+ 	nw_wifi_stats.frames++;
+ 	return 1;
+@@ -688,6 +1301,14 @@
+ 	if (!__atomic_load_n(&g_awdl_armed, __ATOMIC_ACQUIRE))
+ 		return;
+ 
++	if (W.vif != NULL) {
++		struct ath12k_vif *ahvif = ath12k_vif_to_ahvif(W.vif);
++		struct ath12k_link_vif *arvif = rcu_dereference(ahvif->link[0]);
++		struct ath12k *ar = arvif ? arvif->ar : NULL;
++		if (ar && ar->ab && !test_bit(ATH12K_FLAG_CRASH_FLUSH, &ar->ab->dev_flags))
++			(void)nw_ath12k_dp_rx_process_rxdma_dst(ar->ab, 256);
++	}
++
+ 	for (;;) {
+ 		struct awdl_cmd cmd;
+ 		int have = 0;
+@@ -707,6 +1328,24 @@
+ 			do_awdl_disable(true);
+ 	}
+ 
++	if (W.defer_on) {
++		extern int nw_sta_is_scanning(void);
++		u64 now = lx_now_ms();
++		if (!nw_sta_is_scanning() ||
++		    (W.defer_since != 0ULL && now >= W.defer_since && (now - W.defer_since) >= 5000ULL)) {
++			u8 dmac[6];
++			memcpy(dmac, W.defer_mac, 6);
++			W.defer_on = 0;
++			if (W.defer_since == 0ULL)
++				W.defer_since = now ? now : 1ULL;
++			do_awdl_enable(dmac);
++			W.defer_since = 0ULL;
++		}
++	}
++
++	if (W.stage == 1 || W.stage == 2 || W.stage == 3)
++		awdl_step_bringup();
++
+ 	for (;;) {
+ 		struct awdl_tx_slot slot;
+ 		int have = 0;
+@@ -727,12 +1366,169 @@
+ }
+ 
+ int
++nw_awdl_is_active(void)
++{
++	return __atomic_load_n(&g_awdl_active, __ATOMIC_ACQUIRE) != 0;
++}
++
++void
++nw_awdl_on_scan_done(void)
++{
++	if (!W.active || !W.vif)
++		return;
++	struct ath12k_vif *ahvif = ath12k_vif_to_ahvif(W.vif);
++	struct ath12k_link_vif *arvif = rcu_dereference(ahvif->link[0]);
++	struct ath12k *ar = arvif ? arvif->ar : NULL;
++	if (!ar || !ar->ab || test_bit(ATH12K_FLAG_CRASH_FLUSH, &ar->ab->dev_flags) ||
++	    !(ar->allocated_vdev_map & (1ULL << arvif->vdev_id)))
++		return;
++	int flags = hakios_dada_wifi_awdl_flags();
++	int f1 = 0, f2 = 0;
++	if (!(flags & 0x02))
++		f1 = nw_ath12k_wmi_vdev_add_mac_rx_filter(ar, arvif->vdev_id, W.mac, W.freq_mhz);
++	if (flags & 0x100)
++		f2 = nw_ath12k_wmi_vdev_add_mac_rx_filter(ar, arvif->vdev_id, g_mdns_mcast_mac, W.freq_mhz);
++	lx_log(4, "wifi: AWDL post-scan rx_filter refreshed (vdev=%u err=%d/%d)",
++	    arvif->vdev_id, f1, f2);
++}
++
++void
++nw_awdl_rxdma_bump(unsigned pkts, unsigned links, unsigned bad)
++{
++	W.rxdma_pkts += pkts;
++	W.rxdma_links += links;
++	W.rxdma_bad += bad;
++}
++
++void
++nw_awdl_mgmt_tx_comp(struct sk_buff *skb, u32 status)
++{
++	if (!skb || !W.vif)
++		return;
++	if (IEEE80211_SKB_CB(skb)->control.vif != W.vif)
++		return;
++	W.last_tx_status = status;
++	if (status == 0)
++		W.tx_comp_ok++;
++	else
++		W.tx_comp_err++;
++}
++
++int
++nw_awdl_rx_raw(const u8 *frame, size_t len, u32 tsf32)
++{
++	if (!__atomic_load_n(&g_awdl_active, __ATOMIC_ACQUIRE) || !frame || len < 24u)
++		return 0;
++
++	const struct ieee80211_hdr *hdr = (const void *)frame;
++	if (ether_addr_equal(hdr->addr2, W.mac) || ether_addr_equal(hdr->addr2, g_mon_mac)) {
++		W.rx_self++;
++		return 1;
++	}
++
++	bool is_awdl = false;
++	bool is_data = false;
++	if (ieee80211_is_action(hdr->frame_control)) {
++		if (ether_addr_equal(hdr->addr3, g_awdl_bssid)) {
++			is_awdl = true;
++		} else if (len >= 29u && frame[24] == 127u &&
++		    memcmp(frame + 25, g_awdl_oui, 3) == 0) {
++			is_awdl = true;
++		}
++	} else if (ieee80211_is_data(hdr->frame_control)) {
++		is_data = true;
++		if (ether_addr_equal(hdr->addr3, g_awdl_bssid)) {
++			is_awdl = true;
++		} else {
++			for (size_t at = 12; at <= 48 && at + sizeof(g_awdl_llc) <= len; at += 2) {
++				if (memcmp(frame + at, g_awdl_llc, sizeof(g_awdl_llc)) == 0) {
++					is_awdl = true;
++					break;
++				}
++			}
++		}
++	}
++	if (!is_awdl) {
++		W.rx_other++;
++		return 0;
++	}
++
++	u64 tsf64 = 0ULL;
++	if (tsf32 != 0u) {
++		if (W.tsf_last != 0u) {
++			s32 d = (s32)(tsf32 - W.tsf_last);
++			u64 cur = W.tsf_high + (u64)W.tsf_last;
++			tsf64 = (u64)((s64)cur + (s64)d);
++			if (d > 0) {
++				W.tsf_high = tsf64 & ~0xffffffffULL;
++				W.tsf_last = (u32)tsf64;
++			}
++		} else {
++			W.tsf_last = tsf32;
++			tsf64 = W.tsf_high + (u64)tsf32;
++		}
++	}
++	if (is_data) {
++		static unsigned dbg_rdat;
++		W.rx_dat++;
++		if (len > 28u)
++			len -= 4u; /* strip 802.11 FCS from raw RXDMA frame */
++		if (dbg_rdat < 8u) {
++			dbg_rdat++;
++			lx_log(4, "awdl-rawdat#%u len=%u da=%02x:%02x:%02x:%02x:%02x:%02x sa=%02x:%02x:%02x:%02x:%02x:%02x",
++			    dbg_rdat, (unsigned)len,
++			    hdr->addr1[0], hdr->addr1[1], hdr->addr1[2], hdr->addr1[3], hdr->addr1[4], hdr->addr1[5],
++			    hdr->addr2[0], hdr->addr2[1], hdr->addr2[2], hdr->addr2[3], hdr->addr2[4], hdr->addr2[5]);
++		}
++	} else {
++		static unsigned dbg_af;
++		size_t orig_len = len;
++		size_t at = 0;
++
++		W.rx_act++;
++		if (len >= 40u && frame[24] == 0x7fu &&
++		    memcmp(frame + 25, g_awdl_oui, 3) == 0 && frame[28] == 0x08u) {
++			at = 40u;
++			while (at + 3u <= len) {
++				size_t tl = (size_t)frame[at + 1] | ((size_t)frame[at + 2] << 8);
++				if (at + 3u + tl > len)
++					break;
++				at += 3u + tl;
++			}
++			if (at > 40u && at < len && (len - at) <= 8u)
++				len = at;
++		}
++		if (dbg_af < 4u) {
++			dbg_af++;
++			const u8 *t = frame + (orig_len >= 8u ? orig_len - 8u : 0u);
++			lx_log(4, "awdl-rx#%u orig=%u trim=%u at=%u fc=%02x%02x b=%02x:%02x:%02x:%02x:%02x t=%02x%02x%02x%02x %02x%02x%02x%02x",
++			    dbg_af, (unsigned)orig_len, (unsigned)len, (unsigned)at, frame[0], frame[1],
++			    frame[24], frame[25], frame[26], frame[27], frame[28],
++			    t[0], t[1], t[2], t[3], t[4], t[5], t[6], t[7]);
++		}
++	}
++	W.rxdma_awdl++;
++
++	void (*rx_cb)(const uint8_t *, size_t, uint64_t, int, int8_t, int);
++	awdl_lock();
++	rx_cb = g_awdl_ev.rx;
++	awdl_unlock();
++	if (rx_cb) {
++		int no_hw_tsf = (hakios_dada_wifi_awdl_flags() & 0x10000) ? 1 : 0;
++		rx_cb(frame, len, no_hw_tsf ? 0ULL : tsf64, (!no_hw_tsf && tsf32 != 0u) ? 1 : 0, 0, 0);
++	}
++	nw_wifi_stats.frames++;
++	return 1;
++}
++
++int
+ nw_awdl_tx_pending(void)
+ {
+ 	if (!__atomic_load_n(&g_awdl_armed, __ATOMIC_ACQUIRE))
+ 		return 0;
+ 	awdl_lock();
+-	int p = (g_cmd_count > 0u || g_txq_count > 0u || g_txdone_count > 0u) ? 1 : 0;
++	int p = (g_cmd_count > 0u || g_txq_count > 0u || g_txdone_count > 0u ||
++	    W.stage == 1 || W.stage == 2 || W.stage == 3) ? 1 : 0;
+ 	awdl_unlock();
+ 	return p;
+ }
+@@ -809,3 +1605,24 @@
+ 	awdl_unlock();
+ 	return rc;
+ }
++
++void
++nw_wifi_awdl_diag(char *buf, int cap)
++{
++	if (!buf || cap <= 0)
++		return;
++	snprintf(buf, (size_t)cap,
++	    "armed=%d active=%d ready=%d stage=%d mode=%s freq=%u ap_vdev=%d mon_vdev=%d mon_on=%d "
++	    "ap_err=%d mon_err=%d up_err=%d filt_err=%d bcn_err=%d up_done=%d filt_done=%d flags=0x%x "
++	    "tx=%u/%u/%u ack=%u/%u tx_comp=%u/%u/%u rxdma=%u/%u/%u/%u rx_act=%u rx_dat=%u rx_self=%u rx_other=%u",
++	    __atomic_load_n(&g_awdl_armed, __ATOMIC_ACQUIRE),
++	    W.active, W.vdevs_ready, W.stage, W.mode ? W.mode : "off", W.freq_mhz,
++	    W.ap_vdev_id, W.mon_vdev_id, W.mon_on,
++	    W.ap_err, W.mon_err, W.up_err, W.filt_err, W.bcn_err,
++	    W.up_done, W.filt_done, hakios_dada_wifi_awdl_flags(),
++	    W.tx_req, W.tx_ok, W.tx_err,
++	    W.tx_ack, W.tx_noack,
++	    W.tx_comp_ok, W.tx_comp_err, W.last_tx_status,
++	    W.rxdma_pkts, W.rxdma_links, W.rxdma_awdl, W.rxdma_bad,
++	    W.rx_act, W.rx_dat, W.rx_self, W.rx_other);
++}
+--- a/ath12k/src/nw_sta.c
++++ b/ath12k/src/nw_sta.c
+@@ -113,6 +113,10 @@
+   g_scan_running = 0; nw_wifi_stats.scans++; nw_wifi_stats.stage = 6;
+   lx_log(6, "wifi: scan %u finished%s, %u networks", nw_wifi_stats.scans, aborted ? " (aborted)" : "", nw_wifi_stats.bss_seen);
+   if (C.state == NW_STA_SCANNING) C.state = NW_STA_IDLE;
++  {
++    extern void nw_awdl_on_scan_done(void);
++    nw_awdl_on_scan_done();
++  }
+   if (g_ev.scan_done) g_ev.scan_done(); }
+ 
+ /* ---- element helpers ---- */
+@@ -316,6 +320,27 @@
+ static struct ieee80211_channel *chan_for(u32 mhz) { return ieee80211_get_channel_khz(g_hw->wiphy, mhz * 1000); }
+ static int bring_up_channel(void) {
+   struct ieee80211_channel *ch = chan_for(C.ap.freq); if (!ch) return -ENODEV;
++  {
++    extern struct ieee80211_chanctx_conf *nw_awdl_held_chanctx(u32 *freq_mhz_out);
++    u32 awdl_freq = 0;
++    struct ieee80211_chanctx_conf *awdl_ctx = nw_awdl_held_chanctx(&awdl_freq);
++    if (awdl_ctx && awdl_ctx->def.chan && awdl_freq == C.ap.freq) {
++      g_width = awdl_ctx->def.width;
++      g_center_freq1 = awdl_ctx->def.center_freq1;
++      nw_wifi_chanctx_ref(awdl_ctx);
++      C.ctx = awdl_ctx;
++      rcu_assign_pointer(g_vif->bss_conf.chanctx_conf, awdl_ctx);
++      g_vif->bss_conf.bssid = C.ap.bssid; memcpy(g_vif->cfg.ap_addr, C.ap.bssid, 6);
++      g_vif->bss_conf.chanreq.oper = awdl_ctx->def;
++      { extern int hakios_dada_wifi_sar(void); int sar = hakios_dada_wifi_sar(); int lim = sar > 0 ? sar / 2 : ch->max_power; g_vif->bss_conf.txpower = ch->max_power > lim ? lim : ch->max_power; }
++      g_vif->bss_conf.txpower_type = NL80211_TX_POWER_AUTOMATIC;
++      g_vif->bss_conf.beacon_int = C.ap.interval ? C.ap.interval : 100; g_vif->bss_conf.dtim_period = 1;
++      g_vif->cfg.ssid_len = C.ssid_len; memcpy(g_vif->cfg.ssid, C.ssid, C.ssid_len);
++      C.chanctx_up = 1;
++      lx_log(6, "wifi: STA SCC sharing AWDL chanctx on %u MHz (width %s)", awdl_freq, width_name(g_width));
++      return 0;
++    }
++  }
+   for (;;) {
+   struct ieee80211_chanctx_conf *ctx = lx_alloc(sizeof *ctx + g_hw->chanctx_data_size + 16, 1); if (!ctx) return -ENOMEM;
+   ctx->def.chan = ch; ctx->def.width = g_width; ctx->def.center_freq2 = 0;
+@@ -917,10 +942,16 @@
+   memset(C.pending_m1, 0, sizeof C.pending_m1);
+   C.bmiss_at = 0; C.bmiss_probes = 0; C.ap_rx_frames = 0;
+   { struct nw_pmk_snap drop; lock(); drop = g_pmk_req; memset(&g_pmk_req, 0, sizeof g_pmk_req); unlock(); memset(&drop, 0, sizeof drop); }
+-  struct bss *best = 0;
++  struct bss *best = 0, *any = 0;
+   lock();
+-  for (int i = 0; i < g_nbss; i++) { struct bss *b = &g_bss[i]; if (b->ssid_len != req.ssid_len || memcmp(b->ssid, req.ssid, b->ssid_len)) continue;
+-    if (req.has_bssid && memcmp(b->bssid, req.bssid, 6)) continue; if (!best || b->signal > best->signal) best = b; }
++  { extern int hakios_dada_wifi_band(void); int wb = hakios_dada_wifi_band();
++  for (int i = 0; i < g_nbss; i++) { struct bss *b = &g_bss[i];
++    if (b->ssid_len != req.ssid_len || memcmp(b->ssid, req.ssid, b->ssid_len)) continue;
++    if (wb == 0 && req.has_bssid && memcmp(b->bssid, req.bssid, 6)) continue;
++    if (wb == 2 && b->freq >= 4900) { if (!any || b->signal > any->signal) any = b; continue; }
++    if (wb == 5 && (b->freq < 4900 || b->freq >= 5925)) { if (!any || b->signal > any->signal) any = b; continue; }
++    if (!best || b->signal > best->signal) best = b; } }
++  if (!best && any) best = any;
+   if (best) C.ap = *best;
+   unlock();
+   memcpy(C.ssid, req.ssid, 32); C.ssid_len = req.ssid_len; C.result = 0;
+@@ -940,6 +971,15 @@
+   nw_wifi_bss_set(C.ap.bssid, chan_for(C.ap.freq), C.ap.ie, C.ap.ie_len);
+   enum nl80211_band band = C.ap.freq >= 5925 ? NL80211_BAND_6GHZ : C.ap.freq >= 4900 ? NL80211_BAND_5GHZ : NL80211_BAND_2GHZ;
+   g_width = ap_width();
++  {
++    extern struct ieee80211_chanctx_conf *nw_awdl_held_chanctx(u32 *freq_mhz_out);
++    u32 awdl_freq = 0;
++    struct ieee80211_chanctx_conf *awdl_ctx = nw_awdl_held_chanctx(&awdl_freq);
++    if (awdl_ctx && awdl_ctx->def.chan && awdl_freq == C.ap.freq) {
++      g_width = awdl_ctx->def.width;
++      g_center_freq1 = awdl_ctx->def.center_freq1;
++    }
++  }
+   build_cap_ies(band);
+   lx_log(6, "wifi: link width %s (%u MHz centre), capabilities HT %s, VHT %s", width_name(g_width), g_center_freq1,
+           g_ht_on ? "yes" : "no", g_vht_on ? "yes" : "no");
+@@ -1146,6 +1186,7 @@
+ struct ieee80211_chanctx_conf *nw_sta_active_chanctx(u32 *freq_mhz_out) {
+   if (C.state >= NW_STA_AUTH && C.chanctx_up && C.ctx) { if (freq_mhz_out) *freq_mhz_out = C.ap.freq; return C.ctx; }
+   return 0; }
++int nw_sta_is_scanning(void) { return (g_scan_running != 0 || g_connect_waits != 0) ? 1 : 0; }
+ void nw_sta_get_perm_mac(u8 mac_out[6]) { if (mac_out) { if (g_vif) memcpy(mac_out, g_vif->addr, 6); else if (g_hw && g_hw->wiphy) memcpy(mac_out, g_hw->wiphy->perm_addr, 6); else memset(mac_out, 0, 6); } }
+ void nw_ap_restart(struct ieee80211_hw *hw);
+ void nw_sta_restart(struct ieee80211_hw *hw) {
+--- a/ath12k/src/nw_wifi.c
++++ b/ath12k/src/nw_wifi.c
+@@ -107,7 +107,8 @@
+ static int g_restarts;
+ /* the chip power-cycled before the driver's reset touches it (tools/mk-ath12k.sh 14) */
+ void hakios_dada_wifi_cycle(void);
+-void nw_wifi_restarted(void) { g_wmi_stuck = 0; }
++void hakios_dada_wifi_on_restarted(void);
++void nw_wifi_restarted(void) { g_wmi_stuck = 0; hakios_dada_wifi_on_restarted(); }
+ static void wmi_stuck(void) {
+   if (g_wmi_stuck != 1 || !g_hw) return;
+   g_wmi_stuck = 2;
+--- a/ath12k/ath12k-src/dp_htt.c
++++ b/ath12k/ath12k-src/dp_htt.c
+@@ -8,6 +8,9 @@
+ #include "peer.h"
+ #include "htc.h"
+ #include "dp_htt.h"
++#include "wifi7/dp_rx.h"
++#include "wifi7/hal_rx_desc.h"
++#include "wifi7/hal_qcc2072.h"
+ #include "debugfs_htt_stats.h"
+ #include "debugfs.h"
+ 
+@@ -1214,13 +1217,50 @@
+ 	}
+ 
+ 	if (!reset) {
++		extern int hakios_dada_wifi_awdl_flags(void);
++		struct htt_rx_ring_tlv_filter mac_filter = {};
++		if (ab->hw_rev == ATH12K_HW_QCC2072_HW10) {
++			mac_filter.rx_filter = HTT_RX_TLV_FLAGS_RXDMA_RING;
++			if (hakios_dada_wifi_awdl_flags() & 0x8000) {
++				mac_filter.pkt_filter_flags0 = 0;
++				mac_filter.pkt_filter_flags1 =
++					HTT_RX_MO_MGMT_PKT_FILTER_TLV_FLAGS1_ACTION |
++					HTT_RX_MO_MGMT_PKT_FILTER_TLV_FLAGS1_ACTION_NOACK;
++				mac_filter.pkt_filter_flags2 =
++					HTT_RX_FP_CTRL_PKT_FILTER_TLV_FLAGS2_BAR;
++				mac_filter.pkt_filter_flags3 =
++					HTT_RX_FP_DATA_PKT_FILTER_TLV_FLASG3_MCAST |
++					HTT_RX_FP_DATA_PKT_FILTER_TLV_FLASG3_UCAST |
++					HTT_RX_FP_DATA_PKT_FILTER_TLV_FLASG3_NULL_DATA |
++					HTT_RX_MO_DATA_PKT_FILTER_TLV_FLASG3_MCAST |
++					HTT_RX_MO_DATA_PKT_FILTER_TLV_FLASG3_UCAST |
++					HTT_RX_MD_DATA_FILTER_FLASG3 |
++					HTT_RX_MO_DATA_PKT_FILTER_TLV_FLASG3_NULL_DATA;
++			} else {
++				mac_filter.pkt_filter_flags0 = tlv_filter.pkt_filter_flags0;
++				mac_filter.pkt_filter_flags1 = tlv_filter.pkt_filter_flags1;
++				mac_filter.pkt_filter_flags2 = tlv_filter.pkt_filter_flags2 |
++					HTT_RX_FP_CTRL_PKT_FILTER_TLV_FLAGS2_BAR;
++				mac_filter.pkt_filter_flags3 = tlv_filter.pkt_filter_flags3 |
++					HTT_RX_FP_DATA_PKT_FILTER_TLV_FLASG3_MCAST |
++					HTT_RX_FP_DATA_PKT_FILTER_TLV_FLASG3_UCAST |
++					HTT_RX_FP_DATA_PKT_FILTER_TLV_FLASG3_NULL_DATA;
++			}
++			mac_filter.offset_valid = true;
++			mac_filter.rx_packet_offset = ab->hal.hal_desc_sz;
++			mac_filter.rx_header_offset = offsetof(struct hal_rx_desc_qcc2072, pkt_hdr_tlv);
++			mac_filter.rx_mpdu_start_offset = ath12k_hal_rx_desc_get_mpdu_start_offset_qcc2072();
++			mac_filter.rx_msdu_end_offset = ath12k_hal_rx_desc_get_msdu_end_offset_qcc2072();
++		} else {
++			mac_filter = tlv_filter;
++		}
+ 		for (i = 0; i < ab->hw_params->num_rxdma_per_pdev; i++) {
+ 			ring_id = dp->rx_mac_buf_ring[i].ring_id;
+ 			ret = ath12k_dp_tx_htt_rx_filter_setup(ar->ab, ring_id,
+ 							       i,
+ 							       HAL_RXDMA_BUF,
+ 							       DP_RXDMA_REFILL_RING_SIZE,
+-							       &tlv_filter);
++							       &mac_filter);
+ 			if (ret) {
+ 				ath12k_err(ab,
+ 					   "failed to setup filter for mon rx buf %d\n",
+@@ -1228,6 +1268,11 @@
+ 				return ret;
+ 			}
+ 		}
++		if (ab->hw_rev == ATH12K_HW_QCC2072_HW10 &&
++		    (hakios_dada_wifi_awdl_flags() & 0x8000)) {
++			lx_log(4, "wifi: AWDL mon clean filter applied (ACTION+MD_DATA, skipped MON_STATUS + non-action MGMT/CTRL)");
++			return 0;
++		}
+ 	}
+ 
+ 	for (i = 0; i < ab->hw_params->num_rxdma_per_pdev; i++) {
+@@ -1250,6 +1295,9 @@
+ 		}
+ 	}
+ 
++	if (reset && ab->hw_rev == ATH12K_HW_QCC2072_HW10)
++		return ath12k_dp_rxdma_ring_sel_config_qcc2072(ab);
++
+ 	return 0;
+ }
+ 
+--- a/ath12k/ath12k-src/mac.c
++++ b/ath12k/ath12k-src/mac.c
+@@ -1355,6 +1355,12 @@
+ 
+ 	arg.min_power = 0;
+ 	arg.max_power = channel->max_power;
++	{
++		extern int hakios_dada_wifi_sar(void);
++		int sar = hakios_dada_wifi_sar();
++		if (sar > 0 && arg.max_power > (u32)(sar / 2))
++			arg.max_power = (u32)(sar / 2);
++	}
+ 	arg.max_reg_power = channel->max_reg_power;
+ 	arg.max_antenna_gain = channel->max_antenna_gain;
+ 
+@@ -1466,9 +1472,11 @@
+ 	return ret;
+ }
+ 
+-static int ath12k_mac_monitor_start(struct ath12k *ar)
++static int ath12k_mac_monitor_start_ctx(struct ath12k *ar,
++					struct ieee80211_chanctx_conf *ctx)
+ {
+ 	struct ath12k_mac_get_any_chanctx_conf_arg arg;
++	struct cfg80211_chan_def *chandef;
+ 	int ret;
+ 
+ 	lockdep_assert_wiphy(ath12k_ar_to_hw(ar)->wiphy);
+@@ -1476,16 +1484,20 @@
+ 	if (ar->monitor_started)
+ 		return 0;
+ 
+-	arg.ar = ar;
+-	arg.chanctx_conf = NULL;
+-	ieee80211_iter_chan_contexts_atomic(ath12k_ar_to_hw(ar),
+-					    ath12k_mac_get_any_chanctx_conf_iter,
+-					    &arg);
+-	if (!arg.chanctx_conf)
+-		return 0;
++	if (ctx) {
++		chandef = &ctx->def;
++	} else {
++		arg.ar = ar;
++		arg.chanctx_conf = NULL;
++		ieee80211_iter_chan_contexts_atomic(ath12k_ar_to_hw(ar),
++						    ath12k_mac_get_any_chanctx_conf_iter,
++						    &arg);
++		if (!arg.chanctx_conf)
++			return 0;
++		chandef = &arg.chanctx_conf->def;
++	}
+ 
+-	ret = ath12k_mac_monitor_vdev_start(ar, ar->monitor_vdev_id,
+-					    &arg.chanctx_conf->def);
++	ret = ath12k_mac_monitor_vdev_start(ar, ar->monitor_vdev_id, chandef);
+ 	if (ret) {
+ 		ath12k_warn(ar->ab, "failed to start monitor vdev: %d\n", ret);
+ 		return ret;
+@@ -1503,6 +1515,11 @@
+ 	ath12k_dbg(ar->ab, ATH12K_DBG_MAC, "mac monitor started\n");
+ 
+ 	return 0;
++}
++
++static int ath12k_mac_monitor_start(struct ath12k *ar)
++{
++	return ath12k_mac_monitor_start_ctx(ar, NULL);
+ }
+ 
+ static int ath12k_mac_monitor_stop(struct ath12k *ar)
+@@ -9105,7 +9122,54 @@
+ 
+ 	return ret;
+ }
++
++int nw_ath12k_mac_awdl_tx_wmi(struct ath12k *ar, struct ath12k_link_vif *arvif,
++			      struct sk_buff *skb, u32 freq_mhz)
++{
++	struct ath12k_base *ab = ar->ab;
++	struct ath12k_skb_cb *skb_cb = ATH12K_SKB_CB(skb);
++	dma_addr_t paddr;
++	int buf_id;
++	int ret;
+ 
++	if (test_bit(ATH12K_FLAG_CRASH_FLUSH, &ab->dev_flags))
++		return -ESHUTDOWN;
++
++	skb_cb->ar = ar;
++	spin_lock_bh(&ar->txmgmt_idr_lock);
++	buf_id = idr_alloc(&ar->txmgmt_idr, skb, 0,
++			   ATH12K_TX_MGMT_NUM_PENDING_MAX, GFP_ATOMIC);
++	spin_unlock_bh(&ar->txmgmt_idr_lock);
++	if (buf_id < 0)
++		return -ENOSPC;
++
++	paddr = dma_map_single(ab->dev, skb->data, skb->len, DMA_TO_DEVICE);
++	if (dma_mapping_error(ab->dev, paddr)) {
++		ath12k_warn(ab, "failed to DMA map AWDL Tx buffer\n");
++		ret = -EIO;
++		goto err_free_idr;
++	}
++
++	skb_cb->paddr = paddr;
++	atomic_inc(&ar->num_pending_mgmt_tx);
++
++	ret = nw_ath12k_wmi_awdl_tx_send(arvif, buf_id, skb, freq_mhz);
++	if (ret) {
++		ath12k_warn(ab, "failed to send AWDL frame: %d\n", ret);
++		atomic_dec_if_positive(&ar->num_pending_mgmt_tx);
++		dma_unmap_single(ab->dev, skb_cb->paddr, skb->len, DMA_TO_DEVICE);
++		goto err_free_idr;
++	}
++
++	return 0;
++
++err_free_idr:
++	spin_lock_bh(&ar->txmgmt_idr_lock);
++	idr_remove(&ar->txmgmt_idr, buf_id);
++	spin_unlock_bh(&ar->txmgmt_idr_lock);
++	return ret;
++}
++
+ static void ath12k_mgmt_over_wmi_tx_purge(struct ath12k *ar)
+ {
+ 	struct sk_buff *skb;
+@@ -11208,6 +11272,13 @@
+ 		if (arg.mode == MODE_11BE_EHT80) arg.mode = MODE_11AC_VHT80;
+ 		else if (arg.mode == MODE_11BE_EHT40) arg.mode = MODE_11AC_VHT40;
+ 		else if (arg.mode == MODE_11BE_EHT20) arg.mode = MODE_11AC_VHT20;
++	  } }
++	{ extern int hakios_dada_wifi_awdl_flags(void);
++	  if (ahvif->vdev_type == WMI_VDEV_TYPE_AP && ahvif->u.ap.hidden_ssid &&
++	      arg.freq == 5220u && (hakios_dada_wifi_awdl_flags() & 0x40)) {
++		arg.mode = MODE_11AC_VHT20;
++		arg.allow_ht = true;
++		arg.allow_vht = true;
+ 	  } }
+ 	arg.min_power = 0;
+ 	arg.max_power = chandef->chan->max_power;
+@@ -12143,7 +12214,7 @@
+ 	}
+ 
+ 	if (ahvif->vdev_type == WMI_VDEV_TYPE_MONITOR) {
+-		ret = ath12k_mac_monitor_start(ar);
++		ret = ath12k_mac_monitor_start_ctx(ar, ctx);
+ 		if (ret) {
+ 			ath12k_mac_monitor_vdev_delete(ar);
+ 			goto out;
+--- a/ath12k/ath12k-src/wifi7/dp_rx.c
++++ b/ath12k/ath12k-src/wifi7/dp_rx.c
+@@ -11,6 +11,42 @@
+ #include "hal_wcn7850.h"
+ #include "hal_qcc2072.h"
+ 
++extern int nw_awdl_is_active(void);
++extern int nw_awdl_rx_raw(const u8 *frame, size_t len, u32 tsf32);
++extern void nw_awdl_rxdma_bump(unsigned pkts, unsigned links, unsigned bad);
++extern int hakios_dada_wifi_awdl_flags(void);
++
++static int nw_dp_rx_offer_awdl_msdu(struct ath12k_base *ab,
++				    struct ath12k_hal *hal,
++				    struct sk_buff *msdu)
++{
++	struct hal_rx_desc *rx_desc;
++	struct hal_rx_desc_data rx_info = {};
++	u32 hdr_sz, tsf32 = 0;
++	u16 msdu_len;
++
++	if (!nw_awdl_is_active() || !msdu || !msdu->data)
++		return 0;
++
++	rx_desc = (struct hal_rx_desc *)msdu->data;
++	ath12k_dp_extract_rx_desc_data(hal, &rx_info, rx_desc, rx_desc);
++	if (rx_info.decap_type == DP_RX_DECAP_TYPE_ETHERNET2_DIX)
++		return 0;
++	hdr_sz = hal->hal_desc_sz;
++	msdu_len = rx_info.msdu_len;
++	if (ab->hw_rev == ATH12K_HW_QCC2072_HW10) {
++		if (msdu_len == 0)
++			msdu_len = le32_to_cpu(*(const __le32 *)(msdu->data + 4 + 0x48)) & 0x3fffu;
++		tsf32 = le32_to_cpu(rx_desc->u.qcc2072.msdu_end.ppdu_start_timestamp_31_0);
++	}
++	{
++		u32 off = hdr_sz + rx_info.l3_pad_bytes;
++		if (msdu_len >= 24u && off + (u32)msdu_len <= DP_RX_BUFFER_SIZE)
++			return nw_awdl_rx_raw(msdu->data + off, msdu_len, tsf32);
++	}
++	return 0;
++}
++
+ static u16 ath12k_wifi7_dp_rx_get_peer_id(struct ath12k_dp *dp,
+ 					  enum ath12k_peer_metadata_version ver,
+ 					  __le32 peer_metadata)
+@@ -1311,6 +1347,7 @@
+ 			 DMA_FROM_DEVICE);
+ 
+ 	if (drop) {
++		nw_dp_rx_offer_awdl_msdu(dp->ab, hal, msdu);
+ 		dev_kfree_skb_any(msdu);
+ 		return 0;
+ 	}
+@@ -1790,6 +1827,7 @@
+ 	}
+ 
+ 	if (drop) {
++		nw_dp_rx_offer_awdl_msdu(dp->ab, dp->hal, msdu);
+ 		dev_kfree_skb_any(msdu);
+ 		return;
+ 	}
+@@ -1925,6 +1963,7 @@
+ 
+ 		if (err_info.push_reason !=
+ 		    HAL_REO_DEST_RING_PUSH_REASON_ERR_DETECTED) {
++			nw_dp_rx_offer_awdl_msdu(ab, hal, msdu);
+ 			dev_kfree_skb_any(msdu);
+ 			continue;
+ 		}
+@@ -2161,8 +2200,52 @@
+ 						       HAL_RXDMA_BUF,
+ 						       DP_RXDMA_REFILL_RING_SIZE,
+ 						       &tlv_filter);
++	}
++
++	return ret;
++}
++
++int nw_ath12k_dp_rxdma_ring_sel_awdl(struct ath12k_base *ab, int mode)
++{
++	struct ath12k_dp *dp = ath12k_ab_to_dp(ab);
++	struct htt_rx_ring_tlv_filter tlv_filter = {};
++	u32 ring_id;
++	int ret = 0, i;
++
++	if (ab->hw_rev != ATH12K_HW_QCC2072_HW10)
++		return 0;
++
++	tlv_filter.rx_filter = HTT_RX_TLV_FLAGS_RXDMA_RING;
++	tlv_filter.pkt_filter_flags2 = HTT_RX_FP_CTRL_PKT_FILTER_TLV_FLAGS2_BAR;
++	tlv_filter.pkt_filter_flags3 = HTT_RX_FP_DATA_PKT_FILTER_TLV_FLASG3_MCAST |
++				       HTT_RX_FP_DATA_PKT_FILTER_TLV_FLASG3_UCAST |
++				       HTT_RX_FP_DATA_PKT_FILTER_TLV_FLASG3_NULL_DATA;
++	if (mode & 1) {
++		tlv_filter.pkt_filter_flags3 |=
++			HTT_RX_MO_DATA_PKT_FILTER_TLV_FLASG3_MCAST |
++			HTT_RX_MO_DATA_PKT_FILTER_TLV_FLASG3_UCAST;
+ 	}
++	if (mode & 2) {
++		tlv_filter.pkt_filter_flags3 |=
++			HTT_RX_MO_DATA_PKT_FILTER_TLV_FLASG3_MCAST;
++	}
++	if (mode & 4) {
++		tlv_filter.pkt_filter_flags3 |=
++			HTT_RX_MD_DATA_PKT_FILTER_TLV_FLASG3_MCAST;
++	}
++	tlv_filter.offset_valid = true;
++	tlv_filter.rx_packet_offset = ab->hal.hal_desc_sz;
++	tlv_filter.rx_header_offset = offsetof(struct hal_rx_desc_qcc2072, pkt_hdr_tlv);
++	tlv_filter.rx_mpdu_start_offset = ath12k_hal_rx_desc_get_mpdu_start_offset_qcc2072();
++	tlv_filter.rx_msdu_end_offset = ath12k_hal_rx_desc_get_msdu_end_offset_qcc2072();
+ 
++	for (i = 0; i < ab->hw_params->num_rxdma_per_pdev; i++) {
++		ring_id = dp->rx_mac_buf_ring[i].ring_id;
++		ret = ath12k_dp_tx_htt_rx_filter_setup(ab, ring_id, i,
++						       HAL_RXDMA_BUF,
++						       DP_RXDMA_REFILL_RING_SIZE,
++						       &tlv_filter);
++	}
+ 	return ret;
+ }
+ 
+@@ -2255,4 +2338,213 @@
+ 	tlv_tag = ab->hal.ops->rx_desc_get_mpdu_start_tag(rx_desc);
+ 
+ 	return tlv_tag == HAL_RX_MPDU_START;
++}
++
++int nw_ath12k_dp_rx_process_rxdma_dst(struct ath12k_base *ab, int budget)
++{
++	struct ath12k_dp *dp = ath12k_ab_to_dp(ab);
++	struct ath12k_hal *hal = dp->hal;
++	struct list_head rx_desc_used_list;
++	struct sk_buff_head rxdma_list;
++	struct sk_buff *msdu;
++	u32 msdu_cookies[HAL_NUM_RX_MSDUS_PER_LINK_DESC];
++	int total_reaped = 0;
++	int fwd_en0;
++	unsigned tot_links = 0, tot_bad = 0;
++
++	INIT_LIST_HEAD(&rx_desc_used_list);
++	__skb_queue_head_init(&rxdma_list);
++
++	for (int r = 0; r < ab->hw_params->num_rxdma_dst_ring; r++) {
++		struct dp_srng *dst_ring = &dp->rxdma_err_dst_ring[r];
++		struct hal_srng *srng;
++		int rem = budget > 0 ? budget : 128;
++
++		if (!dst_ring->vaddr)
++			continue;
++
++		srng = &hal->srng_list[dst_ring->ring_id];
++		spin_lock_bh(&srng->lock);
++		ath12k_hal_srng_access_begin(ab, srng);
++
++		while (rem > 0) {
++			struct hal_reo_entrance_ring *ent;
++			struct ath12k_buffer_addr cur_addr;
++
++			ent = ath12k_hal_srng_dst_get_next_entry(ab, srng);
++			if (!ent)
++				break;
++
++			cur_addr = ent->buf_addr_info;
++			if (!le32_to_cpu(cur_addr.info0) &&
++			    !(le32_to_cpu(cur_addr.info1) & 0xffu))
++				continue;
++
++			for (int hop = 0; hop < 8; hop++) {
++				dma_addr_t link_paddr = 0;
++				u32 sw_cookie = 0, desc_bank, num_msdus = 0;
++				struct dp_link_desc_bank *bank;
++				struct hal_rx_msdu_link *link_va;
++				struct ath12k_buffer_addr next_addr;
++				enum hal_rx_buf_return_buf_manager rbm = 0;
++
++				ath12k_wifi7_hal_rx_reo_ent_paddr_get(&cur_addr,
++								      &link_paddr,
++								      &sw_cookie);
++				desc_bank = u32_get_bits(sw_cookie, DP_LINK_DESC_BANK_MASK);
++				if (desc_bank >= DP_LINK_DESC_BANKS_MAX) {
++					tot_bad++;
++					break;
++				}
++				bank = &dp->link_desc_banks[desc_bank];
++				if (!bank->vaddr || link_paddr < bank->paddr ||
++				    (u64)(link_paddr - bank->paddr) + sizeof(*link_va) > bank->size) {
++					tot_bad++;
++					break;
++				}
++
++				link_va = (struct hal_rx_msdu_link *)(bank->vaddr +
++					  (link_paddr - bank->paddr));
++				next_addr = link_va->buf_addr_info;
++				ath12k_wifi7_hal_rx_msdu_link_info_get(link_va,
++								       &num_msdus,
++								       msdu_cookies,
++								       &rbm);
++				ath12k_wifi7_dp_rx_link_desc_return(dp, &cur_addr,
++								    HAL_WBM_REL_BM_ACT_PUT_IN_IDLE);
++				tot_links++;
++
++				for (u32 j = 0; j < num_msdus && j < HAL_NUM_RX_MSDUS_PER_LINK_DESC; j++) {
++					struct ath12k_rx_desc_info *desc_info;
++					struct ath12k_skb_rxcb *rxcb;
++
++					desc_info = ath12k_dp_get_rx_desc(dp, msdu_cookies[j]);
++					if (!desc_info || !desc_info->skb) {
++						tot_bad++;
++						continue;
++					}
++					msdu = desc_info->skb;
++					desc_info->skb = NULL;
++					list_add_tail(&desc_info->list, &rx_desc_used_list);
++					rxcb = ATH12K_SKB_RXCB(msdu);
++					dma_unmap_single(dp->dev, rxcb->paddr,
++							 msdu->len + skb_tailroom(msdu),
++							 DMA_FROM_DEVICE);
++					__skb_queue_tail(&rxdma_list, msdu);
++					total_reaped++;
++					rem--;
++				}
++
++				cur_addr = next_addr;
++				if (!le32_to_cpu(cur_addr.info0) &&
++				    !(le32_to_cpu(cur_addr.info1) & 0xffu))
++					break;
++			}
++		}
++
++		ath12k_hal_srng_access_end(ab, srng);
++		spin_unlock_bh(&srng->lock);
++	}
++
++	if (total_reaped > 0)
++		ath12k_dp_rx_bufs_replenish(dp, &dp->rx_refill_buf_ring,
++					    &rx_desc_used_list, total_reaped);
++	if (total_reaped > 0 || tot_links > 0 || tot_bad > 0)
++		nw_awdl_rxdma_bump((unsigned)total_reaped, tot_links, tot_bad);
++
++	fwd_en0 = (hakios_dada_wifi_awdl_flags() & 0x800) != 0;
++	while ((msdu = __skb_dequeue(&rxdma_list)) != NULL) {
++		struct hal_rx_desc *rx_desc;
++		struct ieee80211_rx_status rxs = {};
++		struct hal_rx_desc_data rx_info = {};
++		static unsigned dbg_other;
++
++		if (nw_dp_rx_offer_awdl_msdu(ab, hal, msdu)) {
++			dev_kfree_skb_any(msdu);
++			continue;
++		}
++
++		rx_desc = (struct hal_rx_desc *)msdu->data;
++		rx_info.rx_status = &rxs;
++		rx_info.addr2_present = false;
++		ath12k_dp_extract_rx_desc_data(hal, &rx_info, rx_desc, rx_desc);
++
++		if (dbg_other < 6u) {
++			dbg_other++;
++			lx_log(4, "rxdma-other#%u len=%u decap=%u dec=%u peer=%u mcbc=%u done=%u err=0x%x pad=%u",
++			       dbg_other, (unsigned)rx_info.msdu_len, (unsigned)rx_info.decap_type,
++			       (unsigned)rx_info.is_decrypted, (unsigned)rx_info.peer_id,
++			       (unsigned)rx_info.is_mcbc, (unsigned)rx_info.msdu_done,
++			       (unsigned)rx_info.err_bitmap, (unsigned)rx_info.l3_pad_bytes);
++		}
++		{
++			static unsigned dbg_nonap;
++			if (rx_info.peer_id != 6u && dbg_nonap < 8u) {
++				u32 off = hal->hal_desc_sz + rx_info.l3_pad_bytes;
++				const u8 *b = (off + 10u <= DP_RX_BUFFER_SIZE) ? (msdu->data + off) : NULL;
++				dbg_nonap++;
++				lx_log(4, "rxdma-nonap#%u len=%u decap=%u dec=%u peer=%u mcbc=%u pad=%u b=%02x%02x:%02x%02x%02x%02x",
++				       dbg_nonap, (unsigned)rx_info.msdu_len, (unsigned)rx_info.decap_type,
++				       (unsigned)rx_info.is_decrypted, (unsigned)rx_info.peer_id,
++				       (unsigned)rx_info.is_mcbc, (unsigned)rx_info.l3_pad_bytes,
++				       b ? b[0] : 0u, b ? b[1] : 0u, b ? b[4] : 0u, b ? b[5] : 0u,
++				       b ? b[6] : 0u, b ? b[7] : 0u);
++			}
++		}
++
++		if (fwd_en0 && rx_info.msdu_done &&
++		    rx_info.decap_type == DP_RX_DECAP_TYPE_ETHERNET2_DIX &&
++		    rx_info.is_decrypted && rx_info.peer_id != 0xffffu &&
++		    !rx_info.err_bitmap && rx_info.msdu_len >= 14u &&
++		    (u32)(hal->hal_desc_sz + rx_info.l3_pad_bytes + rx_info.msdu_len) <= DP_RX_BUFFER_SIZE) {
++			u8 hw_link_id = ath12k_dp_rx_get_msdu_src_link(hal, rx_desc);
++
++			if (hw_link_id < ATH12K_GROUP_MAX_RADIO) {
++				struct ath12k_hw_group *ag = dp->ag;
++				struct ath12k_dp_hw_group *dp_hw_grp = &ag->dp_hw_grp;
++				struct ath12k_hw_link *hw_links = ag->hw_links;
++				struct ath12k_dp *partner_dp;
++
++				rcu_read_lock();
++				partner_dp = ath12k_dp_hw_grp_to_dp(dp_hw_grp,
++								    hw_links[hw_link_id].device_id);
++				if (partner_dp) {
++					struct ath12k_base *partner_ab = partner_dp->ab;
++					u8 pdev_idx = ath12k_hw_mac_id_to_pdev_id(partner_dp->hw_params,
++										   hw_links[hw_link_id].pdev_idx);
++					struct ath12k *ar = partner_ab->pdevs[pdev_idx].ar;
++					struct ath12k_pdev_dp *dp_pdev = ath12k_dp_to_pdev_dp(partner_dp, pdev_idx);
++
++					if (ar && dp_pdev &&
++					    rcu_dereference(partner_ab->pdevs_active[pdev_idx]) &&
++					    !test_bit(ATH12K_FLAG_CAC_RUNNING, &ar->dev_flags)) {
++						struct ath12k_skb_rxcb *rxcb = ATH12K_SKB_RXCB(msdu);
++
++						rxcb->is_first_msdu = 1;
++						rxcb->is_last_msdu = 1;
++						rxcb->is_continuation = 0;
++						rxcb->hw_link_id = hw_link_id;
++						rxcb->peer_id = rx_info.peer_id;
++						rxcb->tid = rx_info.tid;
++						rxcb->rx_desc = rx_desc;
++						skb_put(msdu, hal->hal_desc_sz + rx_info.l3_pad_bytes + rx_info.msdu_len);
++						skb_pull(msdu, hal->hal_desc_sz + rx_info.l3_pad_bytes);
++						if (ath12k_dp_rx_check_nwifi_hdr_len_valid(dp, rx_desc, msdu, &rx_info)) {
++							ath12k_dp_rx_h_ppdu(dp_pdev, &rx_info);
++							ath12k_wifi7_dp_rx_h_mpdu(dp_pdev, msdu, rx_desc, &rx_info);
++							rxs.flag |= RX_FLAG_SKIP_MONITOR | RX_FLAG_DUP_VALIDATED;
++							ath12k_dp_rx_deliver_msdu(dp_pdev, NULL, msdu, &rx_info);
++							rcu_read_unlock();
++							continue;
++						}
++					}
++				}
++				rcu_read_unlock();
++			}
++		}
++
++		dev_kfree_skb_any(msdu);
++	}
++
++	return total_reaped;
+ }
+--- a/ath12k/ath12k-src/wmi.c
++++ b/ath12k/ath12k-src/wmi.c
+@@ -798,12 +798,102 @@
+ 	if (ret) {
+ 		ath12k_warn(ar->ab,
+ 			    "failed to submit WMI_MGMT_TX_SEND_CMDID cmd\n");
++		dev_kfree_skb(skb);
++	}
++
++	return ret;
++}
++
++struct nw_wmi_vdev_add_mac_rx_filter_cmd {
++	__le32 tlv_header;
++	__le32 vdev_id;
++	__le32 cmd_type;
++	struct ath12k_wmi_mac_addr_params mac_addr;
++	__le32 freq;
++} __packed;
++
++int nw_ath12k_wmi_vdev_add_mac_rx_filter(struct ath12k *ar, u32 vdev_id,
++					 const u8 mac[6], u32 freq_mhz)
++{
++	struct ath12k_wmi_pdev *wmi = ar->wmi;
++	struct nw_wmi_vdev_add_mac_rx_filter_cmd *cmd;
++	struct sk_buff *skb;
++	int ret;
++
++	skb = ath12k_wmi_alloc_skb(wmi->wmi_ab, sizeof(*cmd));
++	if (!skb)
++		return -ENOMEM;
++
++	cmd = (struct nw_wmi_vdev_add_mac_rx_filter_cmd *)skb->data;
++	cmd->tlv_header = ath12k_wmi_tlv_cmd_hdr(WMI_TAG_VDEV_ADD_MAC_ADDR_TO_RX_FILTER_CMD,
++						 sizeof(*cmd));
++	cmd->vdev_id = cpu_to_le32(vdev_id);
++	cmd->cmd_type = cpu_to_le32(1); /* add */
++	ether_addr_copy(cmd->mac_addr.addr, mac);
++	cmd->freq = cpu_to_le32(freq_mhz);
++
++	ret = ath12k_wmi_cmd_send(wmi, skb, WMI_VDEV_ADD_MAC_ADDR_TO_RX_FILTER_CMDID);
++	if (ret) {
++		ath12k_warn(ar->ab,
++			    "failed to submit WMI_VDEV_ADD_MAC_ADDR_TO_RX_FILTER_CMDID cmd: %d\n",
++			    ret);
+ 		dev_kfree_skb(skb);
+ 	}
+ 
+ 	return ret;
+ }
+ 
++int nw_ath12k_wmi_awdl_tx_send(struct ath12k_link_vif *arvif, u32 buf_id,
++			       struct sk_buff *frame, u32 freq_mhz)
++{
++	struct ath12k *ar = arvif->ar;
++	struct ath12k_wmi_pdev *wmi = ar->wmi;
++	struct wmi_mgmt_send_cmd *cmd;
++	int cmd_len = sizeof(struct ath12k_wmi_mgmt_send_tx_params);
++	struct wmi_tlv *frame_tlv, *tlv;
++	u32 buf_len, buf_len_aligned;
++	struct sk_buff *skb;
++	int ret, len;
++
++	buf_len = min_t(int, frame->len, WMI_MGMT_SEND_DOWNLD_LEN);
++	buf_len_aligned = roundup(buf_len, sizeof(u32));
++	len = sizeof(*cmd) + sizeof(*frame_tlv) + buf_len_aligned + cmd_len;
++
++	skb = ath12k_wmi_alloc_skb(wmi->wmi_ab, len);
++	if (!skb)
++		return -ENOMEM;
++
++	cmd = (struct wmi_mgmt_send_cmd *)skb->data;
++	cmd->tlv_header = ath12k_wmi_tlv_cmd_hdr(WMI_TAG_MGMT_TX_SEND_CMD,
++						 sizeof(*cmd));
++	cmd->vdev_id = cpu_to_le32(arvif->vdev_id);
++	cmd->desc_id = cpu_to_le32(buf_id);
++	cmd->chanfreq = cpu_to_le32(freq_mhz);
++	cmd->paddr_lo = cpu_to_le32(lower_32_bits(ATH12K_SKB_CB(frame)->paddr));
++	cmd->paddr_hi = cpu_to_le32(upper_32_bits(ATH12K_SKB_CB(frame)->paddr));
++	cmd->frame_len = cpu_to_le32(frame->len);
++	cmd->buf_len = cpu_to_le32(buf_len);
++	cmd->tx_params_valid = 0;
++
++	frame_tlv = (struct wmi_tlv *)(skb->data + sizeof(*cmd));
++	frame_tlv->header = ath12k_wmi_tlv_hdr(WMI_TAG_ARRAY_BYTE, buf_len_aligned);
++	memcpy(frame_tlv->value, frame->data, buf_len);
++
++	/* Peach firmware requires the fixed WMI_TAG_TX_SEND_PARAMS TLV even when tx_params_valid=0. */
++	tlv = (struct wmi_tlv *)(skb->data + sizeof(*cmd) + sizeof(*frame_tlv) + buf_len_aligned);
++	tlv->header = ath12k_wmi_tlv_cmd_hdr(WMI_TAG_TX_SEND_PARAMS, cmd_len);
++
++	ret = ath12k_wmi_cmd_send(wmi, skb, WMI_MGMT_TX_SEND_CMDID);
++	if (ret) {
++		ath12k_warn(ar->ab,
++			    "failed to submit AWDL WMI_MGMT_TX_SEND_CMDID cmd: %d\n",
++			    ret);
++		dev_kfree_skb(skb);
++	}
++
++	return ret;
++}
++
+ int ath12k_wmi_send_stats_request_cmd(struct ath12k *ar, u32 stats_id,
+ 				      u32 vdev_id, u32 pdev_id)
+ {
+@@ -1258,6 +1348,44 @@
+ 	ret = ath12k_wmi_cmd_send(wmi, skb, WMI_VDEV_UP_CMDID);
+ 	if (ret) {
+ 		ath12k_warn(ar->ab, "failed to submit WMI_VDEV_UP cmd\n");
++		dev_kfree_skb(skb);
++	}
++
++	return ret;
++}
++
++struct nw_wmi_vdev_up_cmd_36 {
++	__le32 tlv_header;
++	__le32 vdev_id;
++	__le32 vdev_assoc_id;
++	struct ath12k_wmi_mac_addr_params vdev_bssid;
++	struct ath12k_wmi_mac_addr_params tx_vdev_bssid;
++	__le32 nontx_profile_idx;
++	__le32 nontx_profile_cnt;
++	__le32 flags;
++} __packed;
++
++int nw_ath12k_wmi_vdev_up_36(struct ath12k *ar, u32 vdev_id, const u8 bssid[6])
++{
++	struct ath12k_wmi_pdev *wmi = ar->wmi;
++	struct nw_wmi_vdev_up_cmd_36 *cmd;
++	struct sk_buff *skb;
++	int ret;
++
++	skb = ath12k_wmi_alloc_skb(wmi->wmi_ab, sizeof(*cmd));
++	if (!skb)
++		return -ENOMEM;
++
++	cmd = (struct nw_wmi_vdev_up_cmd_36 *)skb->data;
++	cmd->tlv_header = ath12k_wmi_tlv_cmd_hdr(WMI_TAG_VDEV_UP_CMD,
++						 sizeof(*cmd));
++	cmd->vdev_id = cpu_to_le32(vdev_id);
++	cmd->vdev_assoc_id = 0;
++	ether_addr_copy(cmd->vdev_bssid.addr, bssid);
++
++	ret = ath12k_wmi_cmd_send(wmi, skb, WMI_VDEV_UP_CMDID);
++	if (ret) {
++		ath12k_warn(ar->ab, "failed to submit WMI_VDEV_UP_36 cmd: %d\n", ret);
+ 		dev_kfree_skb(skb);
+ 	}
+ 
+@@ -6332,6 +6460,8 @@
+ 	hdr->flags = le32_to_cpu(ev->flags);
+ 	hdr->rssi = a_sle32_to_cpu(ev->rssi);
+ 	hdr->tsf_delta = le32_to_cpu(ev->tsf_delta);
++	hdr->rx_tsf = ((u64)le32_to_cpu(ev->rx_tsf_u32) << 32) |
++		      (u64)le32_to_cpu(ev->rx_tsf_l32);
+ 
+ 	for (i = 0; i < ATH_MAX_ANTENNA; i++)
+ 		hdr->rssi_ctl[i] = le32_to_cpu(ev->rssi_ctl[i]);
+@@ -6373,6 +6503,11 @@
+ 
+ 	skb_cb = ATH12K_SKB_CB(msdu);
+ 	dma_unmap_single(ar->ab->dev, skb_cb->paddr, msdu->len, DMA_TO_DEVICE);
++
++	{
++		extern void nw_awdl_mgmt_tx_comp(struct sk_buff *skb, u32 status);
++		nw_awdl_mgmt_tx_comp(msdu, status);
++	}
+ 
+ 	info = IEEE80211_SKB_CB(msdu);
+ 	memset(&info->status, 0, sizeof(info->status));
+@@ -7339,6 +7474,11 @@
+ 		   "event mgmt rx freq %d band %d snr %d, rate_idx %d\n",
+ 		   status->freq, status->band, status->signal,
+ 		   status->rate_idx);
++
++	if (rx_ev.rx_tsf) {
++		status->mactime = rx_ev.rx_tsf;
++		status->flag |= RX_FLAG_MACTIME_START;
++	}
+ 
+ 	ieee80211_rx_ni(ath12k_ar_to_hw(ar), skb);
+ 
+@@ -9923,6 +10063,15 @@
+ 	case WMI_VDEV_STOPPED_EVENTID:
+ 		ath12k_vdev_stopped_event(ab, skb);
+ 		break;
++	case WMI_VDEV_ADD_MAC_ADDR_TO_RX_FILTER_STATUS_EVENTID:
++		if (skb->len >= 12) {
++			const __le32 *w = (const __le32 *)skb->data;
++			u32 vdev_id = le32_to_cpu(w[1]);
++			u32 status = le32_to_cpu(w[2]);
++			ath12k_warn(ab, "awdl rx_filter resp: vdev=%u status=%u\n",
++				    vdev_id, status);
++		}
++		break;
+ 	case WMI_MGMT_RX_EVENTID:
+ 		ath12k_mgmt_rx_event(ab, skb);
+ 		/* mgmt_rx_event() owns the skb now! */
+--- a/ath12k/ath12k-src/wmi.h
++++ b/ath12k/ath12k-src/wmi.h
+@@ -4509,6 +4509,7 @@
+ 	u32 flags;
+ 	int rssi;
+ 	u32 tsf_delta;
++	u64 rx_tsf;
+ 	u8 pdev_id;
+ };
+ 
+@@ -6368,6 +6369,10 @@
+ struct sk_buff *ath12k_wmi_alloc_skb(struct ath12k_wmi_base *wmi_sc, u32 len);
+ int ath12k_wmi_mgmt_send(struct ath12k_link_vif *arvif, u32 buf_id,
+ 			 struct sk_buff *frame);
++int nw_ath12k_wmi_awdl_tx_send(struct ath12k_link_vif *arvif, u32 buf_id,
++			       struct sk_buff *frame, u32 freq_mhz);
++int nw_ath12k_wmi_vdev_add_mac_rx_filter(struct ath12k *ar, u32 vdev_id,
++					 const u8 mac[6], u32 freq_mhz);
+ int ath12k_wmi_p2p_go_bcn_ie(struct ath12k *ar, u32 vdev_id,
+ 			     const u8 *p2p_ie);
+ int ath12k_wmi_bcn_tmpl(struct ath12k_link_vif *arvif,
+@@ -6572,4 +6577,5 @@
+ 				       struct ath12k_reg_tpc_power_info *param);
+ int ath12k_wmi_send_mlo_link_set_active_cmd(struct ath12k_base *ab,
+ 					    struct wmi_mlo_link_set_active_arg *param);
++int nw_ath12k_wmi_vdev_up_36(struct ath12k *ar, u32 vdev_id, const u8 bssid[6]);
+ #endif

@@ -1,0 +1,114 @@
+commit 5afe9127c479a1ae5642979357d1d1657fe7cb17
+Author: hakios <hakios@local>
+Date:   Sat Dec 26 13:34:45 2026 +0800
+
+    wave68: DWC3 USB self-heal + WuWa zero-copy mmap metallib & legacy memset fix
+    
+    - USB Code 43 self-heal: add two-phase DWC3 soft-replug recovery
+      (qcom_usb_debug_recover_begin/finish with 120ms RUN_STOP=0 quiet window,
+      CSFTRST preserving SMMU SID 0x40 bypass, +0x10000 epoch bump, COM7/NCM/MTP
+      wake), 4s stall watchdog (wall-charger/OTG immune), non-fatal EP0/COM6 error
+      tolerance, hw.nx789j_usb_recover sysctl & extended hw.nx789j_usb_stats.
+    - Anti-respring / anti-panic Jetsam hardening: make DEVELOPMENT kernel
+      proc_memstat_skip() a no-op (matching RELEASE iOS so runaway apps cannot gain
+      P_MEMSTAT_SKIP immunity and cascade-kill SpringBoard/backboardd/hotd), suppress
+      multi-GB corpses for max_footprint_mb >= 1024, run pre-kill GPU reclaim before
+      HIWATER/TOP_PROCESS/AGGRESSIVE, widen Band 100..139 post-kill settle cap to
+      750ms, raise App.Override.Global to 5120/5632/256 MiB, and tighten RedwoodGPU
+      kept-pool caps.
+    - RedwoodMetal_gpu62 (g62-w68-mmap-metallib.patch): replace HFS+ NSData read()
+      and Box<[u8]> double heap copy with POSIX read-only mmap(PROT_READ, MAP_PRIVATE)
+      + MADV_DONTNEED + zero-copy LibraryBytes::Shared / nmb_library_new_external
+      (WuWa MALLOC_LARGE 4001 MB -> 23-26 MB, footprint 4935 MB -> 802-1001 MB),
+      classify UnrealEngine.framework as HeavyGame, and port upstream
+      steelbrain/metal2vulkan legacy 5-operand llvm.memset/memcpy/memmove upgrade
+      (6d9f774d + f32b1439 + 3e311ec8) fixing frame-687 pipeline creation abort.
+    - Verified on host (11 kernel/pack suites incl. clang+gcc ASan/UBSan/Fuzz + TSan,
+      metal2vulkan/air/bridge Rust tests) and live NX789J silicon
+      (t155-w68r4-wuwa-usb-recover: kernel 68b85138, RedwoodMetal_gpu62 e25719b2,
+      vendor_boot a0ccdd01; WuWa 137s+ live 3D render @ 3.99ms GPU / 91/91 unique
+      frames / 0 jetsam; USB self-heal rec=1/1/0, Windows 0 Code 43).
+
+diff --git a/patches/xnu-12377/added/iokit/Kernel/RedwoodGPU.cpp b/patches/xnu-12377/added/iokit/Kernel/RedwoodGPU.cpp
+index 88592a6..31a5260 100644
+--- a/patches/xnu-12377/added/iokit/Kernel/RedwoodGPU.cpp
++++ b/patches/xnu-12377/added/iokit/Kernel/RedwoodGPU.cpp
+@@ -284,11 +284,13 @@ static TUNABLE_WRITEABLE(uint32_t, gGPUMemGuard, "gpu_mem_guard", 1);
+ static bool gGPUSaidSetIova;                    /* MSM_INFO_SET_IOVA has been refused out loud once */
+ 
+ /* ---- Pure Wave-67 GPU memory ledger & anti-respring OOM guard helpers (host-testable, FP_ARITH=0) ---- */
+-#define REDWOOD_GPU_MEM_SOFT_RECLAIM_MB_W67     1024ull
++#define REDWOOD_GPU_MEM_SOFT_RECLAIM_MB_W67     1536ull
+ #define REDWOOD_GPU_MEM_FLOOR_MB_W67            448ull
+ #define REDWOOD_GPU_MEM_POST_FLOOR_MB_W67       384ull
+ #define REDWOOD_GPU_MEM_MAX_WIRED_PCT_W67       68u
+ #define REDWOOD_GPU_MEM_RECLAIM_COOLDOWN_MS_W67 250u
++#define REDWOOD_GPU_KEPT_COMP_BYTES_W68         (64ull << 20)
++#define REDWOOD_GPU_KEPT_CLIENT_BYTES_W68       (32ull << 20)
+ 
+ static inline uint64_t
+ redwood_gpu_pages_to_mb_w67(uint64_t pages, uint64_t page_size_bytes)
+@@ -296,6 +298,20 @@ redwood_gpu_pages_to_mb_w67(uint64_t pages, uint64_t page_size_bytes)
+ 	return (pages * page_size_bytes) >> 20;
+ }
+ 
++static inline uint64_t
++redwood_gpu_kept_cap_bytes_w68(uint32_t guard_en, bool is_compositor, uint64_t avail_mb,
++    uint64_t soft_reclaim_mb, uint64_t legacy_cap_bytes)
++{
++	if (guard_en == 0u) {
++		return legacy_cap_bytes;
++	}
++	if (avail_mb < soft_reclaim_mb) {
++		return 0ull;
++	}
++	uint64_t cap = is_compositor ? REDWOOD_GPU_KEPT_COMP_BYTES_W68 : REDWOOD_GPU_KEPT_CLIENT_BYTES_W68;
++	return cap < legacy_cap_bytes ? cap : legacy_cap_bytes;
++}
++
+ static inline bool
+ redwood_gpu_ledger_params_w67(uint32_t acct_en, bool to_pool, int * out_tag, uint32_t * out_flags)
+ {
+@@ -2785,15 +2801,13 @@ RedwoodGPUUserClient::keep(IOMemoryDescriptor * memory, uint8_t * kernel, uint64
+ 	}
+ 	struct gpu_kept * place = NULL;
+ 
+-	if (gGPUKeep == 0 || size < GPU_KEEP_FROM || size > GPU_KEPT_BYTES / 4 || memory == NULL ||
++	uint64_t availMb = redwood_gpu_pages_to_mb_w67((uint64_t) memorystatus_available_pages, PAGE_SIZE);
++	uint64_t keptCap = redwood_gpu_kept_cap_bytes_w68(__atomic_load_n(&gGPUMemGuard, __ATOMIC_RELAXED),
++	    !fYields, availMb, REDWOOD_GPU_MEM_SOFT_RECLAIM_MB_W67, GPU_KEPT_BYTES);
++	if (gGPUKeep == 0 || keptCap == 0ull || size < GPU_KEEP_FROM || size > keptCap / 2 || memory == NULL ||
+ 	    (kernel == NULL && OSDynamicCast(IOBufferMemoryDescriptor, memory) == NULL)) {
+ 		return false;
+ 	}
+-	if (redwood_gpu_mem_should_reclaim_w67(__atomic_load_n(&gGPUMemGuard, __ATOMIC_RELAXED),
+-	    redwood_gpu_pages_to_mb_w67((uint64_t) memorystatus_available_pages, PAGE_SIZE),
+-	    REDWOOD_GPU_MEM_SOFT_RECLAIM_MB_W67)) {
+-		return false;
+-	}
+ 	for (;;) {
+ 		struct gpu_kept * oldest = NULL;
+ 
+@@ -2805,9 +2819,12 @@ RedwoodGPUUserClient::keep(IOMemoryDescriptor * memory, uint8_t * kernel, uint64
+ 				oldest = &fKept[i];
+ 			}
+ 		}
+-		if (place != NULL && fKeptBytes + size <= GPU_KEPT_BYTES) {
++		if (place != NULL && fKeptBytes + size <= keptCap) {
+ 			break;
+ 		}
++		if (oldest == NULL) {
++			return false;
++		}
+ 		dropKept(oldest, batch);
+ 	}
+ 	place->memory = memory;
+@@ -2931,7 +2948,7 @@ RedwoodGPUUserClient::gemNew(struct msm_gem_new * request)
+ 		if (lastNs == 0 || nowNs - lastNs >= (uint64_t) REDWOOD_GPU_MEM_RECLAIM_COOLDOWN_MS_W67 * NSEC_PER_MSEC) {
+ 			if (__atomic_compare_exchange_n(&gGPUPressureReclaimNs, &lastNs, nowNs, false,
+ 			    __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+-				uint64_t goal = size < (64ull << 20) ? (64ull << 20) : size;
++				uint64_t goal = size < (256ull << 20) ? (256ull << 20) : size;
+ 				uint64_t freed = reclaimMemory(goal);
+ 				if (freed != 0) {
+ 					__atomic_fetch_add(&gGPUMemStatW67.reclaim_cnt, 1ull, __ATOMIC_RELAXED);

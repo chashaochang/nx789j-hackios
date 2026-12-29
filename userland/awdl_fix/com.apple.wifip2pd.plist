@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>EnablePressuredExit</key>
+	<false/>
+	<key>EnableTransactions</key>
+	<true/>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>MallocMaxMagazines</key>
+		<string>1</string>
+	</dict>
+	<key>JetsamProperties</key>
+	<dict>
+		<key>ActiveSoftMemoryLimit</key>
+		<integer>64</integer>
+		<key>InactiveHardMemoryLimit</key>
+		<integer>48</integer>
+		<key>JetsamMemoryLimit</key>
+		<integer>64</integer>
+	</dict>
+	<key>Label</key>
+	<string>com.apple.wifip2pd</string>
+	<key>MachServices</key>
+	<dict>
+		<key>com.apple.usernotifications.delegate.com.apple.wifip2pd.UserNotification</key>
+		<true/>
+		<key>com.apple.wifip2pd</key>
+		<true/>
+	</dict>
+	<key>ProcessType</key>
+	<string>Adaptive</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/libexec/wifip2pd</string>
+	</array>
+	<key>PublishesEvents</key>
+	<string>com.apple.wifip2pd.tds</string>
+</dict>
+</plist>

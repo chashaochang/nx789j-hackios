@@ -25,7 +25,15 @@ extern "C" {
 #define RW_GAMESPACE_CONF_PATH         "/private/var/hakios/gamespace.conf"
 #define RW_GAMESPACE_ACTIVE_PATH       "/private/var/tmp/rw_gamespace_active.state"
 #define RW_GAMESPACE_DISABLE_SENTINEL  "/var/jb/.gamespace_disabled"
+#define RW_GS_SWITCH_DISABLE_SENTINEL  "/var/jb/.gs_switch_disabled"
+#define RW_GS_LOBBY_SAVED_DAILY_PATH   "/private/var/tmp/rw_gs_lobby_daily.state"
 #define RW_NOTIFY_GAMESPACE            "com.redwood.gamespace.configChanged"
+#define RW_NOTIFY_GS_LOBBY_ENTER       "com.redwood.gamespace.lobbyEnter"
+#define RW_NOTIFY_GS_LOBBY_EXIT        "com.redwood.gamespace.lobbyExit"
+#define RW_GS_SWITCH_URL               "redmagiccontrol://gamespace"
+
+#define RW_SLIDER_MODE_MUTE            0
+#define RW_SLIDER_MODE_GAMESPACE       1
 
 #define RW_GS_MAX_GAMES     32u
 #define RW_GS_BID_MAX       96u
@@ -67,9 +75,54 @@ typedef struct {
 typedef struct {
 	int          enabled;      /* 0/1 master switch */
 	int          auto_restore; /* 0/1 restore daily cfg on exit/lock/screen off */
+	int          slider_mode;  /* 0=iOS Mute, 1=RedMagic Game Space */
 	size_t       count;
 	rw_gs_game_t games[RW_GS_MAX_GAMES];
 } rw_gs_cfg_t;
+
+typedef struct {
+	bool chg_valid;
+	int  bypass_mode;    /* 0=off, 1=manual, 2=game auto (hw.nx789j_chg_bypass) */
+	int  bypass_active;  /* 0/1 live active state */
+	int  limit_soc;      /* 0 or 50..100 (hw.nx789j_chg_limit_soc) */
+	int  fcc_live_ma;
+
+	bool audio_valid;
+	int  lowlat_mode;    /* 0=off, 1=auto, 2=always on (hw.nx789j_audio_lowlat) */
+	int  lowlat_active;  /* 0/1 live active state */
+
+	bool disp_valid;
+	int  panel_hz;       /* 60/90/120 (hw.nx789j_panel_hz) */
+	int  panel_hbm;      /* 0=off, 1=on, 2=auto (hw.nx789j_panel_hbm) */
+	int  hbm_active;     /* 0/1 live active state */
+
+	bool therm_valid;
+	int  therm_smooth;   /* 0/1 (hw.nx789j_therm_smooth) */
+	int  therm_tier;     /* 0..6 (W66 thermal tier) */
+	int  therm_batt_dc;
+	int  therm_soc_dc;
+	int  therm_gpu_dc;
+	int  therm_fan_pct;
+
+	bool     game_pace_valid;
+	int      game_pace_en;        /* 0/1 (hw.nx789j_game_pace) */
+	int      game_pace_band;      /* 0/30/60/90/120 */
+	int      game_pace_cap_mhz;   /* 0 or active MHz ceiling */
+	uint64_t game_pace_ddr_saved; /* DDR peak relax ticks */
+} rw_gs_dock_telem_t;
+
+typedef enum {
+	RW_GS_SW_NONE  = 0,
+	RW_GS_SW_ENTER = 1,
+	RW_GS_SW_EXIT  = 2,
+} rw_gs_sw_action_t;
+
+typedef struct {
+	bool     initialized;
+	uint64_t last_seq;
+	int      last_on;
+	bool     in_lobby;
+} rw_gs_sw_state_t;
 
 typedef struct {
 	int  active;
@@ -199,6 +252,7 @@ rw_gs_cfg_empty(rw_gs_cfg_t *cfg)
 	memset(cfg, 0, sizeof(*cfg));
 	cfg->enabled = 1;
 	cfg->auto_restore = 1;
+	cfg->slider_mode = RW_SLIDER_MODE_MUTE;
 	cfg->count = 0u;
 }
 
@@ -294,9 +348,11 @@ rw_gs_cfg_format(const rw_gs_cfg_t *cfg, char *buf, size_t sz)
 	off = snprintf(buf, sz,
 	    "# NX789J RedMagic Game Space configuration\n"
 	    "enabled=%d\n"
-	    "auto_restore=%d\n",
+	    "auto_restore=%d\n"
+	    "slider_mode=%d\n",
 	    cfg->enabled ? 1 : 0,
-	    cfg->auto_restore ? 1 : 0);
+	    cfg->auto_restore ? 1 : 0,
+	    (cfg->slider_mode == RW_SLIDER_MODE_GAMESPACE) ? 1 : 0);
 	if (off <= 0 || (size_t)off >= sz) {
 		return -1;
 	}
@@ -426,6 +482,9 @@ rw_gs_cfg_parse(const char *text, rw_gs_cfg_t *cfg)
 			matched++;
 		} else if (strcmp(key, "auto_restore") == 0 && rw_ctrl_parse_i32(val, &iv)) {
 			cfg->auto_restore = iv ? 1 : 0;
+			matched++;
+		} else if (strcmp(key, "slider_mode") == 0 && rw_ctrl_parse_i32(val, &iv)) {
+			cfg->slider_mode = (iv == RW_SLIDER_MODE_GAMESPACE) ? 1 : 0;
 			matched++;
 		} else if (strcmp(key, "game") == 0) {
 			rw_gs_game_t g;
@@ -654,6 +713,302 @@ rw_gs_transform_landscape_insets(
 	if (out_left != NULL) *out_left = l;
 	if (out_bottom != NULL) *out_bottom = b;
 	if (out_right != NULL) *out_right = r;
+}
+
+/* ---- W27 Hardware Dock Validation Helpers ----------------------------------------------------- */
+
+static inline bool
+rw_gs_valid_slider_mode(int v)
+{
+	return (v == RW_SLIDER_MODE_MUTE || v == RW_SLIDER_MODE_GAMESPACE);
+}
+
+static inline bool
+rw_gs_valid_bypass(int v)
+{
+	return (v >= 0 && v <= 2);
+}
+
+static inline bool
+rw_gs_valid_lowlat(int v)
+{
+	return (v >= 0 && v <= 2);
+}
+
+static inline bool
+rw_gs_valid_hz(int v)
+{
+	return (v == 60 || v == 90 || v == 120);
+}
+
+static inline bool
+rw_gs_valid_hbm(int v)
+{
+	return (v >= 0 && v <= 2);
+}
+
+static inline bool
+rw_gs_valid_limit_soc(int v)
+{
+	return (v == 0 || (v >= 50 && v <= 100));
+}
+
+static inline bool
+rw_gs_valid_game_pace(int v)
+{
+	return (v == 0 || v == 1);
+}
+
+/* ---- W27 Hardware Dock Telemetry Parsers ------------------------------------------------------ */
+
+static inline void
+rw_gs_dock_init(rw_gs_dock_telem_t *d)
+{
+	if (d == NULL) return;
+	memset(d, 0, sizeof(*d));
+	d->panel_hz = 120;
+	d->therm_batt_dc = -2730;
+	d->therm_soc_dc = -2730;
+	d->therm_gpu_dc = -2730;
+	d->game_pace_en = 1;
+}
+
+static inline void
+rw_gs_chg_cb(const char *k, const char *v, void *ctx)
+{
+	rw_gs_dock_telem_t *d = (rw_gs_dock_telem_t *)ctx;
+	int iv;
+	if (strcmp(k, "mode") == 0) {
+		/* W62 format: mode=%u(%s) */
+		char num[16];
+		size_t n = 0;
+		while (v[n] >= '0' && v[n] <= '9' && n + 1 < sizeof(num)) {
+			num[n] = v[n];
+			n++;
+		}
+		num[n] = '\0';
+		if (n > 0 && rw_ctrl_parse_i32(num, &iv) && rw_gs_valid_bypass(iv)) {
+			d->bypass_mode = iv;
+			d->chg_valid = true;
+		}
+	} else if (strcmp(k, "active") == 0 && rw_ctrl_parse_i32(v, &iv)) {
+		d->bypass_active = iv ? 1 : 0;
+		d->chg_valid = true;
+	} else if (strcmp(k, "limit_soc") == 0 && rw_ctrl_parse_i32(v, &iv)) {
+		d->limit_soc = rw_gs_valid_limit_soc(iv) ? iv : 0;
+		d->chg_valid = true;
+	} else if (strcmp(k, "fcc_live_ma") == 0 && rw_ctrl_parse_i32(v, &iv)) {
+		d->fcc_live_ma = iv;
+	}
+}
+
+static inline bool
+rw_gs_parse_chg_stats(const char *s, rw_gs_dock_telem_t *d)
+{
+	if (s == NULL || d == NULL) return false;
+	d->chg_valid = false;
+	rw_ctrl_iter_kv(s, rw_gs_chg_cb, d);
+	return d->chg_valid;
+}
+
+static inline void
+rw_gs_audio_w63_cb(const char *k, const char *v, void *ctx)
+{
+	rw_gs_dock_telem_t *d = (rw_gs_dock_telem_t *)ctx;
+	int iv;
+	if (strcmp(k, "ll_mode") == 0 && rw_ctrl_parse_i32(v, &iv) && rw_gs_valid_lowlat(iv)) {
+		d->lowlat_mode = iv;
+		d->audio_valid = true;
+	} else if (strcmp(k, "ll_act") == 0 && rw_ctrl_parse_i32(v, &iv)) {
+		d->lowlat_active = iv ? 1 : 0;
+		d->audio_valid = true;
+	}
+}
+
+static inline bool
+rw_gs_parse_audio_w63_stats(const char *s, rw_gs_dock_telem_t *d)
+{
+	if (s == NULL || d == NULL) return false;
+	d->audio_valid = false;
+	rw_ctrl_iter_kv(s, rw_gs_audio_w63_cb, d);
+	return d->audio_valid;
+}
+
+static inline void
+rw_gs_disp_w65_cb(const char *k, const char *v, void *ctx)
+{
+	rw_gs_dock_telem_t *d = (rw_gs_dock_telem_t *)ctx;
+	int iv;
+	if (strcmp(k, "hz") == 0 && rw_ctrl_parse_i32(v, &iv) && iv > 0) {
+		d->panel_hz = iv;
+		d->disp_valid = true;
+	} else if (strcmp(k, "hbm") == 0 && rw_ctrl_parse_i32(v, &iv) && rw_gs_valid_hbm(iv)) {
+		d->panel_hbm = iv;
+		d->disp_valid = true;
+	} else if (strcmp(k, "act") == 0 && rw_ctrl_parse_i32(v, &iv)) {
+		d->hbm_active = iv ? 1 : 0;
+		d->disp_valid = true;
+	}
+}
+
+static inline bool
+rw_gs_parse_disp_w65_stats(const char *s, rw_gs_dock_telem_t *d)
+{
+	if (s == NULL || d == NULL) return false;
+	d->disp_valid = false;
+	rw_ctrl_iter_kv(s, rw_gs_disp_w65_cb, d);
+	return d->disp_valid;
+}
+
+static inline void
+rw_gs_therm_w66_cb(const char *k, const char *v, void *ctx)
+{
+	rw_gs_dock_telem_t *d = (rw_gs_dock_telem_t *)ctx;
+	int a, b;
+	if (strcmp(k, "smooth") == 0 && rw_ctrl_parse_i32(v, &a)) {
+		d->therm_smooth = a ? 1 : 0;
+		d->therm_valid = true;
+	} else if (strcmp(k, "tier") == 0 && rw_ctrl_parse_pair_i32(v, &a, &b)) {
+		d->therm_tier = rw_ctrl_clamp_int(a, 0, 6);
+		d->therm_valid = true;
+	} else if (strcmp(k, "batt_dc") == 0 && rw_ctrl_parse_i32(v, &a)) {
+		d->therm_batt_dc = a;
+		d->therm_valid = true;
+	} else if (strcmp(k, "soc_dc") == 0 && rw_ctrl_parse_i32(v, &a)) {
+		d->therm_soc_dc = a;
+	} else if (strcmp(k, "gpu_dc") == 0 && rw_ctrl_parse_i32(v, &a)) {
+		d->therm_gpu_dc = a;
+	} else if (strcmp(k, "fan") == 0 && rw_ctrl_parse_i32(v, &a)) {
+		d->therm_fan_pct = rw_ctrl_clamp_int(a, 0, 100);
+	}
+}
+
+static inline bool
+rw_gs_parse_therm_w66_stats(const char *s, rw_gs_dock_telem_t *d)
+{
+	if (s == NULL || d == NULL) return false;
+	d->therm_valid = false;
+	rw_ctrl_iter_kv(s, rw_gs_therm_w66_cb, d);
+	return d->therm_valid;
+}
+
+static inline void
+rw_gs_game_pace_w73_cb(const char *k, const char *v, void *ctx)
+{
+	rw_gs_dock_telem_t *d = (rw_gs_dock_telem_t *)ctx;
+	int iv;
+	if (strcmp(k, "en") == 0 && rw_ctrl_parse_i32(v, &iv) && rw_gs_valid_game_pace(iv)) {
+		d->game_pace_en = iv;
+		d->game_pace_valid = true;
+	} else if (strcmp(k, "band") == 0 && rw_ctrl_parse_i32(v, &iv) && iv >= 0 && iv <= 240) {
+		d->game_pace_band = iv;
+		d->game_pace_valid = true;
+	} else if (strcmp(k, "cap_mhz") == 0 && rw_ctrl_parse_i32(v, &iv) && iv >= 0 && iv <= 2000) {
+		d->game_pace_cap_mhz = iv;
+		d->game_pace_valid = true;
+	} else if (strcmp(k, "ddr_saved") == 0 && v[0] >= '0' && v[0] <= '9') {
+		char *endp = NULL;
+		unsigned long long u = strtoull(v, &endp, 10);
+		if (endp != v && endp != NULL && *endp == '\0') {
+			d->game_pace_ddr_saved = (uint64_t)u;
+			d->game_pace_valid = true;
+		}
+	}
+}
+
+static inline bool
+rw_gs_parse_game_pace_w73_stats(const char *s, rw_gs_dock_telem_t *d)
+{
+	if (s == NULL || d == NULL) return false;
+	d->game_pace_valid = false;
+	rw_ctrl_iter_kv(s, rw_gs_game_pace_w73_cb, d);
+	return d->game_pace_valid;
+}
+
+/* ---- Physical Red Switch State Machine -------------------------------------------------------- */
+
+static inline void
+rw_gs_switch_state_init(rw_gs_sw_state_t *st)
+{
+	if (st == NULL) return;
+	memset(st, 0, sizeof(*st));
+}
+
+/*
+ * Unpack packed uint64_t event word shared by both:
+ *   - hw.nx789j_gamespace_switch
+ *   - hw.nx789j_slider_event (w27_full)
+ * Format: (seq << 8) | flags
+ *   bit 0: active / eff_muted (1=ON/GAMESPACE/SILENT, 0=OFF/RING)
+ *   bit 1: usable
+ *   bit 2: ios_haptic
+ *   bit 3: simulated
+ *   bit 4: initialized
+ *   bit 5: panel_dark
+ */
+static inline void
+rw_gs_unpack_slider_event(
+    uint64_t word,
+    uint64_t *seq_out,
+    bool *on_out,
+    bool *usable_out,
+    bool *initialized_out,
+    bool *panel_dark_out,
+    bool *simulated_out)
+{
+	if (seq_out != NULL)         *seq_out         = (word >> 8);
+	if (on_out != NULL)          *on_out          = (word & (1ULL << 0)) != 0ULL;
+	if (usable_out != NULL)      *usable_out      = (word & (1ULL << 1)) != 0ULL;
+	if (simulated_out != NULL)   *simulated_out   = (word & (1ULL << 3)) != 0ULL;
+	if (initialized_out != NULL) *initialized_out = (word & (1ULL << 4)) != 0ULL;
+	if (panel_dark_out != NULL)  *panel_dark_out  = (word & (1ULL << 5)) != 0ULL;
+}
+
+static inline rw_gs_sw_action_t
+rw_gs_switch_step(rw_gs_sw_state_t *st, uint64_t event_word, int slider_mode, bool disabled)
+{
+	uint64_t seq = 0;
+	bool on = false;
+
+	if (st == NULL) {
+		return RW_GS_SW_NONE;
+	}
+	rw_gs_unpack_slider_event(event_word, &seq, &on, NULL, NULL, NULL, NULL);
+
+	/* Silent boot: never fire on initial latch or when seq == 0. */
+	if (!st->initialized || seq == 0ULL) {
+		st->initialized = true;
+		st->last_seq = seq;
+		st->last_on = on ? 1 : 0;
+		return RW_GS_SW_NONE;
+	}
+	if (seq == st->last_seq) {
+		return RW_GS_SW_NONE;
+	}
+
+	st->last_seq = seq;
+	st->last_on = on ? 1 : 0;
+
+	if (disabled || slider_mode != RW_SLIDER_MODE_GAMESPACE) {
+		if (!on && st->in_lobby) {
+			st->in_lobby = false;
+			return RW_GS_SW_EXIT;
+		}
+		return RW_GS_SW_NONE;
+	}
+
+	if (on) {
+		if (!st->in_lobby) {
+			st->in_lobby = true;
+			return RW_GS_SW_ENTER;
+		}
+		return RW_GS_SW_NONE;
+	}
+	if (st->in_lobby) {
+		st->in_lobby = false;
+		return RW_GS_SW_EXIT;
+	}
+	return RW_GS_SW_NONE;
 }
 
 #ifdef __cplusplus

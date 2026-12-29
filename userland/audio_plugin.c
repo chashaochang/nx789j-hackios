@@ -60,6 +60,8 @@
 #include <ptrauth.h>
 #endif
 #include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/sysctl.h>
 #include <mach/mach_time.h>
 #include <pthread.h>
@@ -71,6 +73,7 @@
 #include <unistd.h>
 
 #include "redwood_audio.h"
+#include "rw_callrec_ring.h"
 #else
 #include <math.h>
 #include "audio_plugin_host_shim.h"
@@ -377,6 +380,10 @@ _Static_assert(sizeof(devices) / sizeof(devices[0]) <= 8, "devices[] exceeds str
 static AudioServerPlugInHostRef host;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static int sink = -1;                   /* /dev/redwood-audio */
+#ifndef HAKIOS_AUDIO_PLUGIN_HOST_TEST
+/* Lazy-mapped shared-memory SPSC call-recorder ring buffer (created by rw-callrecd). */
+static struct rw_callrec_shm *callrec_shm = NULL;
+#endif
 static Float64 ticks_per_frame;
 static UInt64 written, refused;         /* frames since the speaker's I/O started */
 static Boolean inactive[OBJECT_LAST + 1];       /* streams the HAL has switched off */
@@ -509,6 +516,8 @@ static void notify_voice_latency_changed(void);
 static bool mic_config_to_kernel_locked(void);
 static void codec_open(void);
 static void codec_close(void);
+static void callrec_try_map_locked(void);
+static void callrec_publish_state_locked(void);
 
 static void
 codec_apply_decim_and_notify(uint32_t new_decim)
@@ -539,6 +548,7 @@ codec_apply_decim_and_notify(uint32_t new_decim)
 			resume_mic = true;
 		}
 		mode_changed = sync_voice_mode_locked(false);
+		callrec_publish_state_locked();
 	}
 	cur_host = host;
 	if (resume_mic) {
@@ -881,6 +891,64 @@ codec_query_game_active_cached(bool force)
 
 static void codec_open(void);
 static void codec_close(void);
+static bool spk_ref_recently_active_locked(void);
+
+static void
+callrec_try_map_locked(void)
+{
+#ifndef HAKIOS_AUDIO_PLUGIN_HOST_TEST
+	struct rw_callrec_shm *cur = __atomic_load_n(&callrec_shm, __ATOMIC_ACQUIRE);
+	int fd;
+	struct stat st;
+	void *m;
+
+	if (cur != NULL) {
+		return;
+	}
+	fd = open(RW_CALLREC_SHM_PATH, O_RDWR);
+	if (fd < 0) {
+		return;
+	}
+	if (fstat(fd, &st) != 0 || st.st_size < (off_t)RW_CALLREC_SHM_SIZE) {
+		close(fd);
+		return;
+	}
+	m = mmap(NULL, RW_CALLREC_SHM_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	close(fd);
+	if (m == MAP_FAILED) {
+		return;
+	}
+	if (!rw_callrec_shm_valid((const struct rw_callrec_shm *)m)) {
+		munmap(m, RW_CALLREC_SHM_SIZE);
+		return;
+	}
+	__atomic_store_n(&callrec_shm, (struct rw_callrec_shm *)m, __ATOMIC_RELEASE);
+#endif
+}
+
+static void
+callrec_publish_state_locked(void)
+{
+#ifndef HAKIOS_AUDIO_PLUGIN_HOST_TEST
+	struct rw_callrec_shm *shm;
+	uint32_t rx_run, tx_run, tx_dec, siri_susp, ref_act;
+
+	callrec_try_map_locked();
+	shm = __atomic_load_n(&callrec_shm, __ATOMIC_ACQUIRE);
+	if (shm == NULL) {
+		return;
+	}
+	rx_run = (devices[DEV_IDX_SPEAKER].running > 0u ||
+	    devices[DEV_IDX_RECEIVER].running > 0u) ? 1u : 0u;
+	tx_run = devices[DEV_IDX_CODEC].running;
+	tx_dec = codec_current_decim();
+	siri_susp = __atomic_load_n(&siri_mic_suspended, __ATOMIC_ACQUIRE);
+	ref_act = spk_ref_recently_active_locked() ? 1u : 0u;
+	rw_callrec_shm_update_state(shm, rx_run, tx_run, tx_dec,
+	    kernel_audio_route, __atomic_load_n(&voice_mode, __ATOMIC_ACQUIRE),
+	    siri_susp, ref_act);
+#endif
+}
 
 static void
 codec_sync_siri_mic_power_gate(bool force_poll)
@@ -1145,6 +1213,9 @@ sync_voice_mode_locked(bool force_poll)
 	if (need_mic_sync) {
 		mic_config_to_kernel_locked();
 	}
+	if (force_poll || changed || next_route != prev_route) {
+		callrec_publish_state_locked();
+	}
 	return changed;
 }
 
@@ -1370,6 +1441,7 @@ initialize(__unused AudioServerPlugInDriverRef driver, AudioServerPlugInHostRef 
 	if (sink >= 0) {
 		pthread_mutex_lock(&lock);
 		volume_to_kernel_locked(OBJECT_SPEAKER_VOLUME);
+		callrec_publish_state_locked();
 		pthread_mutex_unlock(&lock);
 	}
 	patch_host_clock();
@@ -2289,6 +2361,14 @@ codec_read(int16_t *samples, UInt32 frames)
 		memset(samples + (size_t)have * CODEC_INPUT_CHANNELS, 0,
 		    (size_t)(frames - have) * CODEC_INPUT_CHANNELS * sizeof(int16_t));
 	}
+#ifndef HAKIOS_AUDIO_PLUGIN_HOST_TEST
+	{
+		struct rw_callrec_shm *cr = __atomic_load_n(&callrec_shm, __ATOMIC_ACQUIRE);
+		if (cr != NULL) {
+			rw_callrec_tap_tx_codec4(cr, samples, frames, hw_ch, decim);
+		}
+	}
+#endif
 
 	pthread_mutex_lock(&mic_lock);
 	if (local_peak > mic_peak) {
@@ -2495,6 +2575,7 @@ start_io(__unused AudioServerPlugInDriverRef driver, AudioObjectID object, __unu
 			    (unsigned)d->running);
 		}
 		mode_changed = sync_voice_mode_locked(false);
+		callrec_publish_state_locked();
 	}
 	pthread_mutex_unlock(&lock);
 	if (mode_changed) {
@@ -2555,6 +2636,7 @@ stop_io(__unused AudioServerPlugInDriverRef driver, AudioObjectID object, __unus
 				say("redwood: audio: passive 16kHz Siri mic re-suspended (game active)\n");
 			}
 			mode_changed = sync_voice_mode_locked(false);
+			callrec_publish_state_locked();
 		}
 	}
 	pthread_mutex_unlock(&lock);
@@ -2755,6 +2837,14 @@ actuator_write(const int16_t *samples, UInt32 frames)
 static void
 speaker_write_with_depop(const int16_t *src, UInt32 frames, bool mono_mirror)
 {
+#ifndef HAKIOS_AUDIO_PLUGIN_HOST_TEST
+	{
+		struct rw_callrec_shm *cr = __atomic_load_n(&callrec_shm, __ATOMIC_ACQUIRE);
+		if (cr != NULL) {
+			rw_callrec_tap_rx_stereo(cr, src, frames, mono_mirror);
+		}
+	}
+#endif
 	uint32_t want_open = __atomic_load_n(&spk_ramp_want_open, __ATOMIC_ACQUIRE);
 	uint32_t do_reset = __atomic_exchange_n(&spk_ramp_reset_in, 0u, __ATOMIC_ACQ_REL);
 	uint32_t do_xfade = __atomic_exchange_n(&spk_ramp_crossfade, 0u, __ATOMIC_ACQ_REL);

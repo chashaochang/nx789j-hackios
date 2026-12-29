@@ -18,6 +18,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mount.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/sysctl.h>
@@ -38,6 +39,8 @@
 #define RW_DDI_MOUNT_MARKER "/System/Developer/.rw_ddi_mounted"
 #define RW_DDI_FALLBACK_MARKER "/private/var/hakios/system_developer/.rw_ddi_mounted"
 #define RW_DDI_MOUNTER_BIN "/var/jb/usr/bin/rw-ddi-mounter"
+#define RW_DDI_ACTIVATE_BIN "/var/jb/usr/bin/rw-ddi-activate"
+#define RW_DDI_DEV_MOUNT_POINT "/Developer"
 #define RW_LD_TIMEOUT_NS ((int64_t)(1200LL * 1000000LL))
 #define RW_LD_ERR_NOT_FOUND ((NSInteger)-6727)
 #define RW_LD_ERR_PARAM ((NSInteger)-6705)
@@ -851,26 +854,44 @@ static void *hook_remote_device_browse_present(uint32_t type,
     return NULL;
 }
 
-static void rw_rebind_main_exe_symbol(const char *sym_name, void *replacement, void **out_orig) {
+static bool rw_find_main_exe(const struct mach_header_64 **out_mh, intptr_t *out_slide) {
+    uint32_t img_cnt = _dyld_image_count();
+    for (uint32_t i = 0; i < img_cnt; i++) {
+        const struct mach_header_64 *mh = (const struct mach_header_64 *)_dyld_get_image_header(i);
+        if (mh != NULL && mh->magic == MH_MAGIC_64 && mh->filetype == MH_EXECUTE) {
+            if (out_mh != NULL) {
+                *out_mh = mh;
+            }
+            if (out_slide != NULL) {
+                *out_slide = _dyld_get_image_vmaddr_slide(i);
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+static int rw_rebind_main_exe_symbol(const char *sym_name, void *replacement, void **out_orig) {
     if (sym_name == NULL || replacement == NULL) {
-        return;
+        return 0;
     }
     void *sym = dlsym(RTLD_DEFAULT, sym_name);
     if (sym == NULL) {
-        return;
+        return 0;
     }
     void *stripped_sym = ptrauth_strip(sym, ptrauth_key_asia);
     if (out_orig != NULL) {
         *out_orig = sym;
     }
 
-    const struct mach_header_64 *mh = (const struct mach_header_64 *)_dyld_get_image_header(0);
-    if (mh == NULL || mh->magic != MH_MAGIC_64) {
-        return;
+    const struct mach_header_64 *mh = NULL;
+    intptr_t slide = 0;
+    if (!rw_find_main_exe(&mh, &slide) || mh == NULL) {
+        return 0;
     }
-    intptr_t slide = _dyld_get_image_vmaddr_slide(0);
     const uint8_t *lc_ptr = (const uint8_t *)(mh + 1);
     void *raw_repl = ptrauth_strip(replacement, ptrauth_key_asia);
+    int patched = 0;
 
     for (uint32_t i = 0; i < mh->ncmds; i++) {
         const struct load_command *lc = (const struct load_command *)lc_ptr;
@@ -922,6 +943,7 @@ static void rw_rebind_main_exe_symbol(const char *sym_name, void *replacement, v
                                                  vm_page_size,
                                                  FALSE,
                                                  VM_PROT_READ);
+                                patched++;
                             }
                         }
                     }
@@ -930,6 +952,7 @@ static void rw_rebind_main_exe_symbol(const char *sym_name, void *replacement, v
         }
         lc_ptr += lc->cmdsize;
     }
+    return patched;
 }
 
 static void rw_install_remote_device_hook(void) {
@@ -1120,12 +1143,31 @@ static CFDictionaryRef hook_MobileStorageCopyPersonalizationIdentifiersWithError
         @"ChipID": @(RW_LD_CHIP_ID_VALUE),
         @"UniqueChipID": @(RW_LD_UNIQUE_CHIP_ID_VALUE),
         @"SecurityDomain": @(RW_LD_SEC_DOMAIN_VALUE),
-        @"CertificateProductionStatus": @1,
-        @"CertificateSecurityMode": @1,
-        @"EffectiveProductionStatusAp": @1,
-        @"EffectiveSecurityModeAp": @1,
+        @"CertificateProductionStatus": @YES,
+        @"CertificateSecurityMode": @YES,
+        @"EffectiveProductionStatusAp": @YES,
+        @"EffectiveSecurityModeAp": @YES,
+        @"Ap,SikaFuse": @0,
     };
     return (CFDictionaryRef)CFBridgingRetain(ids);
+}
+
+static CFDataRef hook_MobileStorageCopyPersonalizationManifestWithError(CFStringRef image_type,
+                                                                        CFDataRef sig,
+                                                                        CFDictionaryRef opts,
+                                                                        CFErrorRef *err) {
+    (void)image_type;
+    (void)sig;
+    (void)opts;
+    if (err != NULL) {
+        NSError *e = [NSError errorWithDomain:@"com.apple.MobileStorage.ErrorDomain"
+                                         code:-2
+                                     userInfo:@{
+                                         NSLocalizedDescriptionKey: @"No cached personalization manifest (personalization required).",
+                                     }];
+        *err = (CFErrorRef)CFBridgingRetain(e);
+    }
+    return NULL;
 }
 
 static CFStringRef hook_MobileStorageMountWithError(CFStringRef path, CFDictionaryRef opts, CFErrorRef *err) {
@@ -1140,7 +1182,42 @@ static CFStringRef hook_MobileStorageMountWithError(CFStringRef path, CFDictiona
         }
         return NULL;
     }
-    if (rw_ddi_spawn_mounter("mount", path_utf8) != 0) {
+    int mount_rc = rw_ddi_spawn_mounter("mount", path_utf8);
+    int act_rc = -1;
+    if (mount_rc == 0 && access(RW_DDI_ACTIVATE_BIN, X_OK) == 0) {
+        char *const clean_env[] = {
+            "PATH=/var/jb/usr/sbin:/var/jb/usr/bin:/var/jb/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+            NULL,
+        };
+        char *argv_act[2] = { (char *)RW_DDI_ACTIVATE_BIN, NULL };
+        pid_t apid = -1;
+        int src = posix_spawn(&apid, RW_DDI_ACTIVATE_BIN, NULL, NULL, argv_act, clean_env);
+        if (src == 0 && apid > 0) {
+            int st = 0;
+            while (waitpid(apid, &st, 0) < 0) {
+                if (errno != EINTR) break;
+            }
+            act_rc = WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+        } else {
+            act_rc = src;
+        }
+    }
+    const char *final_mp = "/System/Developer";
+    const char *phys_mp = (access("/System/Developer", F_OK) == 0) ? "/System/Developer" : RW_DDI_DEV_MOUNT_POINT;
+    {
+        NSDictionary *nd_log = (opts != NULL) ? (__bridge NSDictionary *)opts : nil;
+        NSArray *keys_arr = (nd_log != nil) ? [[nd_log allKeys] sortedArrayUsingSelector:@selector(compare:)] : @[];
+        NSString *keys_str = [keys_arr componentsJoinedByString:@","] ?: @"";
+        id sig_obj = (nd_log != nil) ? nd_log[@"ImageSignature"] : nil;
+        unsigned long sig_len = ([sig_obj isKindOfClass:[NSData class]]) ? (unsigned long)[(NSData *)sig_obj length] : 0ul;
+        NSString *line = [NSString stringWithFormat:@"pid=%d path=%s keys=%@ sig_len=%lu rc=%d act_rc=%d phys_mp=%s mp=%s\n",
+                                                    (int)getpid(), path_utf8, keys_str, sig_len, mount_rc, act_rc, phys_mp, final_mp];
+        NSData *ld = [line dataUsingEncoding:NSUTF8StringEncoding];
+        if (ld != nil && ld.length > 0) {
+            (void)rw_ddi_write_file_atomic(RW_DDI_STATE_DIR "/mount_hook.log", (const uint8_t *)ld.bytes, (size_t)ld.length);
+        }
+    }
+    if (mount_rc != 0 || (access(RW_DDI_ACTIVATE_BIN, X_OK) == 0 && act_rc != 0)) {
         if (err != NULL) {
             *err = (CFErrorRef)CFBridgingRetain(rw_osstatus_error(RW_LD_ERR_INTERNAL));
         }
@@ -1174,7 +1251,7 @@ static CFStringRef hook_MobileStorageMountWithError(CFStringRef path, CFDictiona
     }
     (void)notify_post("com.apple.mobile.storage_mounted");
     (void)notify_post("com.apple.mobile.disk_image_mounted");
-    return CFStringCreateWithCString(kCFAllocatorDefault, "/System/Developer", kCFStringEncodingUTF8);
+    return CFStringCreateWithCString(kCFAllocatorDefault, final_mp, kCFStringEncodingUTF8);
 }
 
 static CFArrayRef hook_MobileStorageCopyDevicesWithError(CFDictionaryRef opts, CFErrorRef *err) {
@@ -1183,40 +1260,77 @@ static CFArrayRef hook_MobileStorageCopyDevicesWithError(CFDictionaryRef opts, C
         *err = NULL;
     }
     NSData *sig = [NSData dataWithContentsOfFile:@RW_DDI_SIG_PATH];
-    bool marker_ok = (access(RW_DDI_MOUNT_MARKER, F_OK) == 0) || (access(RW_DDI_FALLBACK_MARKER, F_OK) == 0);
+    /* Only trust live mounted markers on /System/Developer or /Developer; never trust the
+     * persistent backing dir /private/var/hakios/system_developer, which survives reboots
+     * while the bindfs mount is gone (otherwise cold boot reports 0xe8000111 already mounted). */
+    bool marker_ok = (access(RW_DDI_MOUNT_MARKER, F_OK) == 0) ||
+                     (access(RW_DDI_DEV_MOUNT_POINT "/.rw_ddi_mounted", F_OK) == 0);
     if (sig == nil || sig.length == 0 || !marker_ok) {
         return (CFArrayRef)CFBridgingRetain(@[]);
     }
-    NSDictionary *pers = @{
+    /* CoreDevice predicate 0x46c258 requires MountPath == "/System/Developer"
+     * alongside PersonalizedImageType == "DeveloperDiskImage". */
+    NSString *mp = @"/System/Developer";
+    NSMutableDictionary *pers = [@{
         @"DeviceType": @"DiskImage",
         @"DiskImageType": @"Personalized",
         @"PersonalizedImageType": @"DeveloperDiskImage",
         @"IsMounted": @YES,
         @"IsReadOnly": @YES,
-        @"MountPath": @"/System/Developer",
+        @"MountPath": mp,
         @"ImageSignature": sig,
-    };
+    } mutableCopy];
+    NSDictionary *verInfo = [NSDictionary dictionaryWithContentsOfFile:@"/System/Developer/version.plist"];
+    if (![verInfo isKindOfClass:[NSDictionary class]]) {
+        verInfo = [NSDictionary dictionaryWithContentsOfFile:@RW_DDI_DEV_MOUNT_POINT "/version.plist"];
+    }
+    if (![verInfo isKindOfClass:[NSDictionary class]]) {
+        verInfo = [NSDictionary dictionaryWithContentsOfFile:@"/private/var/hakios/system_developer/version.plist"];
+    }
+    if ([verInfo isKindOfClass:[NSDictionary class]]) {
+        pers[@"PersonalizedImageVersionInfo"] = verInfo;
+        id pbv = verInfo[@"ProductBuildVersion"];
+        if ([pbv isKindOfClass:[NSString class]]) {
+            pers[@"PersonalizedImageVersion"] = pbv;
+        }
+    }
     NSDictionary *legacy = @{
         @"DeviceType": @"DiskImage",
         @"DiskImageType": @"Developer",
         @"IsMounted": @YES,
         @"IsReadOnly": @YES,
-        @"MountPath": @"/System/Developer",
+        @"MountPath": mp,
         @"ImageSignature": sig,
     };
     return (CFArrayRef)CFBridgingRetain(@[pers, legacy]);
 }
 
-static bool hook_MobileStorageUnmountWithError(CFStringRef path, CFDictionaryRef opts, CFErrorRef *err) {
+static int hook_MobileStorageUnmountWithError(CFStringRef path, CFDictionaryRef opts, CFErrorRef *err) {
     (void)path;
     (void)opts;
     if (err != NULL) {
         *err = NULL;
     }
-    int rc = rw_ddi_spawn_mounter("unmount", NULL);
+    if (access(RW_DDI_ACTIVATE_BIN, X_OK) == 0) {
+        char *const clean_env[] = {
+            "PATH=/var/jb/usr/sbin:/var/jb/usr/bin:/var/jb/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+            NULL,
+        };
+        char *argv_act[3] = { (char *)RW_DDI_ACTIVATE_BIN, (char *)"unmount", NULL };
+        pid_t apid = -1;
+        int src = posix_spawn(&apid, RW_DDI_ACTIVATE_BIN, NULL, NULL, argv_act, clean_env);
+        if (src == 0 && apid > 0) {
+            int st = 0;
+            while (waitpid(apid, &st, 0) < 0) {
+                if (errno != EINTR) break;
+            }
+        }
+    }
+    (void)rw_ddi_spawn_mounter("unmount", NULL);
+    (void)unmount(RW_DDI_DEV_MOUNT_POINT, MNT_FORCE);
     (void)unlink(RW_DDI_SIG_PATH);
     (void)notify_post("com.apple.mobile.storage_unmounted");
-    return rc == 0;
+    return 0;
 }
 
 static CFTypeRef hook_MGCopyAnswer(CFStringRef key, CFDictionaryRef options) {
@@ -1240,11 +1354,13 @@ static CFTypeRef hook_MGCopyAnswer(CFStringRef key, CFDictionaryRef options) {
     bool mg_passthrough = rw_ld_check_flag_file(RW_LD_MG_PASSTHROUGH_PATH);
     bool keep_8015 = (access(RW_LD_KEEP_8015_UDID_PATH, F_OK) == 0);
     int32_t s32_val = 0;
-    enum rw_ld_mg_action act = rw_ld_effective_mg_action_ex(key_utf8, false, mg_passthrough, keep_8015, &s32_val);
+    enum rw_ld_mg_action act = rw_ld_effective_mg_action_for_role(role, key_utf8, false, mg_passthrough, keep_8015, &s32_val);
 
     switch (act) {
     case RW_LD_MG_RETURN_NULL:
         return NULL;
+    case RW_LD_MG_RETURN_FALSE:
+        return CFRetain(kCFBooleanFalse);
     case RW_LD_MG_CHIP_ID:
     case RW_LD_MG_BOARD_ID:
     case RW_LD_MG_SEC_DOMAIN:
@@ -1331,17 +1447,26 @@ static void rw_lockdown26_init(void) {
             rw_rebind_main_exe_symbol("AMFICompleteSecurityBootMode", (void *)&hook_AMFICompleteSecurityBootMode, NULL);
             rw_rebind_main_exe_symbol("AMFIDeveloperModeCommit", (void *)&hook_AMFIDeveloperModeCommit, NULL);
             break;
-        case RW_LD_ROLE_STORAGE_PROXY:
-            rw_rebind_main_exe_symbol("MobileStorageCopyDeveloperModeStatusWithError", (void *)&hook_MobileStorageCopyDeveloperModeStatusWithError, NULL);
-            rw_rebind_main_exe_symbol("MobileStorageCopyCryptexNonceWithError", (void *)&hook_MobileStorageCopyNonce, NULL);
-            rw_rebind_main_exe_symbol("MobileStorageCopyPersonalizationNonceWithError", (void *)&hook_MobileStorageCopyNonce, NULL);
-            rw_rebind_main_exe_symbol("MobileStorageRollCryptexNonceWithError", (void *)&hook_MobileStorageRollNonce, NULL);
-            rw_rebind_main_exe_symbol("MobileStorageRollPersonalizationNonceWithError", (void *)&hook_MobileStorageRollNonce, NULL);
-            rw_rebind_main_exe_symbol("MobileStorageCopyPersonalizationIdentifiersWithError", (void *)&hook_MobileStorageCopyPersonalizationIdentifiersWithError, NULL);
-            rw_rebind_main_exe_symbol("MobileStorageMountWithError", (void *)&hook_MobileStorageMountWithError, NULL);
-            rw_rebind_main_exe_symbol("MobileStorageCopyDevicesWithError", (void *)&hook_MobileStorageCopyDevicesWithError, NULL);
-            rw_rebind_main_exe_symbol("MobileStorageUnmountWithError", (void *)&hook_MobileStorageUnmountWithError, NULL);
+        case RW_LD_ROLE_STORAGE_PROXY: {
+            int bound = 0;
+            bound += rw_rebind_main_exe_symbol("MobileStorageCopyDeveloperModeStatusWithError", (void *)&hook_MobileStorageCopyDeveloperModeStatusWithError, NULL);
+            bound += rw_rebind_main_exe_symbol("MobileStorageCopyCryptexNonceWithError", (void *)&hook_MobileStorageCopyNonce, NULL);
+            bound += rw_rebind_main_exe_symbol("MobileStorageCopyPersonalizationNonceWithError", (void *)&hook_MobileStorageCopyNonce, NULL);
+            bound += rw_rebind_main_exe_symbol("MobileStorageRollCryptexNonceWithError", (void *)&hook_MobileStorageRollNonce, NULL);
+            bound += rw_rebind_main_exe_symbol("MobileStorageRollPersonalizationNonceWithError", (void *)&hook_MobileStorageRollNonce, NULL);
+            bound += rw_rebind_main_exe_symbol("MobileStorageCopyPersonalizationIdentifiersWithError", (void *)&hook_MobileStorageCopyPersonalizationIdentifiersWithError, NULL);
+            bound += rw_rebind_main_exe_symbol("MobileStorageCopyPersonalizationManifestWithError", (void *)&hook_MobileStorageCopyPersonalizationManifestWithError, NULL);
+            bound += rw_rebind_main_exe_symbol("MobileStorageMountWithError", (void *)&hook_MobileStorageMountWithError, NULL);
+            bound += rw_rebind_main_exe_symbol("MobileStorageCopyDevicesWithError", (void *)&hook_MobileStorageCopyDevicesWithError, NULL);
+            bound += rw_rebind_main_exe_symbol("MobileStorageUnmountWithError", (void *)&hook_MobileStorageUnmountWithError, NULL);
+            rw_ddi_ensure_state_dir();
+            char logbuf[96];
+            int ln = snprintf(logbuf, sizeof(logbuf), "pid=%d role=storage_proxy bound=%d/10\n", (int)getpid(), bound);
+            if (ln > 0 && (size_t)ln < sizeof(logbuf)) {
+                (void)rw_ddi_write_file_atomic(RW_DDI_STATE_DIR "/proxy_hook.log", (const uint8_t *)logbuf, (size_t)ln);
+            }
             break;
+        }
         case RW_LD_ROLE_REMOTED:
         case RW_LD_ROLE_NONE:
         default:

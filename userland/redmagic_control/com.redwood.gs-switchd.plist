@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.redwood.gs-switchd</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/var/jb/bin/sh</string>
+		<string>-c</string>
+		<string>/var/jb/usr/libexec/rw-gs-switchd &amp; P=$!; trap "kill -TERM $P 2&gt;/dev/null; wait $P; exit 0" TERM INT; sleep 0.2; /var/jb/usr/bin/rw-jetsam-ctl "$P" 24 16 &gt;/dev/null 2&gt;&amp;1; wait "$P"</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>5</integer>
+	<key>ProcessType</key>
+	<string>Background</string>
+	<key>Nice</key>
+	<integer>5</integer>
+	<key>StandardOutPath</key>
+	<string>/dev/null</string>
+	<key>StandardErrorPath</key>
+	<string>/var/log/rw-gs-switchd.log</string>
+</dict>
+</plist>

@@ -42,6 +42,7 @@ enum rw_ld_mg_action {
     RW_LD_MG_BOARD_ID = 3,
     RW_LD_MG_SEC_DOMAIN = 4,
     RW_LD_MG_REWRITE_UDID = 5,
+    RW_LD_MG_RETURN_FALSE = 6,
 };
 
 struct rw_ld_once_latch {
@@ -226,23 +227,28 @@ static inline enum rw_ld_mg_action rw_ld_classify_mg_key(const char *key_utf8) {
         return RW_LD_MG_PASSTHROUGH;
     }
     if (strcmp(key_utf8, "MobileDeviceMinimumVersion") == 0 ||
-        strcmp(key_utf8, "kMGQMobileDeviceMinimumVersion") == 0) {
+        strcmp(key_utf8, "kMGQMobileDeviceMinimumVersion") == 0 ||
+        strcmp(key_utf8, "k+KTni1jrwErpcDMEnn3aw") == 0) {
         return RW_LD_MG_RETURN_NULL;
     }
     if (strcmp(key_utf8, "ChipID") == 0 ||
-        strcmp(key_utf8, "kMGQChipID") == 0) {
+        strcmp(key_utf8, "kMGQChipID") == 0 ||
+        strcmp(key_utf8, "566JrJVMlDfnslGpwUzNlQ") == 0) {
         return RW_LD_MG_CHIP_ID;
     }
     if (strcmp(key_utf8, "BoardId") == 0 ||
-        strcmp(key_utf8, "kMGQBoardId") == 0) {
+        strcmp(key_utf8, "kMGQBoardId") == 0 ||
+        strcmp(key_utf8, "0uthiXrHZ212KvcJizKHEw") == 0) {
         return RW_LD_MG_BOARD_ID;
     }
     if (strcmp(key_utf8, "SecurityDomain") == 0 ||
-        strcmp(key_utf8, "kMGQSecurityDomain") == 0) {
+        strcmp(key_utf8, "kMGQSecurityDomain") == 0 ||
+        strcmp(key_utf8, "wu9wv8HhpA95iHT4Yyez7A") == 0) {
         return RW_LD_MG_SEC_DOMAIN;
     }
     if (strcmp(key_utf8, "UniqueDeviceID") == 0 ||
-        strcmp(key_utf8, "kMGQUniqueDeviceID") == 0) {
+        strcmp(key_utf8, "kMGQUniqueDeviceID") == 0 ||
+        strcmp(key_utf8, "re6Zb+zwFKJNlkQTUeT+/w") == 0) {
         return RW_LD_MG_REWRITE_UDID;
     }
     /* UniqueDeviceIDData, UniqueChipID, ProductType, etc. passthrough untouched. */
@@ -299,6 +305,25 @@ static inline enum rw_ld_mg_action rw_ld_effective_mg_action(const char *key_utf
                                                              bool mg_passthrough,
                                                              int32_t *out_s32) {
     return rw_ld_effective_mg_action_ex(key_utf8, global_disabled, mg_passthrough, false, out_s32);
+}
+
+static inline enum rw_ld_mg_action rw_ld_effective_mg_action_for_role(
+    enum rw_ld_proc_role role,
+    const char *key_utf8,
+    bool global_disabled,
+    bool mg_passthrough,
+    bool keep_8015,
+    int32_t *out_s32) {
+    if (!global_disabled &&
+        role == RW_LD_ROLE_STORAGE_PROXY &&
+        key_utf8 != NULL &&
+        strcmp(key_utf8, "DeviceSupportsLockdown") == 0) {
+        if (out_s32 != NULL) {
+            *out_s32 = 0;
+        }
+        return RW_LD_MG_RETURN_FALSE;
+    }
+    return rw_ld_effective_mg_action_ex(key_utf8, global_disabled, mg_passthrough, keep_8015, out_s32);
 }
 
 static inline void rw_ld_latch_init(struct rw_ld_once_latch *latch) {

@@ -1,0 +1,86 @@
+commit dbad23a92ae65d890e68d9d3d0c199c81bbaf960
+Author: hakios <hakios@local>
+Date:   Sat Dec 26 11:15:13 2026 +0800
+
+    Wave-67: GPU graphics ledger accounting, full 8 GiB compressor pool, and anti-respring OOM guard
+    
+    Root causes fixed for Wuthering Waves (Client) black-screen respring (Bug 298) & USB disconnect:
+    1. RedwoodGPU.cpp: pass kIOMemoryPurgeable (VM_PURGABLE_NONVOLATILE + MAP_MEM_PURGABLE_KERNEL_ONLY)
+       and call setOwnership(fTask, kIOMemoryLedgerTagGraphics, VM_LEDGER_FLAG_FROM_KERNEL) strictly
+       before prepare() and outside gGPULock, disowning to kernel_task (NO_FOOTPRINT) before zpool
+       enqueue so StorageModePrivate GPU VRAM is credited to per-task phys_footprint with zero
+       double-counting.
+    2. MiniIOSurface.h/.cpp + RedwoodGPU.cpp + sched-jetsam-t106.patch: export non-blocking
+       MiniIOSurfaceDrainKept(try_lock) and all-IOLockTryLock redwood_gpu_jetsam_reclaim() wired into
+       memstat_purge_caches(), plus proactive avail<1024 MiB reclaim, 448/384 MiB floor, and 68% wired
+       ceiling (compositor backboardd never blocked).
+    3. pack_t155_full_platform.py: drop stale vm_compression_limit=262144 so 8 GiB NX789J uses full
+       native max_mem compressor pool (7,776 MiB 98% threshold instead of 3,211 MiB).
+    4. sched-jetsam-t106.patch: add bounded 250 ms post-FG-kill settle poll in memstat_do_priority_kill
+       after Band 100..139 kills so async teardown completes before Jetsam reaches Band 140..170
+       (hotd, redwood_thpd, SpringBoard, backboardd).
+    5. Add test_gpu_ledger_oom_w67_host.py (clang+gcc ASan+UBSan+20k fuzz + clang TSan) and update
+       run_all_host_tests.py (fp_enroll -> bio, discovered=259, other=0).
+    
+    Verified on live NX789J silicon (t155-w67-gpu-ledger-oom, kernel 61e6aae2, vboot de510c2e):
+    - Client [295] footprint shows Owned physical footprint (unmapped) (graphics) 244 MB + IOKit (graphics) 137 MB
+    - credit_ok=5901, take_ok=20, disown_ok=59, prewarm_ok=2, all *_err=0, last_err=0
+    - SpringBoard/backboardd/hotd/redwood_thpd kept exact boot PIDs with zero respring and zero USB loss
+
+diff --git a/patches/xnu-12377/sched-jetsam-t106.patch b/patches/xnu-12377/sched-jetsam-t106.patch
+index 4792725..bea52b6 100644
+--- a/patches/xnu-12377/sched-jetsam-t106.patch
++++ b/patches/xnu-12377/sched-jetsam-t106.patch
+@@ -30,6 +30,52 @@ diff --git a/bsd/kern/kern_memorystatus.c b/bsd/kern/kern_memorystatus.c
+  	} else {
+  		if ((max_mem > MEMORYSTATUS_SMALL_MEMORY_THRESHOLD) &&
+  		    (max_mem <= MEMORYSTATUS_MEDIUM_MEMORY_THRESHOLD)) {
++@@ -4504,6 +4506,8 @@ memstat_check_system_health_and_kill_hwm(jetsam_state_t state)
++ /*
++  * Purge kernel memory caches
++  */
+++extern uint64_t redwood_gpu_jetsam_reclaim(void) __attribute__((weak));
+++
++ static void
++ memstat_purge_caches(jetsam_state_t state)
++ {
++@@ -4538,6 +4542,14 @@ memstat_purge_caches(jetsam_state_t state)
++ 	    vmdr_bytes_reclaimed >> 10);
++ #endif /* CONFIG_DEFERRED_RECLAIM */
++ 
+++	if (redwood_gpu_jetsam_reclaim != NULL) {
+++		uint64_t gpu_reclaimed = redwood_gpu_jetsam_reclaim();
+++		if (gpu_reclaimed != 0) {
+++			memorystatus_log("memorystatus: recovered %llu MB from RedwoodGPU/MiniIOSurface caches\n",
+++			    (unsigned long long)(gpu_reclaimed >> 20));
+++		}
+++	}
+++
++ 	/* TODO: estimate wired memory recovered from zone_gc */
++ 	memorystatus_log("memorystatus: trimming kernel zone allocator\n");
++ 	zone_gc_trim();
++@@ -4815,6 +4827,21 @@ memstat_do_priority_kill(jetsam_state_t state,
++ 		if (priority >= JETSAM_PRIORITY_BACKGROUND && !state->bg_approached) {
++ 			state->bg_approached = true;
++ 			memorystatus_broadcast_jetsam_pressure(kVMPressureBackgroundJetsam);
+++		}
+++		/*
+++		 * Wave-67 anti-cascade guard: wait briefly (max 250 ms, early-exit as soon as
+++		 * system health recovers) after killing a foreground app (Band 100..139) so async
+++		 * exit page/compressor/GPU-BO teardown finishes before Jetsam marches into core
+++		 * system daemons (hotd=140, redwood_thpd=150, SpringBoard=160, backboardd=170).
+++		 */
+++		if (priority >= JETSAM_PRIORITY_FOREGROUND && priority < 140) {
+++			for (int settle = 0; settle < 10; settle++) {
+++				struct memorystatus_system_health_s settle_health;
+++				if (memstat_check_system_health(&settle_health)) {
+++					break;
+++				}
+++				delay_for_interval(25, NSEC_PER_MSEC);
+++			}
++ 		}
++ 	}
++ 	os_reason_free(jetsam_reason);
+ diff --git a/config/MASTER b/config/MASTER
+ --- a/config/MASTER
+ +++ b/config/MASTER

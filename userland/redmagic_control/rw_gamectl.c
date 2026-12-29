@@ -32,6 +32,16 @@ write_int_sysctl(const char *name, int val)
 	return 0;
 }
 
+static int
+write_int_sysctl_best_effort(const char *name, int val)
+{
+	int rc = write_int_sysctl(name, val);
+	if (rc == ENOENT || rc == ENXIO) {
+		return 0;
+	}
+	return rc;
+}
+
 static bool
 read_str_sysctl(const char *name, char *buf, size_t sz)
 {
@@ -103,14 +113,41 @@ write_file_atomic(const char *path, const char *buf, size_t len)
 }
 
 static int
-save_cfg(const rw_control_cfg_t *cfg)
+save_cfg_to_path(const char *path, const rw_control_cfg_t *cfg)
 {
 	char buf[1024];
 	int len = rw_control_cfg_format(cfg, buf, sizeof(buf));
 	if (len <= 0 || (size_t)len >= sizeof(buf)) {
 		return EINVAL;
 	}
-	return write_file_atomic(RW_CONTROL_CONF_PATH, buf, (size_t)len);
+	return write_file_atomic(path, buf, (size_t)len);
+}
+
+static void
+load_cfg_from_path(const char *path, rw_control_cfg_t *cfg)
+{
+	char buf[1024];
+	int fd;
+	ssize_t n;
+
+	rw_control_cfg_defaults(cfg);
+	fd = open(path, O_RDONLY);
+	if (fd < 0) {
+		return;
+	}
+	n = read(fd, buf, sizeof(buf) - 1);
+	close(fd);
+	if (n <= 0) {
+		return;
+	}
+	buf[n] = '\0';
+	(void)rw_control_cfg_parse(buf, cfg);
+}
+
+static int
+save_cfg(const rw_control_cfg_t *cfg)
+{
+	return save_cfg_to_path(RW_CONTROL_CONF_PATH, cfg);
 }
 
 static void
@@ -419,6 +456,16 @@ usage(void)
 	    "  rw-gamectl gs-opt <enabled|auto_restore> <0|1>\n"
 	    "  rw-gamectl gs-set <bundle_id> <name> <en:0|1> <perf:-1..3> <fan:-1..3> <duty:35..100> <rgb:-1..5> <fs:0..2> <margin:0..24>\n"
 	    "  rw-gamectl gs-del <bundle_id>\n"
+	    "  rw-gamectl slider-mode <0|1>\n"
+	    "  rw-gamectl bypass <0|1|2>\n"
+	    "  rw-gamectl lowlat <0|1|2>\n"
+	    "  rw-gamectl hz <60|90|120>\n"
+	    "  rw-gamectl hbm <0|1|2>\n"
+	    "  rw-gamectl limit-soc <0|50..100>\n"
+	    "  rw-gamectl game-pace <0|1>\n"
+	    "  rw-gamectl dock-status\n"
+	    "  rw-gamectl lobby-enter\n"
+	    "  rw-gamectl lobby-exit\n"
 	    "  rw-gamectl lowpower <0|1>\n"
 	    "  rw-gamectl apply\n"
 	    "  rw-gamectl restore\n");
@@ -446,6 +493,11 @@ main(int argc, char **argv)
 		}
 		if (elevate_root() != 0) return 1;
 		clear_gs_active();
+		{
+			rw_gs_cfg_t gs_boot;
+			load_gs_cfg(&gs_boot);
+			(void)write_int_sysctl_best_effort("hw.nx789j_slider_mode", gs_boot.slider_mode);
+		}
 		load_cfg(&cfg);
 		rw_control_resolve_boot_cfg(&cfg, &eff, &should_apply);
 		if (!should_apply) {
@@ -583,8 +635,8 @@ main(int argc, char **argv)
 		rw_gs_active_t act;
 		load_gs_cfg(&gs);
 		load_gs_active(&act);
-		printf("enabled=%d auto_restore=%d active=%d active_bid=%s count=%zu\n",
-		    gs.enabled, gs.auto_restore, act.active,
+		printf("enabled=%d auto_restore=%d slider_mode=%d active=%d active_bid=%s count=%zu\n",
+		    gs.enabled, gs.auto_restore, gs.slider_mode, act.active,
 		    act.active ? act.bundle_id : "-", gs.count);
 		for (size_t i = 0u; i < gs.count && i < RW_GS_MAX_GAMES; i++) {
 			const rw_gs_game_t *g = &gs.games[i];
@@ -593,6 +645,208 @@ main(int argc, char **argv)
 			    g->perf_mode, g->fan_policy, g->fan_duty,
 			    g->rgb_mode, g->fs_mode, g->fs_margin_pt);
 		}
+		return 0;
+	}
+	if (strcmp(argv[1], "dock-status") == 0 && argc == 2) {
+		rw_gs_cfg_t gs;
+		rw_gs_dock_telem_t d;
+		char buf[1024];
+
+		load_gs_cfg(&gs);
+		rw_gs_dock_init(&d);
+		if (read_str_sysctl("hw.nx789j_chg_ctrl_stats", buf, sizeof(buf))) {
+			(void)rw_gs_parse_chg_stats(buf, &d);
+		}
+		if (read_str_sysctl("hw.nx789j_audio_w63_stats", buf, sizeof(buf))) {
+			(void)rw_gs_parse_audio_w63_stats(buf, &d);
+		}
+		if (read_str_sysctl("hw.nx789j_disp_w65_stats", buf, sizeof(buf))) {
+			(void)rw_gs_parse_disp_w65_stats(buf, &d);
+		}
+		if (read_str_sysctl("hw.nx789j_therm_w66_stats", buf, sizeof(buf))) {
+			(void)rw_gs_parse_therm_w66_stats(buf, &d);
+		}
+		if (read_str_sysctl("hw.nx789j_game_pace_stats", buf, sizeof(buf))) {
+			(void)rw_gs_parse_game_pace_w73_stats(buf, &d);
+		}
+		printf("slider_mode=%d bypass_mode=%d bypass_active=%d limit_soc=%d fcc_ma=%d "
+		    "lowlat_mode=%d lowlat_act=%d hz=%d hbm_mode=%d hbm_act=%d "
+		    "therm_smooth=%d therm_tier=%d batt_dc=%d soc_dc=%d gpu_dc=%d "
+		    "game_pace=%d gp_band=%d gp_cap_mhz=%d gp_ddr_saved=%llu\n",
+		    gs.slider_mode, d.bypass_mode, d.bypass_active, d.limit_soc, d.fcc_live_ma,
+		    d.lowlat_mode, d.lowlat_active, d.panel_hz, d.panel_hbm, d.hbm_active,
+		    d.therm_smooth, d.therm_tier, d.therm_batt_dc, d.therm_soc_dc, d.therm_gpu_dc,
+		    d.game_pace_en, d.game_pace_band, d.game_pace_cap_mhz,
+		    (unsigned long long)d.game_pace_ddr_saved);
+		return 0;
+	}
+	if (strcmp(argv[1], "slider-mode") == 0 && argc == 3) {
+		rw_gs_cfg_t gs;
+		int v = 0;
+		if (!rw_ctrl_parse_i32(argv[2], &v) || !rw_gs_valid_slider_mode(v)) {
+			fprintf(stderr, "rw-gamectl: slider-mode must be 0 or 1\n");
+			return 2;
+		}
+		if (elevate_root() != 0) return 1;
+		load_gs_cfg(&gs);
+		gs.slider_mode = v;
+		int rc = save_gs_cfg(&gs);
+		if (rc != 0) {
+			fprintf(stderr, "rw-gamectl: save_gs_cfg failed: %s\n", strerror(rc));
+			return 1;
+		}
+		(void)write_int_sysctl_best_effort("hw.nx789j_slider_mode", v);
+		(void)notify_post(RW_NOTIFY_GAMESPACE);
+		(void)notify_post(RW_NOTIFY_GAMECTL);
+		return 0;
+	}
+	if (strcmp(argv[1], "bypass") == 0 && argc == 3) {
+		int v = 0;
+		if (!rw_ctrl_parse_i32(argv[2], &v) || !rw_gs_valid_bypass(v)) {
+			fprintf(stderr, "rw-gamectl: bypass must be 0, 1, or 2\n");
+			return 2;
+		}
+		if (elevate_root() != 0) return 1;
+		int rc = write_int_sysctl("hw.nx789j_chg_bypass", v);
+		if (rc != 0) {
+			fprintf(stderr, "rw-gamectl: bypass=%d failed: %s\n", v, strerror(rc));
+			return 1;
+		}
+		(void)notify_post(RW_NOTIFY_GAMECTL);
+		return 0;
+	}
+	if (strcmp(argv[1], "lowlat") == 0 && argc == 3) {
+		int v = 0;
+		if (!rw_ctrl_parse_i32(argv[2], &v) || !rw_gs_valid_lowlat(v)) {
+			fprintf(stderr, "rw-gamectl: lowlat must be 0, 1, or 2\n");
+			return 2;
+		}
+		if (elevate_root() != 0) return 1;
+		int rc = write_int_sysctl("hw.nx789j_audio_lowlat", v);
+		if (rc != 0) {
+			fprintf(stderr, "rw-gamectl: lowlat=%d failed: %s\n", v, strerror(rc));
+			return 1;
+		}
+		(void)notify_post(RW_NOTIFY_GAMECTL);
+		return 0;
+	}
+	if (strcmp(argv[1], "hz") == 0 && argc == 3) {
+		int v = 0;
+		if (!rw_ctrl_parse_i32(argv[2], &v) || !rw_gs_valid_hz(v)) {
+			fprintf(stderr, "rw-gamectl: hz must be 60, 90, or 120\n");
+			return 2;
+		}
+		if (elevate_root() != 0) return 1;
+		int rc = write_int_sysctl("hw.nx789j_panel_hz", v);
+		if (rc != 0) {
+			fprintf(stderr, "rw-gamectl: hz=%d failed: %s\n", v, strerror(rc));
+			return 1;
+		}
+		(void)notify_post(RW_NOTIFY_GAMECTL);
+		return 0;
+	}
+	if (strcmp(argv[1], "hbm") == 0 && argc == 3) {
+		int v = 0;
+		if (!rw_ctrl_parse_i32(argv[2], &v) || !rw_gs_valid_hbm(v)) {
+			fprintf(stderr, "rw-gamectl: hbm must be 0, 1, or 2\n");
+			return 2;
+		}
+		if (elevate_root() != 0) return 1;
+		int rc = write_int_sysctl("hw.nx789j_panel_hbm", v);
+		if (rc != 0) {
+			fprintf(stderr, "rw-gamectl: hbm=%d failed: %s\n", v, strerror(rc));
+			return 1;
+		}
+		(void)notify_post(RW_NOTIFY_GAMECTL);
+		return 0;
+	}
+	if (strcmp(argv[1], "limit-soc") == 0 && argc == 3) {
+		int v = 0;
+		if (!rw_ctrl_parse_i32(argv[2], &v) || !rw_gs_valid_limit_soc(v)) {
+			fprintf(stderr, "rw-gamectl: limit-soc must be 0 or 50..100\n");
+			return 2;
+		}
+		if (elevate_root() != 0) return 1;
+		int rc = write_int_sysctl("hw.nx789j_chg_limit_soc", v);
+		if (rc != 0) {
+			fprintf(stderr, "rw-gamectl: limit-soc=%d failed: %s\n", v, strerror(rc));
+			return 1;
+		}
+		(void)notify_post(RW_NOTIFY_GAMECTL);
+		return 0;
+	}
+	if (strcmp(argv[1], "game-pace") == 0 && argc == 3) {
+		int v = 0;
+		if (!rw_ctrl_parse_i32(argv[2], &v) || !rw_gs_valid_game_pace(v)) {
+			fprintf(stderr, "rw-gamectl: game-pace must be 0 or 1\n");
+			return 2;
+		}
+		if (elevate_root() != 0) return 1;
+		int rc = write_int_sysctl("hw.nx789j_game_pace", v);
+		if (rc != 0) {
+			fprintf(stderr, "rw-gamectl: game-pace=%d failed: %s\n", v, strerror(rc));
+			return 1;
+		}
+		(void)notify_post(RW_NOTIFY_GAMECTL);
+		return 0;
+	}
+	if (strcmp(argv[1], "lobby-enter") == 0 && argc == 2) {
+		struct stat st;
+		rw_control_cfg_t eff;
+
+		if (stat(RW_GS_SWITCH_DISABLE_SENTINEL, &st) == 0 ||
+		    stat(RW_CONTROL_DISABLE_SENTINEL, &st) == 0) {
+			return 0;
+		}
+		if (elevate_root() != 0) return 1;
+		load_cfg(&cfg);
+		/* Snapshot daily config only on fresh lobby entry (never overwrite an active snapshot). */
+		if (stat(RW_GS_LOBBY_SAVED_DAILY_PATH, &st) != 0) {
+			(void)save_cfg_to_path(RW_GS_LOBBY_SAVED_DAILY_PATH, &cfg);
+		}
+		(void)write_int_sysctl_best_effort("hw.nx789j_game_mode_active", 1);
+
+		/* Non-destructive lobby console profile: elevate to at least RISE/AUTO/Gaming RGB. */
+		eff = cfg;
+		rw_control_cfg_clamp(&eff);
+		if (eff.perf_mode < RW_PERF_RISE) {
+			rw_control_apply_scene_preset(&eff, RW_PERF_RISE);
+		}
+		if (eff.fan_policy < RW_FAN_POLICY_AUTO) {
+			eff.fan_policy = RW_FAN_POLICY_AUTO;
+		}
+		if (eff.rgb_mode == 0) {
+			eff.rgb_mode = 4;
+			if (eff.rgb_bright < 180) eff.rgb_bright = 200;
+			if (eff.rgb_zones == 0) eff.rgb_zones = RW_RGB_ZONE_ALL;
+		}
+		rw_control_cfg_clamp(&eff);
+		if (apply_perf_hw((rw_perf_mode_t)eff.perf_mode, false) != 0) return 1;
+		(void)apply_fan_hw((rw_fan_policy_t)eff.fan_policy, eff.fan_manual_duty);
+		(void)apply_rgb_hw(&eff);
+		notify_all(true, true, true);
+		(void)notify_post(RW_NOTIFY_GAMESPACE);
+		(void)notify_post(RW_NOTIFY_GS_LOBBY_ENTER);
+		return 0;
+	}
+	if (strcmp(argv[1], "lobby-exit") == 0 && argc == 2) {
+		struct stat st;
+		rw_control_cfg_t daily;
+
+		if (elevate_root() != 0) return 1;
+		clear_gs_active();
+		if (stat(RW_GS_LOBBY_SAVED_DAILY_PATH, &st) == 0) {
+			load_cfg_from_path(RW_GS_LOBBY_SAVED_DAILY_PATH, &daily);
+			(void)save_cfg(&daily);
+			(void)unlink(RW_GS_LOBBY_SAVED_DAILY_PATH);
+		} else {
+			load_cfg(&daily);
+		}
+		(void)write_int_sysctl_best_effort("hw.nx789j_game_mode_active", 0);
+		if (apply_daily_restore_hw(&daily) != 0) return 1;
+		notify_all(true, true, true);
+		(void)notify_post(RW_NOTIFY_GAMESPACE);
+		(void)notify_post(RW_NOTIFY_GS_LOBBY_EXIT);
 		return 0;
 	}
 	if (strcmp(argv[1], "gs-enter") == 0 && argc == 3) {
@@ -621,6 +875,11 @@ main(int argc, char **argv)
 	if (strcmp(argv[1], "gs-exit") == 0 && argc == 2) {
 		if (elevate_root() != 0) return 1;
 		clear_gs_active();
+		{
+			rw_gs_cfg_t gs_boot;
+			load_gs_cfg(&gs_boot);
+			(void)write_int_sysctl_best_effort("hw.nx789j_slider_mode", gs_boot.slider_mode);
+		}
 		load_cfg(&cfg); /* read-only: NEVER call save_cfg() here! */
 		if (apply_daily_restore_hw(&cfg) != 0) return 1;
 		notify_all(true, true, true);

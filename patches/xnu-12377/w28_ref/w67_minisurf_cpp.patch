@@ -1,0 +1,80 @@
+commit dbad23a92ae65d890e68d9d3d0c199c81bbaf960
+Author: hakios <hakios@local>
+Date:   Sat Dec 26 11:15:13 2026 +0800
+
+    Wave-67: GPU graphics ledger accounting, full 8 GiB compressor pool, and anti-respring OOM guard
+    
+    Root causes fixed for Wuthering Waves (Client) black-screen respring (Bug 298) & USB disconnect:
+    1. RedwoodGPU.cpp: pass kIOMemoryPurgeable (VM_PURGABLE_NONVOLATILE + MAP_MEM_PURGABLE_KERNEL_ONLY)
+       and call setOwnership(fTask, kIOMemoryLedgerTagGraphics, VM_LEDGER_FLAG_FROM_KERNEL) strictly
+       before prepare() and outside gGPULock, disowning to kernel_task (NO_FOOTPRINT) before zpool
+       enqueue so StorageModePrivate GPU VRAM is credited to per-task phys_footprint with zero
+       double-counting.
+    2. MiniIOSurface.h/.cpp + RedwoodGPU.cpp + sched-jetsam-t106.patch: export non-blocking
+       MiniIOSurfaceDrainKept(try_lock) and all-IOLockTryLock redwood_gpu_jetsam_reclaim() wired into
+       memstat_purge_caches(), plus proactive avail<1024 MiB reclaim, 448/384 MiB floor, and 68% wired
+       ceiling (compositor backboardd never blocked).
+    3. pack_t155_full_platform.py: drop stale vm_compression_limit=262144 so 8 GiB NX789J uses full
+       native max_mem compressor pool (7,776 MiB 98% threshold instead of 3,211 MiB).
+    4. sched-jetsam-t106.patch: add bounded 250 ms post-FG-kill settle poll in memstat_do_priority_kill
+       after Band 100..139 kills so async teardown completes before Jetsam reaches Band 140..170
+       (hotd, redwood_thpd, SpringBoard, backboardd).
+    5. Add test_gpu_ledger_oom_w67_host.py (clang+gcc ASan+UBSan+20k fuzz + clang TSan) and update
+       run_all_host_tests.py (fp_enroll -> bio, discovered=259, other=0).
+    
+    Verified on live NX789J silicon (t155-w67-gpu-ledger-oom, kernel 61e6aae2, vboot de510c2e):
+    - Client [295] footprint shows Owned physical footprint (unmapped) (graphics) 244 MB + IOKit (graphics) 137 MB
+    - credit_ok=5901, take_ok=20, disown_ok=59, prewarm_ok=2, all *_err=0, last_err=0
+    - SpringBoard/backboardd/hotd/redwood_thpd kept exact boot PIDs with zero respring and zero USB loss
+
+diff --git a/patches/xnu-12377/added/iokit/Kernel/MiniIOSurface.cpp b/patches/xnu-12377/added/iokit/Kernel/MiniIOSurface.cpp
+index e5ef1ad..aa62282 100644
+--- a/patches/xnu-12377/added/iokit/Kernel/MiniIOSurface.cpp
++++ b/patches/xnu-12377/added/iokit/Kernel/MiniIOSurface.cpp
+@@ -353,6 +353,46 @@ MiniIOSurfaceClearKept(void)
+ 	IOLockUnlock(gSurfaceKeptLock);
+ }
+ 
++extern "C" uint64_t
++MiniIOSurfaceDrainKept(bool try_lock)
++{
++	IOBufferMemoryDescriptor * evicted[SURFACE_KEPT];
++	uint32_t evCount = 0;
++	uint64_t freedBytes = 0;
++
++	if (gSurfaceKeptLock == NULL) {
++		return 0;
++	}
++	if (try_lock) {
++		if (!IOLockTryLock(gSurfaceKeptLock)) {
++			return 0;
++		}
++	} else {
++		IOLockLock(gSurfaceKeptLock);
++	}
++	for (unsigned i = 0; i < SURFACE_KEPT; i++) {
++		IOBufferMemoryDescriptor * mem = gSurfaceKept[i].memory;
++
++		if (mem == NULL || gSurfaceKept[i].busy) {
++			continue;
++		}
++		freedBytes += (uint64_t) mem->getCapacity();
++		evicted[evCount++] = mem;
++		gSurfaceKept[i].memory = NULL;
++		gSurfaceKept[i].clear = false;
++		gSurfaceKept[i].since = 0;
++	}
++	if (evCount != 0) {
++		gSurfaceClearArmed = false;
++		gSurfaceClearArmedDark = false;
++	}
++	IOLockUnlock(gSurfaceKeptLock);
++	for (uint32_t e = 0; e < evCount; e++) {
++		evicted[e]->release();
++	}
++	return freedBytes;
++}
++
+ static void
+ surfaceMemoryClear(thread_call_param_t unused0 __unused, thread_call_param_t unused1 __unused)
+ {

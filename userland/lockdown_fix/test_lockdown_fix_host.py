@@ -11,7 +11,9 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 
 C_TEST_SOURCE = r"""
+#if !defined(__APPLE__)
 #define _POSIX_C_SOURCE 200809L
+#endif
 
 #include <assert.h>
 #include <errno.h>
@@ -23,6 +25,53 @@ C_TEST_SOURCE = r"""
 #include <unistd.h>
 
 #include "rw_lockdown_fix_core.h"
+
+#if defined(__APPLE__)
+typedef struct {
+    pthread_mutex_t mtx;
+    pthread_cond_t cv;
+    unsigned int count;
+    unsigned int trip;
+    unsigned int gen;
+} rw_barrier_t;
+
+static int rw_barrier_init(rw_barrier_t *b, const void *attr, unsigned int count) {
+    (void)attr;
+    b->count = 0;
+    b->trip = count;
+    b->gen = 0;
+    int rc = pthread_mutex_init(&b->mtx, NULL);
+    if (rc != 0) return rc;
+    return pthread_cond_init(&b->cv, NULL);
+}
+
+static int rw_barrier_wait(rw_barrier_t *b) {
+    pthread_mutex_lock(&b->mtx);
+    unsigned int g = b->gen;
+    if (++b->count >= b->trip) {
+        b->count = 0;
+        b->gen++;
+        pthread_cond_broadcast(&b->cv);
+        pthread_mutex_unlock(&b->mtx);
+        return 1;
+    }
+    while (g == b->gen) {
+        pthread_cond_wait(&b->cv, &b->mtx);
+    }
+    pthread_mutex_unlock(&b->mtx);
+    return 0;
+}
+
+static int rw_barrier_destroy(rw_barrier_t *b) {
+    pthread_cond_destroy(&b->cv);
+    return pthread_mutex_destroy(&b->mtx);
+}
+#else
+typedef pthread_barrier_t rw_barrier_t;
+#define rw_barrier_init pthread_barrier_init
+#define rw_barrier_wait pthread_barrier_wait
+#define rw_barrier_destroy pthread_barrier_destroy
+#endif
 
 static void test_process_filter(void) {
     assert(rw_ld_is_target_process("lockdownd") == true);
@@ -171,12 +220,22 @@ static void test_mg_classification(void) {
     assert(err == EPERM);
 
     assert(rw_ld_effective_mg_action("MobileDeviceMinimumVersion", false, false, &val) == RW_LD_MG_RETURN_NULL);
+    assert(rw_ld_effective_mg_action("k+KTni1jrwErpcDMEnn3aw", false, false, &val) == RW_LD_MG_RETURN_NULL);
     assert(rw_ld_effective_mg_action("ChipID", false, false, &val) == RW_LD_MG_CHIP_ID);
+    assert(val == 0x8150);
+    assert(rw_ld_effective_mg_action("566JrJVMlDfnslGpwUzNlQ", false, false, &val) == RW_LD_MG_CHIP_ID);
     assert(val == 0x8150);
     assert(rw_ld_effective_mg_action("BoardId", false, false, &val) == RW_LD_MG_BOARD_ID);
     assert(val == 0x0C);
+    assert(rw_ld_effective_mg_action("0uthiXrHZ212KvcJizKHEw", false, false, &val) == RW_LD_MG_BOARD_ID);
+    assert(val == 0x0C);
     assert(rw_ld_effective_mg_action("SecurityDomain", false, false, &val) == RW_LD_MG_SEC_DOMAIN);
     assert(val == 1);
+    assert(rw_ld_effective_mg_action("wu9wv8HhpA95iHT4Yyez7A", false, false, &val) == RW_LD_MG_SEC_DOMAIN);
+    assert(val == 1);
+    assert(rw_ld_effective_mg_action_ex("re6Zb+zwFKJNlkQTUeT+/w", false, false, false, &val) == RW_LD_MG_REWRITE_UDID);
+    assert(rw_ld_effective_mg_action_ex("re6Zb+zwFKJNlkQTUeT+/w", false, false, true, &val) == RW_LD_MG_PASSTHROUGH);
+    assert(rw_ld_effective_mg_action_ex("re6Zb+zwFKJNlkQTUeT+/w", false, true, false, &val) == RW_LD_MG_PASSTHROUGH);
 
     /* lockdown_mg_passthrough keeps MobileDeviceMinimumVersion -> NULL, restores ChipID/BoardId/SecurityDomain */
     assert(rw_ld_effective_mg_action("MobileDeviceMinimumVersion", false, true, &val) == RW_LD_MG_RETURN_NULL);
@@ -190,14 +249,24 @@ static void test_mg_classification(void) {
     assert(rw_ld_effective_mg_action("ChipID", true, false, &val) == RW_LD_MG_PASSTHROUGH);
     assert(rw_ld_effective_mg_action("BoardId", true, false, &val) == RW_LD_MG_PASSTHROUGH);
     assert(rw_ld_effective_mg_action("SecurityDomain", true, false, &val) == RW_LD_MG_PASSTHROUGH);
+
+    /* Role-scoped DeviceSupportsLockdown -> kCFBooleanFalse for mobile_storage_proxy only */
+    assert(rw_ld_effective_mg_action_for_role(RW_LD_ROLE_STORAGE_PROXY, "DeviceSupportsLockdown", false, false, false, &val) == RW_LD_MG_RETURN_FALSE);
+    assert(rw_ld_effective_mg_action_for_role(RW_LD_ROLE_STORAGE_PROXY, "DeviceSupportsLockdown", false, true, false, &val) == RW_LD_MG_RETURN_FALSE);
+    assert(rw_ld_effective_mg_action_for_role(RW_LD_ROLE_STORAGE_PROXY, "DeviceSupportsLockdown", true, false, false, &val) == RW_LD_MG_PASSTHROUGH);
+    assert(rw_ld_effective_mg_action_for_role(RW_LD_ROLE_LOCKDOWND, "DeviceSupportsLockdown", false, false, false, &val) == RW_LD_MG_PASSTHROUGH);
+    assert(rw_ld_effective_mg_action_for_role(RW_LD_ROLE_REMOTED, "DeviceSupportsLockdown", false, false, false, &val) == RW_LD_MG_PASSTHROUGH);
+    assert(rw_ld_effective_mg_action_for_role(RW_LD_ROLE_REMOTEPAIRING, "DeviceSupportsLockdown", false, false, false, &val) == RW_LD_MG_PASSTHROUGH);
+    assert(rw_ld_effective_mg_action_for_role(RW_LD_ROLE_AMFID, "DeviceSupportsLockdown", false, false, false, &val) == RW_LD_MG_PASSTHROUGH);
+    assert(rw_ld_effective_mg_action_for_role(RW_LD_ROLE_NONE, "DeviceSupportsLockdown", false, false, false, &val) == RW_LD_MG_PASSTHROUGH);
 }
 
 #define NUM_LATCH_THREADS 8
 #define NUM_LATCH_ROUNDS 2000
 
 struct stress_ctx {
-    pthread_barrier_t start_barrier;
-    pthread_barrier_t end_barrier;
+    rw_barrier_t start_barrier;
+    rw_barrier_t end_barrier;
     struct rw_ld_once_latch latch;
     unsigned int total_wins;
     int stop;
@@ -206,14 +275,14 @@ struct stress_ctx {
 static void *latch_worker(void *arg) {
     struct stress_ctx *ctx = (struct stress_ctx *)arg;
     for (;;) {
-        pthread_barrier_wait(&ctx->start_barrier);
+        rw_barrier_wait(&ctx->start_barrier);
         if (ctx->stop) {
             break;
         }
         if (rw_ld_latch_try_fire(&ctx->latch)) {
             __atomic_fetch_add(&ctx->total_wins, 1u, __ATOMIC_RELAXED);
         }
-        pthread_barrier_wait(&ctx->end_barrier);
+        rw_barrier_wait(&ctx->end_barrier);
     }
     return NULL;
 }
@@ -230,8 +299,8 @@ static void test_once_latch_stress(void) {
 
     struct stress_ctx ctx;
     memset(&ctx, 0, sizeof(ctx));
-    assert(pthread_barrier_init(&ctx.start_barrier, NULL, NUM_LATCH_THREADS + 1) == 0);
-    assert(pthread_barrier_init(&ctx.end_barrier, NULL, NUM_LATCH_THREADS + 1) == 0);
+    assert(rw_barrier_init(&ctx.start_barrier, NULL, NUM_LATCH_THREADS + 1) == 0);
+    assert(rw_barrier_init(&ctx.end_barrier, NULL, NUM_LATCH_THREADS + 1) == 0);
 
     pthread_t tids[NUM_LATCH_THREADS];
     for (int i = 0; i < NUM_LATCH_THREADS; i++) {
@@ -241,19 +310,19 @@ static void test_once_latch_stress(void) {
     for (int r = 0; r < NUM_LATCH_ROUNDS; r++) {
         rw_ld_latch_init(&ctx.latch);
         __atomic_store_n(&ctx.total_wins, 0u, __ATOMIC_RELEASE);
-        pthread_barrier_wait(&ctx.start_barrier);
-        pthread_barrier_wait(&ctx.end_barrier);
+        rw_barrier_wait(&ctx.start_barrier);
+        rw_barrier_wait(&ctx.end_barrier);
         assert(__atomic_load_n(&ctx.total_wins, __ATOMIC_ACQUIRE) == 1u);
         assert(rw_ld_latch_has_fired(&ctx.latch) == true);
     }
 
     ctx.stop = 1;
-    pthread_barrier_wait(&ctx.start_barrier);
+    rw_barrier_wait(&ctx.start_barrier);
     for (int i = 0; i < NUM_LATCH_THREADS; i++) {
         pthread_join(tids[i], NULL);
     }
-    pthread_barrier_destroy(&ctx.start_barrier);
-    pthread_barrier_destroy(&ctx.end_barrier);
+    rw_barrier_destroy(&ctx.start_barrier);
+    rw_barrier_destroy(&ctx.end_barrier);
 }
 
 int main(int argc, char **argv) {
@@ -305,7 +374,11 @@ def main() -> int:
         src_path.write_text(C_TEST_SOURCE, encoding="utf-8")
 
         env = dict(os.environ)
-        env["ASAN_OPTIONS"] = "detect_leaks=1:halt_on_error=1:abort_on_error=1"
+        env["ASAN_OPTIONS"] = (
+            "detect_leaks=0:halt_on_error=1:abort_on_error=1"
+            if sys.platform == "darwin"
+            else "detect_leaks=1:halt_on_error=1:abort_on_error=1"
+        )
         env["UBSAN_OPTIONS"] = "print_stacktrace=1:halt_on_error=1"
 
         sanitized_runs = 0

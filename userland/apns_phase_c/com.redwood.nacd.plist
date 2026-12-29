@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.redwood.nacd</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/var/jb/bin/sh</string>
+		<string>-c</string>
+		<string>/var/jb/usr/bin/redwood_nacd --state-dir /private/var/hakios_sapd/nac --port 19836 &amp; P=$!; trap "kill -TERM $P 2&gt;/dev/null; wait $P; exit 0" TERM INT; /var/jb/bin/sleep 1; /var/jb/usr/bin/rw-jetsam-ctl "$P" 192 128 &gt;/dev/null 2&gt;&amp;1; wait "$P"</string>
+	</array>
+	<key>RunAtLoad</key>
+	<false/>
+	<key>EnablePressuredExit</key>
+	<false/>
+	<key>KeepAlive</key>
+	<dict>
+		<key>PathState</key>
+		<dict>
+			<key>/private/var/hakios_sapd/anisette_url.txt</key>
+			<true/>
+		</dict>
+	</dict>
+	<key>ThrottleInterval</key>
+	<integer>5</integer>
+	<key>StandardOutPath</key>
+	<string>/dev/null</string>
+	<key>StandardErrorPath</key>
+	<string>/dev/null</string>
+</dict>
+</plist>

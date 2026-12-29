@@ -103,6 +103,13 @@ static bool g_radio_running, g_start_pending;
 static bool g_tx_done;          /* the radio said something about a data frame: board_awdl_tx_flush (the Wi-Fi thread) */
 static int g_radio_error;
 
+int board_awdl_is_running(void);
+int
+board_awdl_is_running(void)
+{
+	return __atomic_load_n(&g_radio_running, __ATOMIC_ACQUIRE) ? 1 : 0;
+}
+
 static struct awdl_core *g_core;
 static struct a80211_awdl g_facade;
 static struct awdl_tsf_clock g_clock;
@@ -1181,6 +1188,14 @@ board_awdl_init(const uint8_t station_mac[6])
 	cfg.country[1] = g_country[1];
 	awdl_core_init(g_core, &host, &cfg);
 	switch_awdl_core_set_channels(g_core, 0x2, now_tsf());  /* channel 44 alone */
+	{
+		struct awdl_chan all44[AWDL_SEQ_SLOTS];
+		for (unsigned i = 0; i < AWDL_SEQ_SLOTS; i++) {
+			all44[i].number = 44;
+			all44[i].opclass = awdl_opclass_20mhz(44);
+		}
+		awdl_core_set_sequence(g_core, all44, now_tsf());
+	}
 	switch_awdl_core_radio_ready(g_core, 0);
 	g_core_ready = true;
 	g_capable = 1;
