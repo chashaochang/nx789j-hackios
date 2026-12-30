@@ -1,0 +1,288 @@
+diff --git a/bsd/dev/hakios_dada_dpu.c b/bsd/dev/hakios_dada_dpu.c
+--- a/bsd/dev/hakios_dada_dpu.c
++++ b/bsd/dev/hakios_dada_dpu.c
+@@ -1215,6 +1215,7 @@
+ static void panel_bl_fallback_cb(thread_call_param_t p0, thread_call_param_t p1);
+ #endif
+ static void pcc_on_panel_off_locked(void);
++static void pcc_disable_locked(void);
+ static void pcc_reapply_locked(void);
+ 
+ #define PANEL_WAKE_BL_FALLBACK_MS 350u
+@@ -2084,6 +2085,14 @@
+ #endif
+ 		}
+ 	}
++#ifdef KERNEL
++	{
++		extern void redwood_fingerprint_on_panel_power(bool on) __attribute__((weak));
++		if (redwood_fingerprint_on_panel_power != NULL) {
++			redwood_fingerprint_on_panel_power(cur_dark ? false : true);
++		}
++	}
++#endif
+ 	say("panel: display %s (fb_power=%u, mode0A=%d): %d\n", on ? "on" : "off", panel_power_on, panel_last_pwr_mode, rc);
+ 	return rc == 0;
+ }
+@@ -2258,6 +2267,123 @@
+ 		panel_bl_err++;
+ 	}
+ #endif
++	lck_mtx_unlock(&panel_lock);
++	return rc == 0;
++}
++
++static int
++panel_send_dcs_vblank_batch_locked(const struct panel_dcs_cmd *cmds, unsigned count)
++{
++	int rc = 0;
++
++	if (sc.mdss == 0) {
++		return -19;
++	}
++	if (panel_dsi == 0) {
++		panel_dsi = ml_io_map(DSI0_PHYS, DSI0_SIZE);
++		if (panel_dsi == 0) {
++			return -12;
++		}
++	}
++	if (panel_off) {
++		return panel_dcs_run(cmds, count, true, true);
++	}
++	if ((dpu(INTF(1) + INTF_TEAR_AUTOREFRESH_CONFIG) & 0x80000000u) != 0u) {
++		bool saw_mdp = (rd(panel_dsi + 0x08) & 4u) != 0u;
++
++		if (!saw_mdp) {
++			for (unsigned w = 0; w < 150 && (rd(panel_dsi + 0x08) & 4u) == 0u; w++) {
++				delay(20);
++			}
++			saw_mdp = (rd(panel_dsi + 0x08) & 4u) != 0u;
++		}
++		if (saw_mdp) {
++			for (unsigned w = 0; w < 240 && (rd(panel_dsi + 0x08) & 6u) != 0u; w++) {
++				delay(50);
++			}
++			if ((rd(panel_dsi + 0x08) & 6u) == 0u) {
++				panel_bl_vbsync++;
++			}
++		}
++	}
++	for (unsigned k = 0; k < count && rc == 0; k++) {
++		rc = nx789j_dsi_send_dcs(panel_dsi, cmds[k].b, cmds[k].len);
++		if (rc == 0 && k + 1u < count) {
++			delay(5);
++		}
++	}
++	return rc;
++}
++
++bool hakios_dada_panel_set_fp_hbm(bool on, uint32_t dbv);
++bool
++hakios_dada_panel_set_fp_hbm(bool on, uint32_t dbv)
++{
++	int rc;
++	if (hakios_dada_panel_is_shutting_down() || !sc.ready || !panel_ours) {
++		return false;
++	}
++	lck_mtx_lock(&panel_lock);
++	if (panel_off || hakios_dada_panel_is_shutting_down()) {
++		lck_mtx_unlock(&panel_lock);
++		return false;
++	}
++	uint32_t target;
++	struct panel_dcs_cmd cmds[4];
++	unsigned n = 0u;
++	cmds[n++] = (struct panel_dcs_cmd){ 2, { 0xfe, 0x00, 0x00 }, 0 };
++	if (on) {
++#ifdef KERNEL
++		(void)dpu_w65_snap_ar_1x_fast();
++		pcc_disable_locked();
++		if (panel_dim_applied != 0x20u) {
++			cmds[n++] = (struct panel_dcs_cmd){ 2, { 0x53, 0x20, 0x00 }, 0 };
++		}
++		if (panel_acl_applied != 0x10u) {
++			cmds[n++] = (struct panel_dcs_cmd){ 2, { 0x55, 0x10, 0x00 }, 0 };
++		}
++#endif
++		target = dbv;
++		if (target < NX789J_BL_MIN) {
++			target = NX789J_BL_MIN;
++		} else if (target > NX789J_BL_HBM_MAX) {
++			target = NX789J_BL_HBM_MAX; /* 0x0fe0 (4064) */
++		}
++		cmds[n++] = (struct panel_dcs_cmd){ 3, { 0x51, (uint8_t)(target >> 8), (uint8_t)target }, 0 };
++		rc = panel_send_dcs_vblank_batch_locked(cmds, n);
++#ifdef KERNEL
++		if (rc == 0) {
++			panel_dim_applied = 0x20u;
++			panel_acl_applied = 0x10u;
++			panel_phys_dbv_applied = target;
++			panel_bl_blanked = false;
++		}
++#endif
++	} else {
++#ifdef KERNEL
++		if (panel_dim_applied != 0x20u) {
++			cmds[n++] = (struct panel_dcs_cmd){ 2, { 0x53, 0x20, 0x00 }, 0 };
++		}
++		if (panel_hbm_st.active && panel_hbm_st.boost_dbv > NX789J_BL_MAX) {
++			target = panel_hbm_st.boost_dbv;
++		} else {
++			target = dpu_w65_low_floor_dbv(panel_bl ? panel_bl : 900u, panel_low_floor_cfg != 0u);
++		}
++#else
++		target = panel_bl ? panel_bl : 900u;
++#endif
++		cmds[n++] = (struct panel_dcs_cmd){ 3, { 0x51, (uint8_t)(target >> 8), (uint8_t)target }, 0 };
++		rc = panel_send_dcs_vblank_batch_locked(cmds, n);
++#ifdef KERNEL
++		if (rc == 0) {
++			panel_dim_applied = 0x20u;
++			panel_phys_dbv_applied = target;
++			panel_bl_blanked = false;
++		}
++		pcc_reapply_locked();
++		panel_sync_dim_acl_locked(false);
++#endif
++	}
+ 	lck_mtx_unlock(&panel_lock);
+ 	return rc == 0;
+ }
+diff --git a/bsd/dev/redwood_ufs.c b/bsd/dev/redwood_ufs.c
+--- a/bsd/dev/redwood_ufs.c
++++ b/bsd/dev/redwood_ufs.c
+@@ -783,6 +783,27 @@
+ 	return error;
+ }
+ 
++/*
++ * Serialize on-demand 1-slot RPMB access against the UEFI loader mailbox without
++ * altering boot-time ufs_native state or cmdline.
++ */
++int
++redwood_ufs_rpmb_lock(void)
++{
++	lck_mtx_lock(&ufs_lock);
++	if (!ufs_ready || ufs_dead || ufs_closing) {
++		lck_mtx_unlock(&ufs_lock);
++		return ENXIO;
++	}
++	return 0;
++}
++
++void
++redwood_ufs_rpmb_unlock(void)
++{
++	lck_mtx_unlock(&ufs_lock);
++}
++
+ /* The way chosen (ufs_native=, kern.redwood.ufs_native); if this kernel's own fails, the loader's */
+ static int
+ ufs_read(uint32_t part, uint64_t offset, uint8_t *dst, uint64_t len)
+diff --git a/bsd/dev/redwood_ufshc.c b/bsd/dev/redwood_ufshc.c
+--- a/bsd/dev/redwood_ufshc.c
++++ b/bsd/dev/redwood_ufshc.c
+@@ -301,6 +301,8 @@
+  *     Every other write/destructive opcode (WRITE(16), UNMAP, FORMAT, MODE SELECT, etc.),
+  *     every other LUN, and every out-of-window / zero-length / overflow LBA is refused.
+  */
++static const char *hc_refusal_rpmb_or_query(const uint8_t *upiu, uint32_t dw0);
++
+ static const char *
+ hc_refusal_ext(const uint8_t *upiu, uint32_t dw0, uint32_t lun_mask, bool any_command_type,
+     bool write_armed, uint64_t write_first, uint64_t write_end)
+@@ -315,6 +317,12 @@
+ 	}
+ 	if (!any_command_type && (dw0 & UTRD_CT_MASK) != UTRD_CT_UFS) {
+ 		return "not a UFS storage command type";
++	}
++	if (!any_command_type &&
++	    (((upiu[0] & 0x3f) == 0x16u) ||
++	     ((upiu[0] & 0x3f) == UPIU_COMMAND && lun == 0xc4u &&
++	      (cdb[0] == 0xa2u || cdb[0] == 0xb5u || cdb[0] == 0x03u)))) {
++		return hc_refusal_rpmb_or_query(upiu, dw0);
+ 	}
+ 	if ((upiu[0] & 0x3f) != UPIU_COMMAND) {
+ 		return "not a SCSI command (a query, task management, NOP, ...)";
+@@ -3527,6 +3535,8 @@
+  * already stopped): nothing more is sent, what is in flight is waited for, UEFI's list put back.
+  * No locks (a stopped processor may hold one).
+  */
++#include "redwood_ufshc_rpmb.inc"
++
+ void
+ redwood_ufs_quiesce(void)
+ {
+diff --git a/bsd/dev/redwood_ufshc.h b/bsd/dev/redwood_ufshc.h
+--- a/bsd/dev/redwood_ufshc.h
++++ b/bsd/dev/redwood_ufshc.h
+@@ -49,6 +49,11 @@
+ int ufshc_read(uint8_t lun, uint64_t offset, uint8_t *dst, uint64_t len);
+ int ufshc_write(uint8_t lun, uint64_t offset, const uint8_t *src, uint64_t len);
+ int ufshc_sync(uint8_t lun);
++int ufshc_rpmb_get_info(uint32_t *size_mult_out, uint32_t *rel_wr_out);
++int ufshc_rpmb_spo(const uint8_t *buf, uint32_t len);
++int ufshc_rpmb_spi(uint8_t *buf, uint32_t len);
++int redwood_ufs_rpmb_lock(void);
++void redwood_ufs_rpmb_unlock(void);
+ void ufshc_report(const char *when);
+ void ufshc_power_init(void);
+ void ufshc_power_io_begin(void);
+diff --git a/iokit/Kernel/MiniIOMobileFramebuffer.cpp b/iokit/Kernel/MiniIOMobileFramebuffer.cpp
+--- a/iokit/Kernel/MiniIOMobileFramebuffer.cpp
++++ b/iokit/Kernel/MiniIOMobileFramebuffer.cpp
+@@ -3650,6 +3650,46 @@
+ 	armio->release();
+ }
+ 
++static void
++publishMesaNode(void)
++{
++	uint32_t mesaArg = 1u;
++	if (PE_parse_boot_argn("mesa", &mesaArg, sizeof(mesaArg)) && mesaArg == 0u) {
++		IOLog("MiniIOMobileFramebuffer: /arm-io/mesa disabled via boot-arg mesa=0\n");
++		return;
++	}
++	IORegistryEntry * existing = IORegistryEntry::fromPath("/arm-io/mesa", gIODTPlane);
++	if (existing != NULL) {
++		existing->release();
++		return;
++	}
++	IORegistryEntry * armio = IORegistryEntry::fromPath("/arm-io", gIODTPlane);
++	if (armio == NULL) {
++		return;
++	}
++	IORegistryEntry * node = OSTypeAlloc(IORegistryEntry);
++	OSDictionary * props = OSDictionary::withCapacity(4);
++	if (node != NULL && props != NULL) {
++		OSData * data = OSData::withBytes("mesa", sizeof("mesa"));
++		props->setObject("name", data);
++		OSSafeReleaseNULL(data);
++		data = OSData::withBytes("redwood,mesa", sizeof("redwood,mesa"));
++		props->setObject("compatible", data);
++		OSSafeReleaseNULL(data);
++		data = OSData::withBytes("mesa", sizeof("mesa"));
++		props->setObject("device_type", data);
++		OSSafeReleaseNULL(data);
++		if (node->init(props)) {
++			node->setName("mesa");
++			node->attachToParent(armio, gIODTPlane);
++			IOLog("MiniIOMobileFramebuffer: published /arm-io/mesa (Touch ID type 1)\n");
++		}
++	}
++	OSSafeReleaseNULL(props);
++	OSSafeReleaseNULL(node);
++	armio->release();
++}
++
+ /*
+  * The graphics accelerator. There is none, but CoreAnimation waits half a minute for a
+  * service of this class to appear before it looks for a GPU at all (once per process). An
+@@ -4038,6 +4078,7 @@
+ 	}
+ 	if (fb->start(provider)) {
+ 		publishDisplayNode();
++		publishMesaNode();
+ 		publishAccelerator(provider);
+ 	} else {
+ 		fb->detach(provider);
