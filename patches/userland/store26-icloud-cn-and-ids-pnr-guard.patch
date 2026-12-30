@@ -1,14 +1,6 @@
 --- a/userland/inject_store26.m
 +++ b/userland/inject_store26.m
-@@ -91,6 +91,7 @@
- static bool g_is_sbd = false;
- static bool g_is_icloud_kc_only = false;
- static bool g_is_apsd = false;
-+static bool g_is_idsd = false;
- static bool g_needs_kc_compat = false;
- static bool g_fp_force_probe = false;
- static volatile int g_itunescloudd_all_done = 0;
-@@ -3345,12 +3346,17 @@
+@@ -3389,12 +3389,17 @@
  			return false;
  		}
  	}
@@ -28,11 +20,15 @@
  }
  
  /*
-@@ -16229,6 +16235,96 @@
- }
- 
- /* ============================================================================
-+ * identityservicesd SMS PNR consent suppression guard
+@@ -20215,9 +20220,99 @@
+ 	}
+ 	if (__atomic_load_n(&g_ids_all_hooks_done, __ATOMIC_ACQUIRE) == 0) {
+ 		install_ids_hooks();
++	}
++}
++
++/* ============================================================================
++ * identityservicesd SMS PNR consent suppression guard (coexists with P2-8 iMessage)
 + * ============================================================================ */
 +
 +static BOOL (*orig_ids_user_disabled_sms)(id, SEL) = NULL;
@@ -79,7 +75,7 @@
 +			completion(NO);
 +		}
 +		return;
-+	}
+ 	}
 +	void (*fn)(id, SEL, void (^)(BOOL)) =
 +	    __atomic_load_n(&orig_ids_post_sms_consent, __ATOMIC_ACQUIRE);
 +	if (fn != NULL) {
@@ -87,8 +83,8 @@
 +	} else if (completion != nil) {
 +		completion(NO);
 +	}
-+}
-+
+ }
+ 
 +static void
 +hook_ids_alert_home_number(id self, SEL _cmd, id sim_id, id phone_number)
 +{
@@ -107,7 +103,7 @@
 +static void
 +install_ids_pnr_guard_hooks(void)
 +{
-+	if (!g_is_idsd) {
++	if (!g_is_identityservicesd) {
 +		return;
 +	}
 +	int cnt = 0;
@@ -117,30 +113,18 @@
 +	    (IMP)hook_ids_post_sms_consent, (IMP *)&orig_ids_post_sms_consent) ? 1 : 0;
 +	cnt += rw_hook_method("IDSRegistrationController", "_alertForHomeNumberIfNeededForSIMIdentifier:withPhoneNumber:", false,
 +	    (IMP)hook_ids_alert_home_number, (IMP *)&orig_ids_alert_home_number) ? 1 : 0;
-+	rw_log("redwood_store[identityservicesd]: loaded (ids_pnr_guard=1 hooks=%d/3 allow=%d)\n",
++	rw_log("redwood_store[identityservicesd]: ids_pnr_guard=1 hooks=%d/3 allow=%d\n",
 +	    cnt, access("/var/jb/.ids_pnr_allow", F_OK) == 0 ? 1 : 0);
 +}
 +
-+/* ============================================================================
+ /* ============================================================================
   * dyld image callback & constructor
   * ============================================================================ */
- 
-@@ -16548,6 +16644,7 @@
- 	g_is_sbd = (strcmp(g_proc, "com.apple.sbd") == 0);
- 	g_is_icloud_kc_only = rw_proc_is_icloud_kc_only(g_proc);
- 	g_is_apsd = rw_proc_is_apsd_only(g_proc);
-+	g_is_idsd = (strcmp(g_proc, "identityservicesd") == 0);
- 	g_wants_vfx = rw_store_proc_wants_vfx(g_proc);
- 	if (g_is_mad) {
- 		install_mad_hooks();
-@@ -16557,6 +16654,10 @@
- 		install_store_compat_mg_hooks();
- 		return;
- 	}
-+	if (g_is_idsd) {
-+		install_ids_pnr_guard_hooks();
-+		return;
-+	}
- 	if (g_is_cdpd) {
- 		g_needs_kc_compat = true;
+@@ -20623,6 +20718,7 @@
  		install_akd_kc_hooks();
+ 		install_ids_seckey_hooks();
+ 		install_ids_hooks();
++		install_ids_pnr_guard_hooks();
+ 		rw_ids_register_add_image_if_needed();
+ 		rw_format_boot_hooks(hooks_buf, sizeof(hooks_buf));
+ 		rw_ids_diag_line("loaded kc=1 hooks=%s", hooks_buf);

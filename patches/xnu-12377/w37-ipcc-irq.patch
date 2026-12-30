@@ -1,0 +1,187 @@
+--- a/bsd/dev/redwood_adsp.c
++++ b/bsd/dev/redwood_adsp.c
+@@ -96,6 +96,7 @@
+ #include <sys/errno.h>
+ #include <sys/kauth.h>
+ #include <sys/stat.h>
++#include <sys/sysctl.h>
+ #include <sys/systm.h>
+ #include <sys/vnode.h>
+ #include <sys/vnode_internal.h>
+@@ -1219,10 +1220,160 @@
+ static uint32_t strays_said;            /* a bit per client whose ring was cleared unasked for, and said */
+ 
+ extern int get_preemption_level(void);
++extern kern_return_t gic_v3_spi_attach(uint32_t intid, bool edge,
++    void (*handler)(void *context, uint32_t intid), void *context) __attribute__((weak));
++extern void gic_v3_spi_mask(uint32_t intid) __attribute__((weak));
++extern void gic_v3_spi_unmask(uint32_t intid) __attribute__((weak));
++
++/*
++ * ios-hyper PR #64: level-triggered IPCC SPI (SM8750 ipcc@408000 -> SPI 229 = INTID 261).
++ * Armed strictly AFTER hakios_mpss_state != 0 so early modem rings are never cleared early.
++ * Auto-masks and falls back to adaptive polling if 1000 empty interrupts arrive.
++ */
++#define IPCC_IRQ_SM8750         (32u + 229u)
++#define IPCC_IRQS_EMPTY_MOST    1000u
++static uint32_t ipcc_irq_want = 0u;
++static volatile bool ipcc_irq_attached;
++static volatile bool ipcc_irq_on;
++static volatile uint32_t ipcc_rung_lpass_glink;
++static volatile uint32_t ipcc_rung_lpass_smp2p;
++static volatile uint32_t ipcc_rung_mpss;
++static volatile uint32_t ipcc_irqs_total;
++static volatile uint32_t ipcc_irqs_empty;
++static volatile uint32_t ipcc_irqs_stray;
++
++static void adsp_link_wake(bool reset_play_only);
++
++static void
++ipcc_arrived(__unused void *context, uint32_t intid)
++{
++	bool any = false;
++	bool wake_lpass = false;
++
++	for (unsigned i = 0; i < 32u; i++) {
++		uint32_t who = rd(ipcc.base + IPCC_RECEIVED);
++		uint32_t client, signal;
++
++		if (who == IPCC_NOBODY) {
++			break;
++		}
++		client = who >> 16;
++		signal = who & 0xffffu;
++		wr(ipcc.base + IPCC_CLEAR, who);
++		any = true;
++		if (client == IPCC_LPASS) {
++			if (signal == IPCC_GLINK) {
++				(void)__atomic_add_fetch(&ipcc_rung_lpass_glink, 1u, __ATOMIC_RELAXED);
++			} else if (signal == IPCC_SMP2P) {
++				(void)__atomic_add_fetch(&ipcc_rung_lpass_smp2p, 1u, __ATOMIC_RELAXED);
++			}
++			wake_lpass = true;
++		} else if (client == IPCC_MPSS) {
++			(void)__atomic_add_fetch(&ipcc_rung_mpss, 1u, __ATOMIC_RELAXED);
++		} else {
++			(void)__atomic_add_fetch(&ipcc_irqs_stray, 1u, __ATOMIC_RELAXED);
++		}
++	}
++	(void)__atomic_add_fetch(&ipcc_irqs_total, 1u, __ATOMIC_RELAXED);
++	if (wake_lpass) {
++		adsp_link_wake(false);
++	}
++	if (!any) {
++		uint32_t empty = __atomic_add_fetch(&ipcc_irqs_empty, 1u, __ATOMIC_RELAXED);
++		if (empty >= IPCC_IRQS_EMPTY_MOST && gic_v3_spi_mask != NULL) {
++			__atomic_store_n(&ipcc_irq_on, false, __ATOMIC_RELEASE);
++			gic_v3_spi_mask(intid);
++			printf("adsp: ipcc_irq: masked intid=%u after %u empty IRQs; falling back to polling\n",
++			    intid, empty);
++		}
++	}
++}
+ 
+ static void
++ipcc_irq_maybe_arm(void)
++{
++	if (!dada || __atomic_load_n(&ipcc_irq_attached, __ATOMIC_ACQUIRE)) {
++		return;
++	}
++	if (ipcc_irq_want == 0u || hakios_mpss_state == 0 || ipcc.base == 0 ||
++	    gic_v3_spi_attach == NULL) {
++		return;
++	}
++	__atomic_store_n(&ipcc_irq_attached, true, __ATOMIC_RELEASE);
++	__atomic_store_n(&ipcc_irq_on, true, __ATOMIC_RELEASE);
++	if (gic_v3_spi_attach(IPCC_IRQ_SM8750, false, ipcc_arrived, NULL) == KERN_SUCCESS) {
++		printf("adsp: ipcc_irq: armed SM8750 IPCC level SPI intid=%u\n", IPCC_IRQ_SM8750);
++	} else {
++		__atomic_store_n(&ipcc_irq_on, false, __ATOMIC_RELEASE);
++		printf("adsp: ipcc_irq: attach failed for intid=%u; staying on polling\n", IPCC_IRQ_SM8750);
++	}
++}
++
++static int
++sysctl_nx789j_ipcc_irq(__unused struct sysctl_oid *oidp, __unused void *arg1, __unused int arg2,
++    struct sysctl_req *req)
++{
++	int val = __atomic_load_n(&ipcc_irq_on, __ATOMIC_ACQUIRE) ? 1 : 0;
++	int err = sysctl_handle_int(oidp, &val, 0, req);
++	if (err != 0 || req->newptr == USER_ADDR_NULL) {
++		return err;
++	}
++	if (val == 0) {
++		__atomic_store_n(&ipcc_irq_want, 0u, __ATOMIC_RELEASE);
++		if (__atomic_exchange_n(&ipcc_irq_on, false, __ATOMIC_ACQ_REL) && gic_v3_spi_mask != NULL) {
++			gic_v3_spi_mask(IPCC_IRQ_SM8750);
++		}
++	} else {
++		__atomic_store_n(&ipcc_irq_want, 1u, __ATOMIC_RELEASE);
++		if (!__atomic_load_n(&ipcc_irq_attached, __ATOMIC_ACQUIRE)) {
++			ipcc_irq_maybe_arm();
++		} else if (__atomic_load_n(&ipcc_irqs_empty, __ATOMIC_RELAXED) < IPCC_IRQS_EMPTY_MOST &&
++		    gic_v3_spi_unmask != NULL) {
++			__atomic_store_n(&ipcc_irq_on, true, __ATOMIC_RELEASE);
++			gic_v3_spi_unmask(IPCC_IRQ_SM8750);
++		}
++	}
++	return 0;
++}
++
++static int
++sysctl_nx789j_ipcc_irq_stats(__unused struct sysctl_oid *oidp, __unused void *arg1, __unused int arg2,
++    struct sysctl_req *req)
++{
++	char buf[160];
++	int len = snprintf(buf, sizeof(buf),
++	    "on=%d attached=%d intid=%u irqs=%u empty=%u lpass_glink=%u lpass_smp2p=%u mpss=%u stray=%u",
++	    __atomic_load_n(&ipcc_irq_on, __ATOMIC_ACQUIRE) ? 1 : 0,
++	    __atomic_load_n(&ipcc_irq_attached, __ATOMIC_ACQUIRE) ? 1 : 0,
++	    IPCC_IRQ_SM8750,
++	    __atomic_load_n(&ipcc_irqs_total, __ATOMIC_RELAXED),
++	    __atomic_load_n(&ipcc_irqs_empty, __ATOMIC_RELAXED),
++	    doorbell.glink,
++	    doorbell.smp2p,
++	    mpss_rings,
++	    __atomic_load_n(&ipcc_irqs_stray, __ATOMIC_RELAXED));
++	if (len < 0) len = 0;
++	if ((size_t)len >= sizeof(buf)) len = (int)sizeof(buf) - 1;
++	return sysctl_io_string(req, buf, (size_t)len, 0, NULL);
++}
++
++SYSCTL_PROC(_hw, OID_AUTO, nx789j_ipcc_irq, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
++    0, 0, sysctl_nx789j_ipcc_irq, "I", "SM8750 IPCC level SPI wakeup enable");
++SYSCTL_PROC(_hw, OID_AUTO, nx789j_ipcc_irq_stats, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
++    0, 0, sysctl_nx789j_ipcc_irq_stats, "A", "SM8750 IPCC SPI statistics");
++
++static void
+ doorbells(void)
+ {
++	if (__atomic_load_n(&ipcc_irq_on, __ATOMIC_ACQUIRE)) {
++		uint32_t g = __atomic_exchange_n(&ipcc_rung_lpass_glink, 0u, __ATOMIC_RELAXED);
++		uint32_t sp = __atomic_exchange_n(&ipcc_rung_lpass_smp2p, 0u, __ATOMIC_RELAXED);
++		uint32_t mp = __atomic_exchange_n(&ipcc_rung_mpss, 0u, __ATOMIC_RELAXED);
++		doorbell.glink += g;
++		doorbell.smp2p += sp;
++		mpss_rings += mp;
++		return;
++	}
+ 	bool take_lock = (get_preemption_level() == 0);
+ 	if (take_lock) {
+ 		lck_mtx_lock(&doorbell_lock);
+@@ -5830,6 +5981,7 @@
+ 	(void)PE_parse_boot_argn("adsp_dark_idle_ms", &dark_idle_ms, sizeof(dark_idle_ms));
+ 	(void)PE_parse_boot_argn("v26_dark_coalesce", &v26_coal, sizeof(v26_coal));
+ 	(void)PE_parse_boot_argn("adsp_w16_mic_backoff", &adsp_w16_mic_backoff, sizeof(adsp_w16_mic_backoff));
++	(void)PE_parse_boot_argn("ipcc_irq", &ipcc_irq_want, sizeof(ipcc_irq_want));
+ 	__atomic_store_n(&link_idle_loops_atomic, 0u, __ATOMIC_RELEASE);
+ 	__atomic_store_n(&link_only_play_done, 0u, __ATOMIC_RELEASE);
+ 	bzero(&last, sizeof(last));
+@@ -5858,6 +6010,7 @@
+ 		if (!link_wanted) {
+ 			break;
+ 		}
++		ipcc_irq_maybe_arm();
+ 		uint32_t db_before = doorbell.glink + doorbell.smp2p;
+ 		doorbells();
+ 		bool had_activity = (doorbell.glink + doorbell.smp2p) != db_before;

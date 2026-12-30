@@ -69,9 +69,9 @@
       "source": "split/rights/main/NOTICE.md"
     },
     "NativeMetal.lock": {
-      "before_edit_sha256": "b31c1bd2cd950c985b141922b493a3fab91ef05ef9dc051162d38fa162f6c627",
-      "sha256": "4f2386c1af5a4c41572d9cab1ec257a9d9cdb772f59740299c63a02e7f47c9ae",
-      "source": "NativeMetal main"
+      "before_edit_sha256": "4f2386c1af5a4c41572d9cab1ec257a9d9cdb772f59740299c63a02e7f47c9ae",
+      "sha256": "0eff0ecdbd08ca620d05c74049a919c1f600262592464f9c4f033db14a9e3517",
+      "source": "chashaochang/NativeMetal-Adreno830 main"
     },
     "README.md": {
       "before_edit_sha256": "835deaddba45f864e5236ef14c4649e1d0ef4732df17e9ce983c0cdd71bf7e59",
@@ -287,8 +287,9 @@
       "source": "development/a7b048a (inject26.c pocket wake fix)"
     },
     "patches/userland/store26-icloud-cn-and-ids-pnr-guard.patch": {
-      "sha256": "ac2190317698012ac9d271cdbec2e6d07b13d430fc3f1197748979ff4f12f77b",
-      "source": "nx789j-w28-w34o-sync"
+      "sha256": "8e16a6cf4a7824b15db9314cf8ac45f4adb0816de919b11626e94dfdf2a4b20f",
+      "source": "nx789j-hakios-ios26@f8cc663 + store26_w9 icloud-cn & ids-pnr guard",
+      "before_edit_sha256": "ac2190317698012ac9d271cdbec2e6d07b13d430fc3f1197748979ff4f12f77b"
     },
     "patches/xnu-12377/added/bsd/dev/awdl/awdl.h": {
       "sha256": "8e096430bc28eac186d85d5c1ce8544f90b5063f29521993c684d334b9aa4f17",
@@ -1015,6 +1016,10 @@
     "patches/xnu-12377/w35-w36e-touchid-mesa.patch": {
       "sha256": "b08224bed22dfecc5f160c810d550f8501ea997b5feb9abdd9d33bf8877c77f1",
       "source": "development/w35-w36e_touchid_t3/patches/xnu-12377/w35-w36e-touchid-mesa.patch"
+    },
+    "patches/xnu-12377/w37-ipcc-irq.patch": {
+      "sha256": "048f8c8f58949c1300480d4787b79aba7a98e60a3e2855fb6f4a44a0e95183e6",
+      "source": "nx789j-w37-ipcc-irq (SM8750 IPCC level SPI INTID 261)"
     },
     "plugins/appstore-corner-fix/RedwoodAppStoreCornerFix.c": {
       "sha256": "e2d96efaa30932611aa1584b471adc8e8a6cf779a5d7c61c3a8b391b82bc58a7",
