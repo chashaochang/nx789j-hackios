@@ -35,6 +35,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -1171,7 +1172,11 @@ def run_speaker_asan_tests() -> None:
         if res.returncode != 0:
             raise RuntimeError(f"speaker host build failed:\n{res.stdout}\n{res.stderr}")
         env = dict(os.environ)
-        env["ASAN_OPTIONS"] = "detect_leaks=1:halt_on_error=1:abort_on_error=1"
+        env["ASAN_OPTIONS"] = (
+            "detect_leaks=0:halt_on_error=1:abort_on_error=1"
+            if sys.platform == "darwin"
+            else "detect_leaks=1:halt_on_error=1:abort_on_error=1"
+        )
         env["UBSAN_OPTIONS"] = "print_stacktrace=1:halt_on_error=1"
         run_args = [str(exe)]
         if real_acf is not None:
@@ -1203,7 +1208,11 @@ def run_daudio_asan_tests() -> None:
         if res.returncode != 0:
             raise RuntimeError(f"daudio host build failed:\n{res.stdout}\n{res.stderr}")
         env = dict(os.environ)
-        env["ASAN_OPTIONS"] = "detect_leaks=1:halt_on_error=1:abort_on_error=1"
+        env["ASAN_OPTIONS"] = (
+            "detect_leaks=0:halt_on_error=1:abort_on_error=1"
+            if sys.platform == "darwin"
+            else "detect_leaks=1:halt_on_error=1:abort_on_error=1"
+        )
         env["UBSAN_OPTIONS"] = "print_stacktrace=1:halt_on_error=1"
         res = subprocess.run([str(exe)], capture_output=True, text=True, env=env)
         if res.returncode != 0 or "ALL_DAUDIO_M7_TESTS_PASS" not in res.stdout:
@@ -1234,7 +1243,11 @@ def run_plugin_asan_stress_tests() -> None:
         if res.returncode != 0:
             raise RuntimeError(f"audio_plugin host build failed:\n{res.stdout}\n{res.stderr}")
         env = dict(os.environ)
-        env["ASAN_OPTIONS"] = "detect_leaks=1:halt_on_error=1:abort_on_error=1"
+        env["ASAN_OPTIONS"] = (
+            "detect_leaks=0:halt_on_error=1:abort_on_error=1"
+            if sys.platform == "darwin"
+            else "detect_leaks=1:halt_on_error=1:abort_on_error=1"
+        )
         env["UBSAN_OPTIONS"] = "print_stacktrace=1:halt_on_error=1"
         res = subprocess.run([str(exe)], capture_output=True, text=True, env=env)
         if res.returncode != 0 or "ALL_AUDIO_PLUGIN_M7_TESTS_PASS" not in res.stdout:

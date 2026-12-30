@@ -6,6 +6,7 @@ and verifies config defaults/clamping/round-trip, A2 smart scene auto-link truth
 A3 boot-safe fallback rules, and exact parsing of real captured NX789J sysctl outputs.
 """
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -272,7 +273,7 @@ def main():
             "-Wall",
             "-Wextra",
             "-Werror",
-            "-fsanitize=address,leak,undefined",
+            "-fsanitize=address,undefined" if sys.platform == "darwin" else "-fsanitize=address,leak,undefined",
             f"-I{INC_DIR}",
             str(hp),
             "-o",

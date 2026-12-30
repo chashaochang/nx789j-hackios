@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 
 WT = Path(__file__).resolve().parents[2]
@@ -1650,7 +1651,11 @@ def main() -> int:
         cpath = tmp / "test_edgeback.c"
         cpath.write_text(TEST_C, encoding="utf-8")
         env = dict(os.environ)
-        env["ASAN_OPTIONS"] = "detect_leaks=1:halt_on_error=1:abort_on_error=1"
+        env["ASAN_OPTIONS"] = (
+            "detect_leaks=0:halt_on_error=1:abort_on_error=1"
+            if sys.platform == "darwin"
+            else "detect_leaks=1:halt_on_error=1:abort_on_error=1"
+        )
         env["UBSAN_OPTIONS"] = "print_stacktrace=1:halt_on_error=1"
         sanitized = 0
         for label, cc in compilers:

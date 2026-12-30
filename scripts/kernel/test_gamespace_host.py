@@ -16,6 +16,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 
 REPO = Path(__file__).resolve().parents[2]
@@ -362,7 +363,11 @@ def main() -> int:
         hp = tmp / "harness.c"
         hp.write_text(HARNESS_C, encoding="utf-8")
         env = dict(os.environ)
-        env["ASAN_OPTIONS"] = "detect_leaks=1:halt_on_error=1:abort_on_error=1"
+        env["ASAN_OPTIONS"] = (
+            "detect_leaks=0:halt_on_error=1:abort_on_error=1"
+            if sys.platform == "darwin"
+            else "detect_leaks=1:halt_on_error=1:abort_on_error=1"
+        )
         env["UBSAN_OPTIONS"] = "print_stacktrace=1:halt_on_error=1"
         san_ok = 0
         for label, cc in compilers:

@@ -262,7 +262,7 @@ def main():
             "-Wall",
             "-Wextra",
             "-Werror",
-            "-fsanitize=address,leak,undefined",
+            "-fsanitize=address,undefined" if sys.platform == "darwin" else "-fsanitize=address,leak,undefined",
             "-DHAKIOS_RGB_HOST_TEST",
             f"-I{RGB_H_DIR}",
             str(RGB_C),

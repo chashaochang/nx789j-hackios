@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -231,7 +232,11 @@ def main() -> None:
             if res.returncode != 0:
                 raise RuntimeError(f"{name} build failed:\n{res.stdout}\n{res.stderr}")
             env = dict(os.environ)
-            env["ASAN_OPTIONS"] = "detect_leaks=1:halt_on_error=1:abort_on_error=1"
+            env["ASAN_OPTIONS"] = (
+                "detect_leaks=0:halt_on_error=1:abort_on_error=1"
+                if sys.platform == "darwin"
+                else "detect_leaks=1:halt_on_error=1:abort_on_error=1"
+            )
             env["UBSAN_OPTIONS"] = "print_stacktrace=1:halt_on_error=1"
             run = subprocess.run([str(exe)], capture_output=True, text=True, env=env)
             if run.returncode != 0 or "W16_POWER_HOST_TESTS_PASS" not in run.stdout:

@@ -69,8 +69,8 @@
       "source": "split/rights/main/NOTICE.md"
     },
     "NativeMetal.lock": {
-      "before_edit_sha256": "4f2386c1af5a4c41572d9cab1ec257a9d9cdb772f59740299c63a02e7f47c9ae",
-      "sha256": "0eff0ecdbd08ca620d05c74049a919c1f600262592464f9c4f033db14a9e3517",
+      "before_edit_sha256": "0eff0ecdbd08ca620d05c74049a919c1f600262592464f9c4f033db14a9e3517",
+      "sha256": "a904161687429d84db35a9bc589c7e550748b2b75d4d2c307851cb34d2decb3c",
       "source": "chashaochang/NativeMetal-Adreno830 main"
     },
     "README.md": {
@@ -261,6 +261,10 @@
       "sha256": "25232357f3649220148bae42e433cbdc01244f3e92905e4c229acd53f6e07c30",
       "source": "diff syncing dev usbcdc/ to live W5-W10 usbcdc_src/",
       "supplement_manifest_sha256": "712497fc8667863a0fc5a38bf58ad274ea1c5c7564f0486669331f7999d35a51"
+    },
+    "kernel/usbcdc-w74b-dwc3.patch": {
+      "sha256": "43a08a1501f7d48b0a3b24e40489a1d602f0ea91ae9025c1320e38fd674408ba",
+      "source": "nx789j-w74b-dwc3 (Dwc3.h/c self-heal deadlock fix, ARM64E KER00)"
     },
     "kernel/xnu-core-non-added-post-v76.patch": {
       "license_review": "Mixed XNU sources; see LICENSES/XNU-changes.md",
@@ -1065,9 +1069,10 @@
       "source_vs_v76": "different-or-new"
     },
     "scripts/kernel/test_gamespace_host.py": {
-      "sha256": "e0c32dce9c36f18f6da847bc5d25e4ba7e8c928a735195e219b04e5557aed61e",
+      "sha256": "4f094c27a02effd6828ef313c696c65624783e598268ddcd4a33f443aa6784e1",
       "source": "nx789j-hakios-ios26@92b5132c22240d8662f24ece4df5a3ba10f95bf9/scripts/kernel/test_gamespace_host.py",
-      "source_vs_v76": "different-or-new"
+      "source_vs_v76": "different-or-new",
+      "before_edit_sha256": "e0c32dce9c36f18f6da847bc5d25e4ba7e8c928a735195e219b04e5557aed61e"
     },
     "scripts/kernel/test_gap10_offline_host.py": {
       "before_edit_sha256": "47013e511418f9ded31cbc7fb1b5cc4abba227fcb33910fbc7416eb8f532f1ca",
@@ -1091,9 +1096,10 @@
       "source_vs_v76": "different-or-new"
     },
     "scripts/kernel/test_nx789j_rgb_host.py": {
-      "sha256": "e6b2fa1537d6ea4ea61f09f58a3a3cad171796774164e4da9644e50bed4eb93a",
+      "sha256": "6ce40ed80be27d8dcb1fd7faf643aacd6017861bf865d67a115c919073face89",
       "source": "nx789j-hakios-ios26@92b5132c22240d8662f24ece4df5a3ba10f95bf9/scripts/kernel/test_nx789j_rgb_host.py",
-      "source_vs_v76": "different-or-new"
+      "source_vs_v76": "different-or-new",
+      "before_edit_sha256": "e6b2fa1537d6ea4ea61f09f58a3a3cad171796774164e4da9644e50bed4eb93a"
     },
     "scripts/kernel/test_nx789j_touch_host.c": {
       "sha256": "0bc89163bcf6902d8a2825c3f819dc4c2fbc7d7eb2baf3797640e74d6a9c4288",
@@ -1101,9 +1107,10 @@
       "source_vs_v76": "different-or-new"
     },
     "scripts/kernel/test_redmagic_control_host.py": {
-      "sha256": "faaa15200c2e83897737ba0c323ed1cf1518c28ef4121b6bff1b78409449c8c4",
+      "sha256": "d60158f60529db9ff220e64991f5bc8b9185e743e76815da862df58377996497",
       "source": "nx789j-hakios-ios26@92b5132c22240d8662f24ece4df5a3ba10f95bf9/scripts/kernel/test_redmagic_control_host.py",
-      "source_vs_v76": "different-or-new"
+      "source_vs_v76": "different-or-new",
+      "before_edit_sha256": "faaa15200c2e83897737ba0c323ed1cf1518c28ef4121b6bff1b78409449c8c4"
     },
     "scripts/kernel/test_sensors_host.py": {
       "before_edit_sha256": "ef996c91374b1101decbe9f518b66ed544d8a0449314f59a498cb52625fe85e3",
@@ -1112,15 +1119,16 @@
       "source_vs_v76": "different-or-new"
     },
     "scripts/kernel/test_voice_audio_m7_host.py": {
-      "before_edit_sha256": "f39fa0e8e42a045de1be589e8a2da1f0a13d944d6837bded679207ca36b4bd7c",
-      "sha256": "3947a7c0cb326bc16435fae0bdebbdedca7a9218b2e85565b651db89df296f0b",
+      "before_edit_sha256": "3947a7c0cb326bc16435fae0bdebbdedca7a9218b2e85565b651db89df296f0b",
+      "sha256": "7296b1a4022942d1b4899b4d8712c7b3560d5a47c7b5931de5cb7f243055c951",
       "source": "nx789j-hakios-ios26@92b5132c22240d8662f24ece4df5a3ba10f95bf9/scripts/kernel/test_voice_audio_m7_host.py",
       "source_vs_v76": "different-or-new"
     },
     "scripts/kernel/test_w16_power_host.py": {
-      "sha256": "78525c3dc94cd0f32e1791a2dd7504fa225ef37ed512955f9b1235e831210f77",
+      "sha256": "3b92e7adb3b4923386f942b75eca2d226742b54c6bd5497e08d339b4a93623da",
       "source": "nx789j-hakios-ios26@92b5132c22240d8662f24ece4df5a3ba10f95bf9/scripts/kernel/test_w16_power_host.py",
-      "source_vs_v76": "different-or-new"
+      "source_vs_v76": "different-or-new",
+      "before_edit_sha256": "78525c3dc94cd0f32e1791a2dd7504fa225ef37ed512955f9b1235e831210f77"
     },
     "scripts/kernel/test_w21_power_host.py": {
       "sha256": "02f7774138b30c3097a23a0dea0e85cf6e65060ebb7f02f6651fe4ede9ee7763",
@@ -1516,9 +1524,10 @@
       "source_vs_v76": "different-or-new"
     },
     "userland/edgeback/test_edgeback_host.py": {
-      "sha256": "57408c51ece304f5fc8372d5f197159edb0dbc7eda826d41dd0f2a6adb528782",
+      "sha256": "99887ff9a51e00aada75b0305d2005604c4836687411d24ee4b164c3b5c83fc8",
       "source": "nx789j-hakios-ios26@92b5132c22240d8662f24ece4df5a3ba10f95bf9/userland/edgeback/test_edgeback_host.py",
-      "source_vs_v76": "different-or-new"
+      "source_vs_v76": "different-or-new",
+      "before_edit_sha256": "57408c51ece304f5fc8372d5f197159edb0dbc7eda826d41dd0f2a6adb528782"
     },
     "userland/gap10/RedwoodBatteryHealth.m": {
       "sha256": "3f4f8b661ce8570da0ef4c0577967bcce9616adb49a56122599f90ed5cc3f074",
