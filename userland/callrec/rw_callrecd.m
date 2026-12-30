@@ -36,8 +36,10 @@
 #include "rw_callrec_ring.h"
 #include "rw_callrec_core.h"
 
-#define RW_POLL_INTERVAL_US        20000u   /* 20 ms tick (50 Hz) */
-#define RW_IDLE_POLL_INTERVAL_US   200000u  /* 200 ms tick when idle (5 Hz) */
+#define RW_POLL_INTERVAL_US        20000u    /* 20 ms tick (50 Hz) */
+#define RW_IDLE_POLL_INTERVAL_US   200000u   /* 200 ms tick when enabled & bright idle (5 Hz) */
+#define RW_DARK_IDLE_POLL_INTERVAL_US 1000000u /* 1 s tick when enabled & screen off (1 Hz) */
+#define RW_DISABLED_POLL_INTERVAL_US  2000000u /* 2 s tick when disabled & idle (0.5 Hz) */
 #define RW_CONF_CHECK_INTERVAL_MS  1000u    /* 1 Hz config mtime check */
 #define RW_GC_INTERVAL_MS          600000u  /* 10 min retention GC when idle */
 #define RW_DRAIN_CHUNK_FRAMES      4800u    /* 100 ms staging buffer @ 48 kHz */
@@ -503,6 +505,14 @@ detect_active_voip_app(void)
 	return best;
 }
 
+static bool
+query_panel_dark(void)
+{
+	int val = 1;
+	size_t len = sizeof(val);
+	return (sysctlbyname("hw.nx789j_panel_power", &val, &len, NULL, 0) == 0 && val == 0);
+}
+
 static void
 write_live_state_file(bool recording, bool manual, enum rw_callrec_app app,
     time_t started_epoch, uint64_t frames)
@@ -623,6 +633,17 @@ main(int argc, const char *argv[])
 					write_live_state_file(false, false, RW_APP_NONE, 0, 0u);
 				}
 
+				if (!manual_active && !cfg.enabled && enc.file == NULL && fsm.state == RW_FSM_IDLE) {
+					/* Disabled & idle: skip CallKit/sysctl/FSM polling entirely. */
+					if (now_ms - last_gc_ms >= RW_GC_INTERVAL_MS) {
+						last_gc_ms = now_ms;
+						run_retention_gc(&cfg);
+					}
+					__atomic_fetch_add(&shm->consumer_heartbeat, 1u, __ATOMIC_RELEASE);
+					usleep(RW_DISABLED_POLL_INTERVAL_US);
+					continue;
+				}
+
 				if (!manual_active) {
 					/* Collect audio + CallKit state signals. */
 					bool ck_connected = false;
@@ -696,8 +717,11 @@ main(int argc, const char *argv[])
 				}
 
 				__atomic_fetch_add(&shm->consumer_heartbeat, 1u, __ATOMIC_RELEASE);
-				usleep((enc.file != NULL || fsm.state != RW_FSM_IDLE || manual_active) ?
-				    RW_POLL_INTERVAL_US : RW_IDLE_POLL_INTERVAL_US);
+				if (enc.file != NULL || fsm.state != RW_FSM_IDLE || manual_active) {
+					usleep(RW_POLL_INTERVAL_US);
+				} else {
+					usleep(query_panel_dark() ? RW_DARK_IDLE_POLL_INTERVAL_US : RW_IDLE_POLL_INTERVAL_US);
+				}
 			}
 		}
 

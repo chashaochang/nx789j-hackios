@@ -27,7 +27,8 @@
 
 #include "rw_gamespace_core.h"
 
-#define RW_SWITCHD_POLL_US       150000u  /* 150 ms polling */
+#define RW_SWITCHD_POLL_US       150000u  /* 150 ms polling when awake & enabled */
+#define RW_SWITCHD_IDLE_POLL_US  1500000u /* 1.5 s polling when screen off, mute mode, or disabled */
 #define RW_SWITCHD_MISSING_US    2000000u /* 2 s retry if sysctl missing */
 
 static const char *const kGameCtlPaths[] = {
@@ -293,7 +294,10 @@ main(int argc, char **argv)
 			run_gamectl("lobby-exit");
 		}
 
-		usleep(RW_SWITCHD_POLL_US);
+		int panel_on = 1;
+		(void)read_int_sysctl("hw.nx789j_panel_power", &panel_on);
+		bool idle_sleep = (panel_on == 0 || slider_mode == RW_SLIDER_MODE_MUTE || disabled);
+		usleep(idle_sleep ? RW_SWITCHD_IDLE_POLL_US : RW_SWITCHD_POLL_US);
 	}
 
 	if (tok_cfg >= 0) (void)notify_cancel(tok_cfg);

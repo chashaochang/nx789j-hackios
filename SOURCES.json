@@ -1224,7 +1224,7 @@
     },
     "scripts/release/test_audio_multirate_host.py": {
       "before_edit_sha256": "8d7c5c032953ccd51b195ef5ce6df7c047e6656126f3e79bef6cbeb86ceb0312",
-      "sha256": "6812fda3991245f86510f6615afa1ab4738cdf0dab1481aed3b958803ea92424",
+      "sha256": "025d15149600c440e316c63d979a8dd1db6845f041d5bceb18e5599b60b6607e",
       "source": "nx789j-hakios-ios26@47e13a6/scripts/release/test_audio_multirate_host.py",
       "source_vs_v76": "different-or-new"
     },
@@ -1295,7 +1295,7 @@
     },
     "userland/audio_plugin.c": {
       "before_edit_sha256": "2238d9cd5d7c472fd701301da92e209abee8d857260bf966a679578fe279b3c9",
-      "sha256": "ed8e3f94b27778b89e35a3e7660b0ab3e4a707256df77ff70a8d0cd9208fd503",
+      "sha256": "cf9fa127825ec06484c38d37718b03dd6b0d8bdbe55f53a92d0e5dcfd4ea106b",
       "source": "nx789j-hakios-ios26@47e13a6/userland/audio_plugin.c",
       "source_vs_v76": "different-or-new"
     },
@@ -1309,6 +1309,10 @@
       "sha256": "fd0f35e939d889aa353c4d121e7e5b94e378202b9797826269d2d69d1de5b09f",
       "source": "env-parameterized builder (safe owned mktemp WORK subdir)",
       "supplement_manifest_sha256": "712497fc8667863a0fc5a38bf58ad274ea1c5c7564f0486669331f7999d35a51"
+    },
+    "userland/callrec/rw_callrecd.m": {
+      "sha256": "5349176b5ab3fcf5e03da6e7bf0d649b956adf5dd863e6f27d462449142b0ca9",
+      "source": "development/power_fix/userland/callrec/rw_callrecd.m"
     },
     "userland/cam3ad/bionic_cxa_guard.h": {
       "sha256": "574a1d64bd32373fa23ba71bce5bbcac0ee4da6f563af41490588807334d6f20",
@@ -1721,8 +1725,9 @@
       "source": "nx789j-w28-w34o-sync"
     },
     "userland/redmagic_control/rw-gs-switchd.c": {
-      "sha256": "4218aeaffa07ba3349f97a4b7bfdf43ec697ff5be3f9c54886ccb3da022281cd",
-      "source": "nx789j-w28-w34o-sync"
+      "sha256": "884302174227f22ae4fd6e7cfdcd4c224efce4cf7f0b30917468b89d373f44c6",
+      "source": "nx789j-w28-w34o-sync",
+      "before_edit_sha256": "4218aeaffa07ba3349f97a4b7bfdf43ec697ff5be3f9c54886ccb3da022281cd"
     },
     "userland/redmagic_control/rw_control_core.h": {
       "sha256": "c511a09a4d3d0043a62f9fcba3fb5e04e7eb3c240c7823d63a9b4f0068141a56",
