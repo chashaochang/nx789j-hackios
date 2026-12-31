@@ -964,7 +964,7 @@ main(void)
 	assert(get_u32(drv, OBJ_SPEAKER_SRC, 'scci', 'glob') == 'spkr');
 
 	/* Normal mode latency & safety offset (non-zero, accurate) */
-	assert(get_u32(drv, OBJ_SPEAKER, 'ltnc', 'outp') == 3840u);
+	assert(get_u32(drv, OBJ_SPEAKER, 'ltnc', 'outp') == 2640u);
 	assert(get_u32(drv, OBJ_SPEAKER_OUT, 'ltnc', 'glob') == 960u);
 	assert(get_u32(drv, OBJ_SPEAKER, 'saft', 'outp') == 480u);
 	assert(get_u32(drv, OBJ_CODEC, 'ltnc', 'inpt') == 1920u);
@@ -1017,7 +1017,7 @@ main(void)
 	assert((*drv)->StopIO(drv, OBJ_CODEC, 1) == 0);
 	assert(g_kernel_voice_mode == 0u);
 	assert((*drv)->StopIO(drv, OBJ_SPEAKER, 1) == 0);
-	assert(get_u32(drv, OBJ_SPEAKER, 'ltnc', 'outp') == 3840u); /* restored normal latency */
+	assert(get_u32(drv, OBJ_SPEAKER, 'ltnc', 'outp') == 2640u); /* restored normal latency */
 
 	/* 4b. w21b passive Hey Siri (16 kHz sole Codec client) & actuator silent suppression */
 	assert(redwood_audio_test_voice_mode_for_state('spkr', 1u, 1u, 3u, true) == 0u);

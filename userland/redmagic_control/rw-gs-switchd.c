@@ -27,6 +27,80 @@
 
 #include "rw_gamespace_core.h"
 
+extern int memorystatus_control(uint32_t command, int32_t pid, uint32_t flags,
+                                void *buffer, size_t buffersize);
+
+#define RW_MS_CMD_SET_MEMLIMIT_PROPERTIES 7u
+#define RW_MS_CMD_GET_MEMLIMIT_PROPERTIES 8u
+#define RW_JETSAM_BUMP_INTERVAL_MS        5000u
+
+typedef struct {
+	int32_t memlimit_active;
+	uint32_t memlimit_active_attr;
+	int32_t memlimit_inactive;
+	uint32_t memlimit_inactive_attr;
+} rw_ms_memlimit_props_t;
+
+static void
+rw_bump_pid_jetsam(int32_t pid, int32_t target_active, int32_t target_inactive, const char *label)
+{
+	rw_ms_memlimit_props_t props;
+	memset(&props, 0, sizeof(props));
+	if (memorystatus_control(RW_MS_CMD_GET_MEMLIMIT_PROPERTIES, pid, 0u, &props, sizeof(props)) != 0) {
+		return;
+	}
+	if (props.memlimit_active < 0 || (props.memlimit_active >= target_active && props.memlimit_inactive >= target_inactive)) {
+		return;
+	}
+	rw_ms_memlimit_props_t next = props;
+	if (next.memlimit_active < target_active) next.memlimit_active = target_active;
+	if (next.memlimit_inactive < target_inactive) next.memlimit_inactive = target_inactive;
+	if (memorystatus_control(RW_MS_CMD_SET_MEMLIMIT_PROPERTIES, pid, 0u, &next, sizeof(next)) == 0) {
+		fprintf(stdout, "rw-gs-switchd: jetsam bump %s pid=%d %d/%d -> %d/%d MB\n",
+		    label, (int)pid, props.memlimit_active, props.memlimit_inactive,
+		    next.memlimit_active, next.memlimit_inactive);
+	}
+}
+
+static void
+rw_scan_and_bump_jetsam(void)
+{
+	int mib[3] = { CTL_KERN, KERN_PROC, KERN_PROC_ALL };
+	size_t sz = 0;
+	if (sysctl(mib, 3, NULL, &sz, NULL, 0) != 0 || sz == 0) {
+		return;
+	}
+	sz += sz / 8 + 4096;
+	uint8_t *buf = malloc(sz);
+	if (buf == NULL) {
+		return;
+	}
+	if (sysctl(mib, 3, buf, &sz, NULL, 0) != 0) {
+		free(buf);
+		return;
+	}
+	size_t count = sz / sizeof(struct kinfo_proc);
+	const struct kinfo_proc *procs = (const struct kinfo_proc *)buf;
+	for (size_t i = 0; i < count; i++) {
+		pid_t pid = procs[i].kp_proc.p_pid;
+		const char *comm = procs[i].kp_proc.p_comm;
+		if (pid <= 1 || comm[0] == '\0') {
+			continue;
+		}
+		if (strcmp(comm, "gamepolicyd") == 0) {
+			rw_bump_pid_jetsam((int32_t)pid, 48, 32, comm);
+			continue;
+		}
+		if (strcmp(comm, "wxkb_plugin") == 0 ||
+		    strncmp(comm, "KeyboardExtensi", 15) == 0 ||
+		    strncmp(comm, "SogouInputExten", 15) == 0 ||
+		    strncmp(comm, "BaiduInputExten", 15) == 0) {
+			rw_bump_pid_jetsam((int32_t)pid, 512, 384, comm);
+		}
+	}
+	free(buf);
+}
+
 #define RW_SWITCHD_POLL_US       150000u  /* 150 ms polling when awake & enabled */
 #define RW_SWITCHD_IDLE_POLL_US  1500000u /* 1.5 s polling when screen off, mute mode, or disabled */
 #define RW_SWITCHD_MISSING_US    2000000u /* 2 s retry if sysctl missing */
@@ -232,6 +306,8 @@ main(int argc, char **argv)
 
 	fprintf(stdout, "rw-gs-switchd: starting (slider_mode=%d disabled=%d)\n",
 	    slider_mode, is_switch_disabled() ? 1 : 0);
+	rw_scan_and_bump_jetsam();
+	uint32_t jetsam_elapsed_ms = 0u;
 
 	while (!g_stop) {
 		if (sysctl_name == NULL) {
@@ -297,7 +373,15 @@ main(int argc, char **argv)
 		int panel_on = 1;
 		(void)read_int_sysctl("hw.nx789j_panel_power", &panel_on);
 		bool idle_sleep = (panel_on == 0 || slider_mode == RW_SLIDER_MODE_MUTE || disabled);
-		usleep(idle_sleep ? RW_SWITCHD_IDLE_POLL_US : RW_SWITCHD_POLL_US);
+		uint32_t sleep_us = idle_sleep ? RW_SWITCHD_IDLE_POLL_US : RW_SWITCHD_POLL_US;
+		if (panel_on != 0) {
+			jetsam_elapsed_ms += sleep_us / 1000u;
+			if (jetsam_elapsed_ms >= RW_JETSAM_BUMP_INTERVAL_MS) {
+				jetsam_elapsed_ms = 0u;
+				rw_scan_and_bump_jetsam();
+			}
+		}
+		usleep(sleep_us);
 	}
 
 	if (tok_cfg >= 0) (void)notify_cancel(tok_cfg);

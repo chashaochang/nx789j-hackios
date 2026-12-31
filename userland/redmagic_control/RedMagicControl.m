@@ -7079,7 +7079,7 @@ gs5_hexagon_path(CGRect r)
 	for (NSUInteger i = 0; i < _hwHzBtns.count; i++)     _hwHzBtns[i].active     = ((NSInteger)i == hzIdx);
 	for (NSUInteger i = 0; i < _hwBypassBtns.count; i++)   _hwBypassBtns[i].active   = ((NSInteger)i == rw_ctrl_clamp_int(d.bypass_mode, 0, 2));
 	for (NSUInteger i = 0; i < _hwGamePaceBtns.count; i++) _hwGamePaceBtns[i].active = ((NSInteger)i == (d.game_pace_en ? 1 : 0));
-	for (NSUInteger i = 0; i < _hwLowlatBtns.count; i++) _hwLowlatBtns[i].active = ((NSInteger)i == rw_ctrl_clamp_int(d.lowlat_mode, 0, 2));
+	for (NSUInteger i = 0; i < _hwLowlatBtns.count; i++) _hwLowlatBtns[i].active = ((NSInteger)i == rw_gs_lowlat_kernel_to_ui(d.lowlat_mode));
 	for (NSUInteger i = 0; i < _hwHbmBtns.count; i++)    _hwHbmBtns[i].active    = ((NSInteger)i == rw_ctrl_clamp_int(d.panel_hbm, 0, 2));
 	for (NSUInteger i = 0; i < _hwLimitBtns.count; i++)  _hwLimitBtns[i].active  = ((NSInteger)i == limIdx);
 	for (NSUInteger i = 0; i < _hwSwitchBtns.count; i++) _hwSwitchBtns[i].active = ((NSInteger)i == swIdx);
@@ -7223,8 +7223,9 @@ gs5_hexagon_path(CGRect r)
 {
 	rmc_haptic(UIImpactFeedbackStyleLight);
 	rw_gs_dock_telem_t d = [RMCDataStore shared].dockTelem;
-	d.lowlat_mode = (int)sender.tag;
-	[[RMCDataStore shared] runDockArgs:@[@"lowlat", [NSString stringWithFormat:@"%ld", (long)sender.tag]] optimisticDock:d];
+	int kv = rw_gs_lowlat_ui_to_kernel((int)sender.tag);
+	d.lowlat_mode = kv;
+	[[RMCDataStore shared] runDockArgs:@[@"lowlat", [NSString stringWithFormat:@"%d", kv]] optimisticDock:d];
 }
 
 - (void)_hwHbmTap:(GS5GlassButton *)sender

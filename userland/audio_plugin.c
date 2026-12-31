@@ -364,7 +364,11 @@ _Static_assert(sizeof(devices) / sizeof(devices[0]) <= 8, "devices[] exceeds str
  *     matching 20 ms VOICE_MRING_KEEP + 10 ms capture) = 4800 frames (100 ms, fits VPIO AEC ~200 ms).
  */
 #define TIMESTAMP_PERIOD        1920
-#define LATENCY_SPK_DEV_NORMAL  3840u   /* 80 ms (4 * 20 ms IN_FLIGHT) */
+/*
+ * Wave-92 VPVX Mic_Ref_Sync_Node silicon-bracketed causal sweet spot:
+ * 2640u (55 ms) yields time_delta = 2064 (43.0 ms) -> +12..+22 ms causal lead.
+ */
+#define LATENCY_SPK_DEV_NORMAL  2640u   /* 55 ms -> VPVX time_delta=2064 (43 ms) causal sweet spot */
 #define LATENCY_SPK_STR_NORMAL  960u    /* 20 ms prefill/DAC */
 #define LATENCY_SPK_DEV_VOICE   1440u   /* 30 ms (2 * 20 ms voice IN_FLIGHT steady) */
 #define LATENCY_SPK_STR_VOICE   1920u   /* 40 ms voice prefill -> 70 ms total output (zero-underrun) */
@@ -2579,6 +2583,11 @@ start_io(__unused AudioServerPlugInDriverRef driver, AudioObjectID object, __unu
 			say("redwood: audio: receiver playing\n");
 		}
 		if (d->object == OBJECT_CODEC) {
+			/*
+			 * Wave-90: sync voice_mode BEFORE opening /dev/redwood-mic so kernel mic_swr_up()
+			 * boots directly into voice-calibrated WCD9395/TXM gain when Speaker/Receiver is active.
+			 */
+			mode_changed = sync_voice_mode_locked(true);
 			__atomic_store_n(&codec_running_atomic, d->running, __ATOMIC_RELEASE);
 			bool game_active = false, panel_dark = false;
 			codec_query_siri_gate_state_cached(true, &game_active, &panel_dark);
@@ -2602,8 +2611,9 @@ start_io(__unused AudioServerPlugInDriverRef driver, AudioObjectID object, __unu
 					(void)mic_config_to_kernel_locked();
 				}
 			}
+		} else {
+			mode_changed = sync_voice_mode_locked(true);
 		}
-		mode_changed = sync_voice_mode_locked(true);
 	} else if (d->object == OBJECT_CODEC) {
 		__atomic_store_n(&codec_running_atomic, d->running, __ATOMIC_RELEASE);
 		if (__atomic_load_n(&siri_mic_suspended, __ATOMIC_ACQUIRE) != 0u) {

@@ -95,7 +95,7 @@ typedef struct {
 	int  fcc_live_ma;
 
 	bool audio_valid;
-	int  lowlat_mode;    /* 0=off, 1=auto, 2=always on (hw.nx789j_audio_lowlat) */
+	int  lowlat_mode;    /* 0=off, 1=force(always), 2=auto (hw.nx789j_audio_lowlat) */
 	int  lowlat_active;  /* 0/1 live active state */
 
 	bool disp_valid;
@@ -824,6 +824,24 @@ static inline bool
 rw_gs_valid_lowlat(int v)
 {
 	return (v >= 0 && v <= 2);
+}
+
+/* Kernel hw.nx789j_audio_lowlat uses 0=off, 1=force(always), 2=auto.
+ * UI segmented control uses 0=off ("关"), 1=auto ("自动"), 2=always ("常开"). */
+static inline int
+rw_gs_lowlat_kernel_to_ui(int k)
+{
+	if (k == 2) return 1;
+	if (k == 1) return 2;
+	return 0;
+}
+
+static inline int
+rw_gs_lowlat_ui_to_kernel(int u)
+{
+	if (u == 1) return 2;
+	if (u == 2) return 1;
+	return 0;
 }
 
 static inline bool

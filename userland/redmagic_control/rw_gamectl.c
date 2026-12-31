@@ -533,7 +533,7 @@ usage(void)
 	    "  rw-gamectl gs-del <bundle_id>\n"
 	    "  rw-gamectl slider-mode <0|1>\n"
 	    "  rw-gamectl bypass <0|1|2>\n"
-	    "  rw-gamectl lowlat <0|1|2>\n"
+	    "  rw-gamectl lowlat <0=off|1=force|2=auto>\n"
 	    "  rw-gamectl hz <60|90|120>\n"
 	    "  rw-gamectl hbm <0|1|2>\n"
 	    "  rw-gamectl limit-soc <0|50..100>\n"
@@ -806,7 +806,7 @@ main(int argc, char **argv)
 	if (strcmp(argv[1], "lowlat") == 0 && argc == 3) {
 		int v = 0;
 		if (!rw_ctrl_parse_i32(argv[2], &v) || !rw_gs_valid_lowlat(v)) {
-			fprintf(stderr, "rw-gamectl: lowlat must be 0, 1, or 2\n");
+			fprintf(stderr, "rw-gamectl: lowlat must be 0(off), 1(force), or 2(auto)\n");
 			return 2;
 		}
 		if (elevate_root() != 0) return 1;

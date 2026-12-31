@@ -109,12 +109,15 @@ static void test_w27_dock_validation(void) {
     assert(!rw_gs_valid_bypass(-1));
     assert(!rw_gs_valid_bypass(3));
 
-    /* lowlat: 0/1/2 */
+    /* lowlat: kernel 0=off, 1=force, 2=auto <-> UI 0=off, 1=auto, 2=always */
     assert(rw_gs_valid_lowlat(0));
     assert(rw_gs_valid_lowlat(1));
     assert(rw_gs_valid_lowlat(2));
     assert(!rw_gs_valid_lowlat(-1));
     assert(!rw_gs_valid_lowlat(3));
+    assert(rw_gs_lowlat_kernel_to_ui(0) == 0 && rw_gs_lowlat_ui_to_kernel(0) == 0);
+    assert(rw_gs_lowlat_kernel_to_ui(2) == 1 && rw_gs_lowlat_ui_to_kernel(1) == 2);
+    assert(rw_gs_lowlat_kernel_to_ui(1) == 2 && rw_gs_lowlat_ui_to_kernel(2) == 1);
 
     /* hz: 60/90/120 */
     assert(rw_gs_valid_hz(60));
