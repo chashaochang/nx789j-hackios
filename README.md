@@ -19,6 +19,10 @@
 
 ## 更新说明
 
+- **2026-12-31（Wave 10、`w37` IPCC、`w74b` DWC3、后台降耗与 macOS 宿主测试适配 — 已真机验收）**：
+  - **NativeMetal Wave 10 + Mesa `85fda3b`**：伴生 GPU 仓更新至 [`5c42e84`](https://github.com/chashaochang/NativeMetal-Adreno830/commit/5c42e8420cf8c2bddab0c393d542532d43d4de28)（含 Wave 9 PR `#153/#154/#158/#159/#160/#162` + Wave 10 PR `#163` 结构体对齐传播/4B `memset` 向量化/fast-math 简化 + PR `#164` Bresenham 线条/UBWC mip 屏障/WebKit GPU 沙盒缓存/Mesh-Tile 返回错误/首切片视图/仅条带图元重启/sRGB MSAA 线性解析），`patches/NativeMetal.patch`、`patches/Mesa.patch` 与 `patches/inventory.json` 全量对齐并通过 `replay()` 校验。
+  - **内核 `w37` + `w74b`**：合入 SM8750 IPCC 电平中断（INTID 261，[`patches/xnu-12377/w37-ipcc-irq.patch`](patches/xnu-12377/w37-ipcc-irq.patch)，经 `/private/var/hakios/wave40/boot_apply.sh` 冷启动自启，整夜 7.5 h 零异常处理 `45,754` 次中断 `empty=0 stray=0`）；移植 Wave 74b `Dwc3.{h,c}` 自愈防死锁修复（[`kernel/usbcdc-w74b-dwc3.patch`](kernel/usbcdc-w74b-dwc3.patch)，按 `ARM64E KER00` 内核 ABI 编译，`FP_ARITH=0 / 0 ___udivti3 / PAC_BAD=0`）。
+  - **用户态稳定性与工具链**：将 `com.apple.dasd` Jetsam 上限由 18 MB 提至 `64/48 MB`（修复整夜 37× 异常退出），在 `NativeAdrenoMetal` 生效时停泊旧 Turnip `com.redwood.metal-primer`（消除 `exit 11`）；确认 `PerfPowerServices_rw` 正常运行并持续写入 `CurrentPowerlog.PLSQL`（85/321 非空表）；`scripts/check_host.py` 适配 macOS Apple Clang（跳过不支持的 `-fsanitize=leak` / `detect_leaks=1`），本机可全绿跑通。
 - **2026-12-30（`w35`–`w36e_touchid_t3`：原生 Touch ID / Mesa 屏下光学指纹全链路打通 — 已真机验收）**：
   - **内核 `w35` → `w36e_touchid_t3`**：打通 SM8750 QTEE 5.2.0 兼容 TA 加载与 listener（FS / GPFS / UFS RPMB 严格白名单 / TIME）、Keymaster64 `GET_AUTH_TOKEN_KEY` / Gatekeeper（仅 `uid=501`）、Goodix GF95xx（Delmar）光学指纹全协议（含 `1001/0x18` finishEnroll、`1000/0x09` saveTemplates、`1001/0x1d` enrollEnd、`ENUMERATE` `+0x4c` `finger_ids[10]` 解析）、`MiniAppleKeyStore` / `MiniAppleCredentialManager` BioUnlock 与 Biometry 策略、`RW_FP_IOC_MESA_WAIT_HBM_OFF`（ioctl #40）精确 HBM-OFF 同步以及 `hakios_dada_panel_set_fp_hbm()` 单 VBlank 批处理（`0xfe 00` / `0x53 20` / `0x55 10` / `0x51 0fe0`）。严格拒绝 SEP / Apple Pay 硬件边界。源码与补丁见 [`patches/xnu-12377/w35-w36e-touchid-mesa.patch`](patches/xnu-12377/w35-w36e-touchid-mesa.patch) 与 `patches/xnu-12377/added/`。
   - **用户态 `userland/touchid/`**：`bkdm1_mesa.m`（`/usr/lib/libBKDM1.dylib` 只读 `MNT_UNION` bindfs 挂载，含 HBM-OFF 瞬时 HUD 同步）、`RedwoodFODHud.m` v3（`SBWindowScene` 安全层、`windowLevel=1000005`、RM692H5 全局 HBM Gamma 2.2 黑幕补偿层 + `r=112 px` 纯白光斑 + 1.8 s 防烧屏看门狗）、`com.apple.biometrickitui.plist`（隐藏实体 Home 键弹窗）、`rw-fptool.c`、`t4_bio_probe.m` 及 ASan+UBSan 宿主单测（`test_t2_host.c`、`test_t3_host.cpp`、`test_t4_policy_host.c` 全绿）。真机已验证一阶段 20/20、二阶段（调整握姿）及锁屏指纹解锁。
@@ -164,17 +168,17 @@ Siri 对话和亮光场景相机取景器截图后续陆续补齐。
 
 | 状态 | 模块 |
 | --- | --- |
-| 正常使用 | 启动和双向一键切系统（HyperOS 三方底包）、9 GiB 可用内存解锁、Adreno 830 Metal V2（`AIR -> NIR/IR3 -> PM4`）和旧版 MTLB 兼容、120 Hz 显示/唤醒交接/原彩和夜览开关（未做色度计校色）、红魔战控/游戏空间 v13/风扇/三区 RGB/控制中心 4 模块/侧键边缘动效/原生壁纸画廊、App Store 图标圆角、全局侧滑返回、Iris H.264/HEVC/VP9/AV1 硬解和 M2Scaler 录屏、原厂库相机主链（1x / 0.5x / 前置 UDC，主测室内）、Wi-Fi 7（4096-QAM/802.1X/SoftAP/160 MHz）、蓝牙扫描和 AirPods 弹窗、单卡 5G-A/VoLTE 和 SIM 热插拔、Siri 全链路/「嘿 Siri」/语音听写、传感器/计步/GNSS、电池健康/开发者模式/114 GiB 储存空间、提醒事项/屏幕时间/Spotlight、局域网 `airplayd` 探测 |
-| 实验 / 占位 / 未全验 | `w25_smc_apfs_spi` 内核补丁与 `NativeMetal` Wave 4 `bad4c04`（仅完成离线编译和宿主测试，暂未刷机/真机验证）、`awdl0` / AirDrop（`awdl=0` 已验，`awdl=1` 未测）、双卡 5G SA / 动态 DDS（`modem_dsds=0`）、USB Mode 1 接 Mac Xcode（Mode 0 已通）、局域网 AirPlay 接电视投屏、实时字幕 UI 端到端、CarPlay 实车、NFC 仅待机占位桥（`readingAvailable=false`，不支持读卡/门禁/Apple Pay）、UFS 原生 32 槽 DMA（`ufs_native=0`）、电池用量 `PerfPowerServices`（当前停泊）；iMessage / FaceTime、户外定位精度与长时通话未做全面实测 |
-| 硬件不支持 | 红魔机身双触控肩键、红魔原厂高压私有快充（`pmic_wr=0`，仅基础安全充电）、iCloud 高级数据保护（ADP）、Apple Intelligence、屏下光学指纹（TrustZone 独占、无 SEP）、Face ID / Apple Pay / Secure Element / UWB / Thread / ANE |
+| 正常使用 | 启动和双向一键切系统（HyperOS 三方底包）、9 GiB 可用内存解锁、Adreno 830 Metal V2（Wave 10 `5c42e84`，`AIR -> NIR/IR3 -> PM4`）和旧版 MTLB 兼容、120 Hz 显示/唤醒交接/原彩和夜览开关（未做色度计校色）、原生 Touch ID / Mesa 屏下光学指纹（Goodix GF95xx）、双向隔空投送（`awdl0`）、红魔战控/游戏空间 v2/风扇/三区 RGB/控制中心 4 模块/侧键边缘动效/原生壁纸画廊、App Store 图标圆角、全局侧滑返回、Iris H.264/HEVC/VP9/AV1 硬解和 M2Scaler 录屏、原厂库相机主链（1x / 0.5x / 前置 UDC，主测室内）、Wi-Fi 7（4096-QAM/802.1X/SoftAP/160 MHz）、蓝牙扫描和 AirPods 弹窗、单卡 5G-A/VoLTE 和 SIM 热插拔、`w37` IPCC 电平中断与 `w74b` DWC3 USB 自愈、Siri 全链路/「嘿 Siri」/语音听写、传感器/计步/GNSS、电池健康/电池用量（`PerfPowerServices_rw`）/开发者模式/114 GiB 储存空间、提醒事项/屏幕时间/Spotlight、局域网 `airplayd` 探测 |
+| 实验 / 占位 / 未全验 | 双卡 5G SA / 动态 DDS（`modem_dsds=0`）、USB Mode 1 接 Mac Xcode（Mode 0 与无线 CoreDevice/DDI 已通）、局域网 AirPlay 接电视投屏、实时字幕 UI 端到端、CarPlay 实车、NFC 仅待机占位桥（`readingAvailable=false`，不支持读卡/门禁/Apple Pay）、UFS 原生 32 槽 DMA（`ufs_native=0`）；iMessage / FaceTime（后台 `identityservicesd`/`apsd`/`redwood_nacd` 在线，待长周期双向收发实测）、户外定位精度与长时通话未做全面实测 |
+| 硬件不支持 | 红魔机身双触控肩键、红魔原厂高压私有快充（`pmic_wr=0`，仅基础安全充电）、iCloud 高级数据保护（ADP）、Apple Intelligence、Face ID / Apple Pay / Secure Element / UWB / Thread / ANE |
 
 ## 目前存在的问题
 
 - **揣兜 / 息屏后偶发无法点亮屏幕（用户态已热修，内核加固待合）**：已抓取实机堆栈与统一日志定位到 `libredwood26_bot34`（`inject26.c`）在锁屏后 `0..500 ms` 窗口把误触合成为时间戳相同的 `0 ms` 锁屏键 DOWN+UP 对，在 SpringBoard `NSSortDescriptor("timestamp")` 排序反转后导致 `SBLockHardwareButton` 永久锁死 `buttonActiveAssertion`、拦截后续所有真实电源键。用户态已热修并真机验收（连续 5 次物理键亮灭屏正常，见 [`patches/userland/inject26-pocket-wake-drop-0ms-lock.patch`](patches/userland/inject26-pocket-wake-drop-0ms-lock.patch)）；离线诊断补丁 `w26-sleep-wake-diag-logtail.patch` 与触控暗屏休眠上限内核加固待后续合入。
 - **大型 3D 游戏耗电偏高 & 日常待机偏费电**：实测《王者荣耀》120 帧玩 10–12 分钟最初掉电约 10%（高负载整机约 4–5+ W）；合入 `NativeMetal` 三波上游优化（`b0e5dfa`）后已降至约 **7%**。`w22` 刚刚上线游戏空间静音/关灯、游戏内暂停被动「嘿 Siri」麦克风与 `w22_gamemode` 原生游戏模式内核桥接，待长局复测。由于缺少高通闭源 IFPC 帧间断电、开源图形栈/调度与原厂驱动的能效差距，以及日常开启「嘿 Siri」无 Apple AOP 协处理器需周期唤醒主处理器/ADSP，续航仍明显不如原厂安卓。
 - **非红魔官方底包**：本机 Slot B 跑的是第三方移植的 Android 17 HyperOS 底包（`NX789J_HyperOS_12.3` + KernelSU + DualBoot v10），不是红魔官方系统；相机 `.so`（含 `0x66c` AWB ABI）、双向一键切系统与 Android 17 LUN 4 盘符漂移均未在红魔官方 ROM 上测试，原厂 ROM 用户可能遇到不同行为。
-- **「电池用量」历史曲线暂未可用**：电池健康（最大容量和循环计数）已原生正常显示，但电池用量依赖的 `PerfPowerServices` 在真机 `launchctl kickstart` 时偶发断连重启，目前用 `/var/jb/.powerlog_disabled` 停泊保护。
-- **代码已合入但真机未全验或仅占位的项目**：`awdl0` / AirDrop（仅验 `awdl=0` 零回归，`awdl=1` 互传未测）；双卡 5G SA / 动态 DDS（未插双卡实测）；USB Mode 1 接 Mac Xcode（访达与 USB 已识别，`devicectl`/Xcode 联调未跑通，日常调试保持 `hw.nx789j_usb_mode=0`）；局域网 AirPlay（仅发探测包，未接真实电视投屏）；实时字幕 UI 与 CarPlay 实车未测；NFC 仅为待机占位桥（不支持读卡/门禁/Apple Pay）；iMessage / FaceTime、户外长时间定位精度与长时通话未全面实测；UFS 原生 32 槽 DMA（`ufs_native=0`，风险较高暂缓）。
+- **「电池用量」已恢复数据采集**：`PerfPowerServices_rw` 现已正常运行并写入 `CurrentPowerlog.PLSQL`（85/321 非空表，含 `PLBatteryAgent_EventBackward_Battery`、`PLAccountingOperator_EventInterval_EnergyEstimateEvents`、`PLAppTimeService_Aggregate_AppRunTime` 与 `PLBatteryAgent_EventBackward_BatteryUI`），`PLAccountingOperator_Aggregate_RootNodeEnergy` 仍为 0 行，长期稳定性持续观察中。
+- **代码已合入但真机未全验或仅占位的项目**：双卡 5G SA / 动态 DDS（未插双卡实测）；USB Mode 1 接 Mac Xcode（无线 CoreDevice/自动 DDI 已通，有线 `devicectl` 联调待跑通，日常调试保持 `hw.nx789j_usb_mode=0`）；局域网 AirPlay（仅发探测包，未接真实电视投屏）；实时字幕 UI 与 CarPlay 实车未测；NFC 仅为待机占位桥（不支持读卡/门禁/Apple Pay）；iMessage / FaceTime、户外长时间定位精度与长时通话未全面实测；UFS 原生 32 槽 DMA（`ufs_native=0`，风险较高暂缓）。
 - **其他已知细节与硬件边界**：
   - 相机主摄 1x / 0.5x / 前置 UDC 均走原厂 `.so` 出图（主测室内/暗室），但前置屏下摄像头（UDC）受硬件透光和算法未完全对齐影响画质偏糊；微距 `s0`、户外强光/逆光/夜景同 RAW 逐段对账、`pLTMStats` 与 OIS/M4 细调尚未收口。
   - 原彩显示 / 夜览已打通 DSPP PCC 矩阵开关且息/亮屏不崩，但未用校色仪校准物理 OLED 色温曲线。
@@ -182,7 +186,7 @@ Siri 对话和亮光场景相机取景器截图后续陆续补齐。
   - 《王者荣耀》横屏大厅左右留白来自游戏包体对刘海屏的硬编码（系统已下发 `(0,0,0,0)` 全屏安全区），不改游戏包体无法抹平。
   - `backboardd` 外部表面异步提交默认关闭（`extSurfaceEnabled=false`），等补齐 `finishExternalUpdate` drain 钩子后再评估开启。
   - Linux 净环境编译的 `NativeAdrenoMetal` 与现役二进制符号/依赖完全一致，但因内含构建路径字符串导致哈希不同，真机等价性待补测。
-  - 硬件与生态硬边界：不支持红魔机身双触控肩键、不支持红魔原厂高压私有快充（`pmic_wr=0`，仅走基础安全充电）、不支持屏下光学指纹（TrustZone 独占、无 SEP）、Face ID / Apple Pay / Secure Element / UWB / Thread / ANE、iCloud 高级数据保护（ADP）与 Apple Intelligence；无 Apple 硬件 FairPlay 密钥根，不能像真 iPhone 那样开箱直接从商店下载运行加密应用（上游 `v76` 方案依赖用户自备个人凭证，本仓不提供任何凭证或绕过工具）。
+  - 硬件与生态硬边界：不支持红魔机身双触控肩键、不支持红魔原厂高压私有快充（`pmic_wr=0`，仅走基础安全充电）、Face ID / Apple Pay / Secure Element / UWB / Thread / ANE、iCloud 高级数据保护（ADP）与 Apple Intelligence；无 Apple 硬件 FairPlay 密钥根，不能像真 iPhone 那样开箱直接从商店下载运行加密应用（上游 `v76` 方案依赖用户自备个人凭证，本仓不提供任何凭证或绕过工具）。
 
 ## 离线测试和注意事项
 

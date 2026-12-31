@@ -6,8 +6,8 @@
       "source": "split/AI_GUIDE.md"
     },
     "CHANGELOG.md": {
-      "before_edit_sha256": "0506f2f057408aff8bd948213a0754bc5caffde760eacdf9ea1e245c11a92c29",
-      "sha256": "4114bbfeb48482d9e538fe68137e9e87fab490ab251eb12e5b70c44939616d8a",
+      "before_edit_sha256": "4114bbfeb48482d9e538fe68137e9e87fab490ab251eb12e5b70c44939616d8a",
+      "sha256": "661e3380df42a6f998d7474722c6ad3e1014f2575ee32c37ab751b03d90f410b",
       "source": "development/CHANGELOG.md"
     },
     "DISCLAIMER.md": {
@@ -69,13 +69,13 @@
       "source": "split/rights/main/NOTICE.md"
     },
     "NativeMetal.lock": {
-      "before_edit_sha256": "0eff0ecdbd08ca620d05c74049a919c1f600262592464f9c4f033db14a9e3517",
-      "sha256": "a904161687429d84db35a9bc589c7e550748b2b75d4d2c307851cb34d2decb3c",
+      "before_edit_sha256": "a904161687429d84db35a9bc589c7e550748b2b75d4d2c307851cb34d2decb3c",
+      "sha256": "699630d503dbabd289e6ef02e7a4f9ab7f296bc7d0a16679eb4a236e85817fc4",
       "source": "chashaochang/NativeMetal-Adreno830 main"
     },
     "README.md": {
-      "before_edit_sha256": "835deaddba45f864e5236ef14c4649e1d0ef4732df17e9ce983c0cdd71bf7e59",
-      "sha256": "f515feb2f96b5e472df6a02049786e02e18ae9b4d5d6903446e92309610dd2e5",
+      "before_edit_sha256": "f515feb2f96b5e472df6a02049786e02e18ae9b4d5d6903446e92309610dd2e5",
+      "sha256": "6116573670e9f8a1e5b6e0637a932ff994e52e92c89a0e1bcecaa8118c7282e6",
       "source": "development/README.md"
     },
     "README_EN.md": {

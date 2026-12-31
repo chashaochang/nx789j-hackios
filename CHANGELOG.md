@@ -3,8 +3,8 @@
 > 本文件按子系统与迭代波次，逐条记录本项目相比上游基线新增的功能、性能修复、稳定性改进与开源合规工作。
 >
 > - **核心上游基线**：[`GIT-LINCC/nx789j-hakios-ios26`](https://github.com/GIT-LINCC/nx789j-hakios-ios26) **`v76`**（`2399474bf91ca7bde0b535b628e609440dfd3cf6`）
-> - **图形伴生基线**：[`UniXNU/NativeMetal`](https://github.com/UniXNU/NativeMetal) **`9ab2d5a`**（`9ab2d5afa41a32601cbdb9a6d870a22409c403e9`，本地扩展至 `4a61012` 共 89 个提交，Waves 4–6 已真机验证）
-> - **Mesa NIR / IR3 与寄存器基线**：[`Mesa` Freedreno / IR3](https://gitlab.freedesktop.org/mesa/mesa) **`85fda3b`**（`85fda3b36405bcaea8bffc64aa4f2651dc90770d`，22 个跟踪文件改动）
+> - **图形伴生基线**：[`UniXNU/NativeMetal`](https://github.com/UniXNU/NativeMetal) **`9ab2d5a`**（`9ab2d5afa41a32601cbdb9a6d870a22409c403e9`，伴生仓 [`NativeMetal-Adreno830`](https://github.com/chashaochang/NativeMetal-Adreno830) 现已同步至 Wave 10 `5c42e84` / `6810d82`，含 PR `#153/#154/#158/#159/#160/#162/#163/#164`）
+> - **Mesa NIR / IR3 与寄存器基线**：[`Mesa` Freedreno / IR3](https://gitlab.freedesktop.org/mesa/mesa) **`85fda3b`**（`85fda3b36405bcaea8bffc64aa4f2651dc90770d`，27 个跟踪文件改动，含 `a8xx_vs_dual_wave` 与 PR `#154` `ir3-opt`）
 > - **目标系统与内核**：iOS 26.6.2（`23G90`）/ XNU `12377.121.6`（`arm64e`）/ 努比亚红魔 10 Pro（`NX789J`，SM8750，Adreno 830；测试机：256 GB / 12 GiB，Slot B 为第三方移植 Android 17 HyperOS 底包，非红魔官方 ROM）
 
 ---
