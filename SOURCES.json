@@ -6,8 +6,8 @@
       "source": "split/AI_GUIDE.md"
     },
     "CHANGELOG.md": {
-      "before_edit_sha256": "eceb3bc2ffb659726a0132c664742cc2124edbefb2ef2ea5b3ba807b9d5966f6",
-      "sha256": "a4ff94018ad476156dc1492aefdf3c7fb204a707796f278babc611e7a3a0595b",
+      "before_edit_sha256": "a4ff94018ad476156dc1492aefdf3c7fb204a707796f278babc611e7a3a0595b",
+      "sha256": "03bd5ba7c2489109d62bcbc036c203dc30cf1ac6777ced8688b58e230c27fee0",
       "source": "development/CHANGELOG.md"
     },
     "DISCLAIMER.md": {
@@ -74,8 +74,8 @@
       "source": "chashaochang/NativeMetal-Adreno830 main"
     },
     "README.md": {
-      "before_edit_sha256": "998bfcfec455d2a2f072843c7af1e839c2e09acfcfb01613a515efde98dad0d1",
-      "sha256": "6a542d6c51fa787103cdca8ca1aa167911296a93624b4269bcf16e592309b17a",
+      "before_edit_sha256": "6a542d6c51fa787103cdca8ca1aa167911296a93624b4269bcf16e592309b17a",
+      "sha256": "af9e797e4cd626354c6e75535412cfe5f35d5220d45e5f3424b0786f14bace74",
       "source": "development/README.md"
     },
     "README_EN.md": {
@@ -1081,8 +1081,8 @@
       "source_vs_v76": "different-or-new"
     },
     "scripts/kernel/test_gamespace_host.py": {
-      "before_edit_sha256": "e0c32dce9c36f18f6da847bc5d25e4ba7e8c928a735195e219b04e5557aed61e",
-      "sha256": "4f094c27a02effd6828ef313c696c65624783e598268ddcd4a33f443aa6784e1",
+      "before_edit_sha256": "4f094c27a02effd6828ef313c696c65624783e598268ddcd4a33f443aa6784e1",
+      "sha256": "12215e36294eb1d36d3fed0b4abb70af4fe42a5070f660269e6354bfa939a37a",
       "source": "nx789j-hakios-ios26@92b5132c22240d8662f24ece4df5a3ba10f95bf9/scripts/kernel/test_gamespace_host.py",
       "source_vs_v76": "different-or-new"
     },
@@ -1746,7 +1746,8 @@
       "supplement_manifest_sha256": "712497fc8667863a0fc5a38bf58ad274ea1c5c7564f0486669331f7999d35a51"
     },
     "userland/redmagic_control/RedMagicControl.m": {
-      "sha256": "e28ecce0b481a23f400c3f3dc5f78715a4a81cc5ba03140ca690f5ce30cde49e",
+      "before_edit_sha256": "e28ecce0b481a23f400c3f3dc5f78715a4a81cc5ba03140ca690f5ce30cde49e",
+      "sha256": "98d17989c13ae9a23d44d1925a306c4470fb1fb5821cae55fef8de9dff469c3a",
       "source": "nx789j-hakios-ios26@92b5132c22240d8662f24ece4df5a3ba10f95bf9/userland/redmagic_control/RedMagicControl.m",
       "source_vs_v76": "different-or-new"
     },
@@ -1771,7 +1772,8 @@
       "source_vs_v76": "different-or-new"
     },
     "userland/redmagic_control/rw_gamespace_core.h": {
-      "sha256": "2aac2722d48ba6045fa3082f18d9dc0e0ba7f749adc06c0afc12f2921770e801",
+      "before_edit_sha256": "2aac2722d48ba6045fa3082f18d9dc0e0ba7f749adc06c0afc12f2921770e801",
+      "sha256": "2380dd6e7a420e0e85ef7ae1b82ab41ddb860fd767ffc3fb667363e5df3787da",
       "source": "nx789j-hakios-ios26@92b5132c22240d8662f24ece4df5a3ba10f95bf9/userland/redmagic_control/rw_gamespace_core.h",
       "source_vs_v76": "different-or-new"
     },

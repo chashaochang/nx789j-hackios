@@ -109,7 +109,30 @@ typedef struct {
 	int      game_pace_band;      /* 0/30/60/90/120 */
 	int      game_pace_cap_mhz;   /* 0 or active MHz ceiling */
 	uint64_t game_pace_ddr_saved; /* DDR peak relax ticks */
+
+	bool     trig_valid;
+	int      trig_ready;          /* 0/1 (hw.nx789j_triggers_stats) */
+	int      trig_en;             /* 0/1 */
+	int      trig_mode;           /* 1=Active, 2=Sleep */
+	int      trig_sar0_ok;        /* 0/1 */
+	int      trig_sar1_ok;        /* 0/1 */
+	int      trig_l_diff;
+	int      trig_r_diff;
+	uint32_t trig_l_pr;
+	uint32_t trig_r_pr;
+	uint32_t trig_lx;
+	uint32_t trig_ly;
+	uint32_t trig_rx;
+	uint32_t trig_ry;
+	uint32_t trig_aot;
 } rw_gs_dock_telem_t;
+
+#define RW_GS_TRIG_FB_W 1216u
+#define RW_GS_TRIG_FB_H 2688u
+#define RW_GS_TRIG_DEF_LX 260u
+#define RW_GS_TRIG_DEF_LY 520u
+#define RW_GS_TRIG_DEF_RX 260u
+#define RW_GS_TRIG_DEF_RY 2168u
 
 typedef enum {
 	RW_GS_SW_NONE  = 0,
@@ -771,6 +794,11 @@ rw_gs_dock_init(rw_gs_dock_telem_t *d)
 	d->therm_soc_dc = -2730;
 	d->therm_gpu_dc = -2730;
 	d->game_pace_en = 1;
+	d->trig_mode = 2;
+	d->trig_lx = RW_GS_TRIG_DEF_LX;
+	d->trig_ly = RW_GS_TRIG_DEF_LY;
+	d->trig_rx = RW_GS_TRIG_DEF_RX;
+	d->trig_ry = RW_GS_TRIG_DEF_RY;
 }
 
 static inline void
@@ -923,6 +951,177 @@ rw_gs_parse_game_pace_w73_stats(const char *s, rw_gs_dock_telem_t *d)
 	d->game_pace_valid = false;
 	rw_ctrl_iter_kv(s, rw_gs_game_pace_w73_cb, d);
 	return d->game_pace_valid;
+}
+
+/* ---- W38 AW96205 Dual Shoulder Triggers Telemetry & Mapping Math ------------------------------ */
+
+static inline bool
+rw_gs_trig_parse_sub_kv_int(const char *start, const char *end, const char *key, int *out)
+{
+	size_t klen = strlen(key);
+	const char *p = start;
+
+	while (p < end && (size_t)(end - p) > klen) {
+		if ((p == start || p[-1] == '(' || p[-1] == ',') &&
+		    strncmp(p, key, klen) == 0 && p[klen] == '=') {
+			const char *v = p + klen + 1;
+			char tmp[32];
+			size_t n = 0u;
+			while (v + n < end && v[n] != ',' && v[n] != ')' && n + 1u < sizeof(tmp)) {
+				tmp[n] = v[n];
+				n++;
+			}
+			tmp[n] = '\0';
+			int32_t parsed = 0;
+			if (rw_ctrl_parse_i32(tmp, &parsed)) {
+				*out = (int)parsed;
+				return true;
+			}
+			return false;
+		}
+		p++;
+	}
+	return false;
+}
+
+static inline void
+rw_gs_trig_parse_sar_blob(const char *v, int *ok_out, uint32_t *pr_out, int *diff_out)
+{
+	const char *lp = strchr(v, '(');
+	const char *rp = (lp != NULL) ? strchr(lp, ')') : NULL;
+	int tmp = 0;
+
+	if (lp == NULL || rp == NULL || rp <= lp) return;
+	if (rw_gs_trig_parse_sub_kv_int(lp + 1, rp, "ok", &tmp)) {
+		*ok_out = tmp ? 1 : 0;
+	}
+	if (rw_gs_trig_parse_sub_kv_int(lp + 1, rp, "pr", &tmp) && tmp >= 0) {
+		*pr_out = (uint32_t)tmp;
+	}
+	if (rw_gs_trig_parse_sub_kv_int(lp + 1, rp, "diff", &tmp)) {
+		*diff_out = tmp;
+	}
+}
+
+static inline bool
+rw_gs_trig_parse_map_str(const char *v, uint32_t *lx, uint32_t *ly, uint32_t *rx, uint32_t *ry)
+{
+	unsigned long vals[4] = {0, 0, 0, 0};
+	const char *p = v;
+
+	if (v == NULL || lx == NULL || ly == NULL || rx == NULL || ry == NULL) return false;
+	for (int i = 0; i < 4; i++) {
+		char *end = NULL;
+		if (*p < '0' || *p > '9') return false;
+		vals[i] = strtoul(p, &end, 10);
+		if (end == p) return false;
+		if (i < 3) {
+			if (*end != ',') return false;
+			p = end + 1;
+		} else {
+			if (*end != '\0') return false;
+		}
+	}
+	if (vals[0] >= RW_GS_TRIG_FB_W) vals[0] = RW_GS_TRIG_FB_W - 1u;
+	if (vals[1] >= RW_GS_TRIG_FB_H) vals[1] = RW_GS_TRIG_FB_H - 1u;
+	if (vals[2] >= RW_GS_TRIG_FB_W) vals[2] = RW_GS_TRIG_FB_W - 1u;
+	if (vals[3] >= RW_GS_TRIG_FB_H) vals[3] = RW_GS_TRIG_FB_H - 1u;
+	*lx = (uint32_t)vals[0];
+	*ly = (uint32_t)vals[1];
+	*rx = (uint32_t)vals[2];
+	*ry = (uint32_t)vals[3];
+	return true;
+}
+
+static inline void
+rw_gs_triggers_cb(const char *k, const char *v, void *ctx)
+{
+	rw_gs_dock_telem_t *d = (rw_gs_dock_telem_t *)ctx;
+	int32_t iv = 0;
+
+	if (strcmp(k, "ready") == 0 && rw_ctrl_parse_i32(v, &iv)) {
+		d->trig_ready = iv ? 1 : 0;
+		d->trig_valid = true;
+	} else if (strcmp(k, "en") == 0 && rw_ctrl_parse_i32(v, &iv)) {
+		d->trig_en = iv ? 1 : 0;
+	} else if (strcmp(k, "mode") == 0 && rw_ctrl_parse_i32(v, &iv)) {
+		d->trig_mode = (int)iv;
+	} else if (strcmp(k, "sar0") == 0) {
+		rw_gs_trig_parse_sar_blob(v, &d->trig_sar0_ok, &d->trig_l_pr, &d->trig_l_diff);
+		d->trig_valid = true;
+	} else if (strcmp(k, "sar1") == 0) {
+		rw_gs_trig_parse_sar_blob(v, &d->trig_sar1_ok, &d->trig_r_pr, &d->trig_r_diff);
+		d->trig_valid = true;
+	} else if (strcmp(k, "map") == 0) {
+		(void)rw_gs_trig_parse_map_str(v, &d->trig_lx, &d->trig_ly, &d->trig_rx, &d->trig_ry);
+	} else if (strcmp(k, "aot") == 0 && rw_ctrl_parse_i32(v, &iv) && iv >= 0) {
+		d->trig_aot = (uint32_t)iv;
+	}
+}
+
+static inline bool
+rw_gs_parse_triggers_stats(const char *s, rw_gs_dock_telem_t *d)
+{
+	if (s == NULL || d == NULL) return false;
+	d->trig_valid = false;
+	rw_ctrl_iter_kv(s, rw_gs_triggers_cb, d);
+	return d->trig_valid;
+}
+
+/*
+ * Standard RedMagic landscape orientation:
+ *   - Earpiece on LEFT (u = 0.0 -> py = 0)
+ *   - USB-C on RIGHT   (u = 1.0 -> py = 2687)
+ *   - Triggers on TOP  (v = 0.0 -> px = 1215)
+ *   - Bottom edge      (v = 1.0 -> px = 0)
+ */
+static inline void
+rw_gs_trig_px_to_land(uint32_t px, uint32_t py, double *out_u, double *out_v)
+{
+	double cx = (px >= RW_GS_TRIG_FB_W) ? (double)(RW_GS_TRIG_FB_W - 1u) : (double)px;
+	double cy = (py >= RW_GS_TRIG_FB_H) ? (double)(RW_GS_TRIG_FB_H - 1u) : (double)py;
+	if (out_u != NULL) *out_u = cy / (double)(RW_GS_TRIG_FB_H - 1u);
+	if (out_v != NULL) *out_v = 1.0 - (cx / (double)(RW_GS_TRIG_FB_W - 1u));
+}
+
+static inline void
+rw_gs_trig_land_to_px(double u, double v, uint32_t *out_px, uint32_t *out_py)
+{
+	if (!rw_gs_is_finite(u)) u = 0.5;
+	if (!rw_gs_is_finite(v)) v = 0.5;
+	if (u < 0.0) u = 0.0;
+	if (u > 1.0) u = 1.0;
+	if (v < 0.0) v = 0.0;
+	if (v > 1.0) v = 1.0;
+	uint32_t px = (uint32_t)((1.0 - v) * (double)(RW_GS_TRIG_FB_W - 1u) + 0.5);
+	uint32_t py = (uint32_t)(u * (double)(RW_GS_TRIG_FB_H - 1u) + 0.5);
+	if (px >= RW_GS_TRIG_FB_W) px = RW_GS_TRIG_FB_W - 1u;
+	if (py >= RW_GS_TRIG_FB_H) py = RW_GS_TRIG_FB_H - 1u;
+	if (out_px != NULL) *out_px = px;
+	if (out_py != NULL) *out_py = py;
+}
+
+static inline void
+rw_gs_trig_preset_coords(int preset, uint32_t *lx, uint32_t *ly, uint32_t *rx, uint32_t *ry)
+{
+	uint32_t a, b, c, d;
+	switch (preset) {
+	case 1: /* FPS ADS / Fire (upper-left / upper-right) */
+		a = 950u; b = 480u; c = 950u; d = 2210u;
+		break;
+	case 2: /* MOBA Skill / Attack */
+		a = 360u; b = 420u; c = 310u; d = 2280u;
+		break;
+	case 0:
+	default: /* Default bottom thumb zones */
+		a = RW_GS_TRIG_DEF_LX; b = RW_GS_TRIG_DEF_LY;
+		c = RW_GS_TRIG_DEF_RX; d = RW_GS_TRIG_DEF_RY;
+		break;
+	}
+	if (lx != NULL) *lx = a;
+	if (ly != NULL) *ly = b;
+	if (rx != NULL) *rx = c;
+	if (ry != NULL) *ry = d;
 }
 
 /* ---- Physical Red Switch State Machine -------------------------------------------------------- */

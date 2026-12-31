@@ -19,6 +19,9 @@
 
 ## 更新说明
 
+- **2026-12-31（Wave 12：游戏空间可视化 520 Hz 双触控肩键映射 UI — 已部署验收）**：
+  - 在 `userland/redmagic_control/rw_gamespace_core.h` 新增 `hw.nx789j_triggers_stats` 遥测解析（`rw_gs_parse_triggers_stats`）、横屏画布 ↔ 竖屏帧缓冲双向坐标投射（`rw_gs_trig_px_to_land` / `rw_gs_trig_land_to_px`）与 3 套预设（默认 / FPS 射瞄 / MOBA 技能），并在 `scripts/kernel/test_gamespace_host.py` 补充 clang/gcc ASan+UBSan 双向往返与越界钳位单测（全绿）。
+  - 在 `RedMagicControl.m` 新增纯 UIKit/CoreGraphics 拖拽映射页 `RMCTriggerMapperViewController`（`2688:1216` 等比烟熏碳纤维画布、`L` 红 / `R` 青双准星拖拽、实时 `px`/`diff` 遥测、休眠/520 Hz 激活切换与一键 AOT 校准），同步接入竞技空间大厅抽屉（`520Hz 双肩键` 行）与「游戏空间」主页卡片（零 `PrivateFrameworks`，`-Wall -Wextra -Werror` 实签部署，保留 `.bak_w11` 回滚）。真机已完成 `triggers-map` 往返读写与全子系统健康校验（`dasd runs=24` 零重启、`0` `.ips` 崩溃）。
 - **2026-12-31（Wave 11：续航与发热第一波实机优化 — 已真机验收，零刷机）**：
   - 基于 3 h 10 m 实机功耗与唤醒遥测，启用 6 项可一键回退（`/var/jb/.*` 哨兵）的省电控温策略并持久化至 `/private/var/hakios/wave40/boot_apply.sh`（同步 `/private/var/hakios/boot_apply.sh`）：
     - `hw.nx789j_gpu_active_floor=5`（`7 -> 5`，443 MHz SVS 取代 607 MHz NOM）与 `hw.nx789j_touch_hold_decay=1`；

@@ -804,6 +804,9 @@ rmc_section_eyebrow(NSString *text)
 		if (rmc_read_sysctl_str("hw.nx789j_game_pace_stats", buf, sizeof(buf))) {
 			(void)rw_gs_parse_game_pace_w73_stats(buf, &dockSnap);
 		}
+		if (rmc_read_sysctl_str("hw.nx789j_triggers_stats", buf, sizeof(buf))) {
+			(void)rw_gs_parse_triggers_stats(buf, &dockSnap);
+		}
 
 		dispatch_async(dispatch_get_main_queue(), ^{
 			__strong typeof(self) ss = weakSelf;
@@ -5110,6 +5113,415 @@ gs5_hexagon_path(CGRect r)
 
 @end
 
+/* ---- Visual 520Hz Dual Shoulder-Trigger Mapper (AW96205) -------------------------------------- */
+
+@interface RMCTriggerCanvasView : UIView
+@property (nonatomic, assign) CGFloat leftU;
+@property (nonatomic, assign) CGFloat leftV;
+@property (nonatomic, assign) CGFloat rightU;
+@property (nonatomic, assign) CGFloat rightV;
+@property (nonatomic, copy) void (^onCoordsChanged)(CGFloat lu, CGFloat lv, CGFloat ru, CGFloat rv);
+@end
+
+@implementation RMCTriggerCanvasView {
+	UIView *_leftKnob;
+	UIView *_rightKnob;
+	UILabel *_earLabel;
+	UILabel *_usbLabel;
+	UILabel *_lEdgeLbl;
+	UILabel *_rEdgeLbl;
+}
+
+- (UIView *)_makeReticle:(NSString *)title color:(UIColor *)accent tag:(NSInteger)tag
+{
+	CGFloat sz = 54.0;
+	UIView *v = [[UIView alloc] initWithFrame:CGRectMake(0, 0, sz, sz)];
+	v.tag = tag;
+	v.backgroundColor = [accent colorWithAlphaComponent:0.18];
+	v.layer.cornerRadius = sz * 0.5;
+	v.layer.borderWidth = 2.0;
+	v.layer.borderColor = [accent colorWithAlphaComponent:0.95].CGColor;
+	v.layer.shadowColor = accent.CGColor;
+	v.layer.shadowRadius = 8.0;
+	v.layer.shadowOpacity = 0.45f;
+	v.layer.shadowOffset = CGSizeZero;
+
+	UIView *hLine = [[UIView alloc] initWithFrame:CGRectMake(6.0, sz * 0.5 - 0.5, sz - 12.0, 1.0)];
+	hLine.backgroundColor = [accent colorWithAlphaComponent:0.55];
+	hLine.userInteractionEnabled = NO;
+	[v addSubview:hLine];
+
+	UIView *vLine = [[UIView alloc] initWithFrame:CGRectMake(sz * 0.5 - 0.5, 6.0, 1.0, sz - 12.0)];
+	vLine.backgroundColor = [accent colorWithAlphaComponent:0.55];
+	vLine.userInteractionEnabled = NO;
+	[v addSubview:vLine];
+
+	UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(sz * 0.5 - 12.0, sz * 0.5 - 12.0, 24.0, 24.0)];
+	lbl.text = title;
+	lbl.textAlignment = NSTextAlignmentCenter;
+	lbl.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightBlack];
+	lbl.textColor = [UIColor whiteColor];
+	lbl.backgroundColor = [gs5_obsidian() colorWithAlphaComponent:0.86];
+	lbl.layer.cornerRadius = 12.0;
+	lbl.layer.masksToBounds = YES;
+	lbl.layer.borderWidth = 1.0;
+	lbl.layer.borderColor = [accent colorWithAlphaComponent:0.90].CGColor;
+	lbl.userInteractionEnabled = NO;
+	[v addSubview:lbl];
+
+	UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(_handlePan:)];
+	pan.maximumNumberOfTouches = 1;
+	[v addGestureRecognizer:pan];
+	return v;
+}
+
+- (instancetype)initWithFrame:(CGRect)frame
+{
+	self = [super initWithFrame:frame];
+	if (self) {
+		self.backgroundColor = [UIColor colorWithRed:0.045 green:0.050 blue:0.068 alpha:0.96];
+		self.layer.cornerRadius = 18.0;
+		self.layer.borderWidth = 1.2;
+		self.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.20].CGColor;
+		self.clipsToBounds = YES;
+
+		UIColor *rAccent = [UIColor colorWithRed:0.12 green:0.74 blue:0.86 alpha:1.0];
+		_leftKnob = [self _makeReticle:@"L" color:gs5_crimson_rim() tag:0];
+		_rightKnob = [self _makeReticle:@"R" color:rAccent tag:1];
+		[self addSubview:_leftKnob];
+		[self addSubview:_rightKnob];
+
+		_earLabel = [[UILabel alloc] init];
+		_earLabel.text = @"听筒";
+		_earLabel.font = [UIFont systemFontOfSize:9.5 weight:UIFontWeightMedium];
+		_earLabel.textColor = gs5_text_dim();
+		[self addSubview:_earLabel];
+
+		_usbLabel = [[UILabel alloc] init];
+		_usbLabel.text = @"USB-C";
+		_usbLabel.font = [UIFont systemFontOfSize:9.5 weight:UIFontWeightMedium];
+		_usbLabel.textColor = gs5_text_dim();
+		_usbLabel.textAlignment = NSTextAlignmentRight;
+		[self addSubview:_usbLabel];
+
+		_lEdgeLbl = [[UILabel alloc] init];
+		_lEdgeLbl.text = @"▲ L 肩键 (sar0)";
+		_lEdgeLbl.font = [UIFont monospacedDigitSystemFontOfSize:10.0 weight:UIFontWeightSemibold];
+		_lEdgeLbl.textColor = gs5_crimson_rim();
+		[self addSubview:_lEdgeLbl];
+
+		_rEdgeLbl = [[UILabel alloc] init];
+		_rEdgeLbl.text = @"▲ R 肩键 (sar1)";
+		_rEdgeLbl.font = [UIFont monospacedDigitSystemFontOfSize:10.0 weight:UIFontWeightSemibold];
+		_rEdgeLbl.textColor = rAccent;
+		_rEdgeLbl.textAlignment = NSTextAlignmentRight;
+		[self addSubview:_rEdgeLbl];
+
+		_leftU = 0.20; _leftV = 0.78;
+		_rightU = 0.80; _rightV = 0.78;
+	}
+	return self;
+}
+
+- (void)drawRect:(CGRect)rect
+{
+	CGContextRef ctx = UIGraphicsGetCurrentContext();
+	if (ctx == NULL) return;
+	CGContextSetStrokeColorWithColor(ctx, [UIColor colorWithWhite:1.0 alpha:0.06].CGColor);
+	CGContextSetLineWidth(ctx, 0.75);
+	for (int i = 1; i < 8; i++) {
+		CGFloat x = rect.size.width * ((CGFloat)i / 8.0);
+		CGContextMoveToPoint(ctx, x, 0.0);
+		CGContextAddLineToPoint(ctx, x, rect.size.height);
+	}
+	for (int j = 1; j < 4; j++) {
+		CGFloat y = rect.size.height * ((CGFloat)j / 4.0);
+		CGContextMoveToPoint(ctx, 0.0, y);
+		CGContextAddLineToPoint(ctx, rect.size.width, y);
+	}
+	CGContextStrokePath(ctx);
+
+	CGContextSetStrokeColorWithColor(ctx, [UIColor colorWithWhite:1.0 alpha:0.12].CGColor);
+	CGFloat midX = rect.size.width * 0.5;
+	CGFloat midY = rect.size.height * 0.5;
+	CGContextMoveToPoint(ctx, midX - 10.0, midY);
+	CGContextAddLineToPoint(ctx, midX + 10.0, midY);
+	CGContextMoveToPoint(ctx, midX, midY - 10.0);
+	CGContextAddLineToPoint(ctx, midX, midY + 10.0);
+	CGContextStrokePath(ctx);
+}
+
+- (void)layoutSubviews
+{
+	[super layoutSubviews];
+	CGFloat w = self.bounds.size.width;
+	CGFloat h = self.bounds.size.height;
+	if (w < 40.0 || h < 40.0) return;
+	_lEdgeLbl.frame = CGRectMake(14.0, 6.0, 130.0, 14.0);
+	_rEdgeLbl.frame = CGRectMake(w - 144.0, 6.0, 130.0, 14.0);
+	_earLabel.frame = CGRectMake(10.0, h * 0.5 - 7.0, 44.0, 14.0);
+	_usbLabel.frame = CGRectMake(w - 54.0, h * 0.5 - 7.0, 44.0, 14.0);
+	_leftKnob.center = CGPointMake(_leftU * w, _leftV * h);
+	_rightKnob.center = CGPointMake(_rightU * w, _rightV * h);
+}
+
+- (void)_handlePan:(UIPanGestureRecognizer *)pan
+{
+	CGFloat w = self.bounds.size.width;
+	CGFloat h = self.bounds.size.height;
+	if (w < 20.0 || h < 20.0) return;
+	UIView *knob = pan.view;
+	CGPoint pt = [pan locationInView:self];
+	CGFloat u = MIN(MAX(pt.x / w, 0.04), 0.96);
+	CGFloat v = MIN(MAX(pt.y / h, 0.08), 0.92);
+	if (knob.tag == 0) {
+		_leftU = u; _leftV = v;
+	} else {
+		_rightU = u; _rightV = v;
+	}
+	knob.center = CGPointMake(u * w, v * h);
+	if (pan.state == UIGestureRecognizerStateBegan) {
+		rmc_haptic(UIImpactFeedbackStyleLight);
+	}
+	if (self.onCoordsChanged) {
+		self.onCoordsChanged(_leftU, _leftV, _rightU, _rightV);
+	}
+}
+
+@end
+
+@interface RMCTriggerMapperViewController : UIViewController
+@property (nonatomic, assign) BOOL landscapeMode;
+@property (nonatomic, copy) void (^onSaved)(void);
+@end
+
+@implementation RMCTriggerMapperViewController {
+	UILabel *_titleLbl;
+	UILabel *_statusLbl;
+	UIButton *_cancelBtn;
+	UIButton *_saveBtn;
+	RMCTriggerCanvasView *_canvas;
+	UILabel *_coordLbl;
+	NSArray<GS5GlassButton *> *_presetBtns;
+	GS5GlassButton *_enableBtn;
+	GS5GlassButton *_aotBtn;
+	uint32_t _lx, _ly, _rx, _ry;
+	BOOL _en;
+}
+
+- (UIInterfaceOrientationMask)supportedInterfaceOrientations
+{
+	return self.landscapeMode ? UIInterfaceOrientationMaskLandscape : UIInterfaceOrientationMaskPortrait;
+}
+
+- (BOOL)prefersStatusBarHidden { return self.landscapeMode; }
+
+- (void)viewDidLoad
+{
+	[super viewDidLoad];
+	self.view.backgroundColor = gs5_obsidian();
+
+	rw_gs_dock_telem_t d = [RMCDataStore shared].dockTelem;
+	_lx = d.trig_valid ? d.trig_lx : RW_GS_TRIG_DEF_LX;
+	_ly = d.trig_valid ? d.trig_ly : RW_GS_TRIG_DEF_LY;
+	_rx = d.trig_valid ? d.trig_rx : RW_GS_TRIG_DEF_RX;
+	_ry = d.trig_valid ? d.trig_ry : RW_GS_TRIG_DEF_RY;
+	_en = (d.trig_en != 0);
+
+	_titleLbl = [[UILabel alloc] init];
+	_titleLbl.text = @"520Hz 双触控肩键映射";
+	_titleLbl.font = [UIFont systemFontOfSize:17.0 weight:UIFontWeightBold];
+	_titleLbl.textColor = gs5_text_hi();
+	[self.view addSubview:_titleLbl];
+
+	_statusLbl = [[UILabel alloc] init];
+	_statusLbl.font = [UIFont monospacedDigitSystemFontOfSize:11.0 weight:UIFontWeightMedium];
+	_statusLbl.textColor = gs5_text_mid();
+	[self.view addSubview:_statusLbl];
+
+	_cancelBtn = rmc_make_glass_button(@"取消", nil, 13.5, NO, gs5_text_mid(), nil, 16.0, NO, UIControlContentHorizontalAlignmentCenter);
+	[_cancelBtn addTarget:self action:@selector(_cancelTap) forControlEvents:UIControlEventTouchUpInside];
+	[self.view addSubview:_cancelBtn];
+
+	_saveBtn = rmc_make_glass_button(@"保存映射", nil, 13.5, YES, [UIColor whiteColor], rmc_crimson(), 16.0, YES, UIControlContentHorizontalAlignmentCenter);
+	[_saveBtn addTarget:self action:@selector(_saveTap) forControlEvents:UIControlEventTouchUpInside];
+	[self.view addSubview:_saveBtn];
+
+	_canvas = [[RMCTriggerCanvasView alloc] init];
+	__weak typeof(self) weakSelf = self;
+	_canvas.onCoordsChanged = ^(CGFloat lu, CGFloat lv, CGFloat ru, CGFloat rv) {
+		__strong typeof(self) ss = weakSelf;
+		if (!ss) return;
+		rw_gs_trig_land_to_px((double)lu, (double)lv, &ss->_lx, &ss->_ly);
+		rw_gs_trig_land_to_px((double)ru, (double)rv, &ss->_rx, &ss->_ry);
+		[ss _updateLabels];
+	};
+	[self.view addSubview:_canvas];
+
+	_coordLbl = [[UILabel alloc] init];
+	_coordLbl.font = [UIFont monospacedDigitSystemFontOfSize:11.5 weight:UIFontWeightMedium];
+	_coordLbl.textColor = gs5_text_mid();
+	_coordLbl.textAlignment = NSTextAlignmentCenter;
+	[self.view addSubview:_coordLbl];
+
+	NSArray<NSString *> *pTitles = @[@"默认", @"FPS 射瞄", @"MOBA 技能"];
+	NSMutableArray<GS5GlassButton *> *pb = [NSMutableArray array];
+	for (NSUInteger i = 0; i < pTitles.count; i++) {
+		GS5GlassButton *b = [[GS5GlassButton alloc] init];
+		b.tag = (NSInteger)i;
+		[b setCutTL:6.0 tr:2.0 br:6.0 bl:2.0];
+		[b setTitle:pTitles[i] fontSize:11.5 icon:nil];
+		[b addTarget:self action:@selector(_presetTap:) forControlEvents:UIControlEventTouchUpInside];
+		[self.view addSubview:b];
+		[pb addObject:b];
+	}
+	_presetBtns = pb;
+
+	_enableBtn = [[GS5GlassButton alloc] init];
+	[_enableBtn setCutTL:6.0 tr:2.0 br:6.0 bl:2.0];
+	[_enableBtn addTarget:self action:@selector(_toggleEnableTap) forControlEvents:UIControlEventTouchUpInside];
+	[self.view addSubview:_enableBtn];
+
+	_aotBtn = [[GS5GlassButton alloc] init];
+	[_aotBtn setCutTL:6.0 tr:2.0 br:6.0 bl:2.0];
+	[_aotBtn setTitle:@"一键 AOT 校准" fontSize:11.5 icon:nil];
+	[_aotBtn addTarget:self action:@selector(_aotTap) forControlEvents:UIControlEventTouchUpInside];
+	[self.view addSubview:_aotBtn];
+
+	[self _applyCoordsToCanvas];
+	[self _updateLabels];
+	[[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(_updateLabels) name:kRMCDataUpdated object:nil];
+}
+
+- (void)dealloc
+{
+	[[NSNotificationCenter defaultCenter] removeObserver:self];
+}
+
+- (void)_applyCoordsToCanvas
+{
+	double lu = 0.2, lv = 0.78, ru = 0.8, rv = 0.78;
+	rw_gs_trig_px_to_land(_lx, _ly, &lu, &lv);
+	rw_gs_trig_px_to_land(_rx, _ry, &ru, &rv);
+	_canvas.leftU = (CGFloat)lu;
+	_canvas.leftV = (CGFloat)lv;
+	_canvas.rightU = (CGFloat)ru;
+	_canvas.rightV = (CGFloat)rv;
+	[_canvas setNeedsLayout];
+}
+
+- (void)_updateLabels
+{
+	rw_gs_dock_telem_t d = [RMCDataStore shared].dockTelem;
+	NSString *chipStr = d.trig_valid
+	    ? [NSString stringWithFormat:@"AW96205  L%@  R%@  ·  %@",
+	        d.trig_sar0_ok ? @"✓" : @"×",
+	        d.trig_sar1_ok ? @"✓" : @"×",
+	        (d.trig_mode == 1) ? @"520Hz 活跃" : @"休眠待命"]
+	    : @"等待内核驱动响应";
+	_statusLbl.text = chipStr;
+	_coordLbl.text = [NSString stringWithFormat:@"L (%u, %u) diff=%d   ·   R (%u, %u) diff=%d   ·   拖动圆环映射游戏按键",
+	    _lx, _ly, d.trig_l_diff, _rx, _ry, d.trig_r_diff];
+	_en = d.trig_valid ? (d.trig_en != 0) : _en;
+	[_enableBtn setTitle:(_en ? @"肩键: 已激活" : @"肩键: 休眠") fontSize:11.5 icon:nil];
+	_enableBtn.active = _en;
+}
+
+- (void)viewDidLayoutSubviews
+{
+	[super viewDidLayoutSubviews];
+	CGRect b = self.view.bounds;
+	UIEdgeInsets sa = self.view.safeAreaInsets;
+	CGFloat padX = MAX(18.0, MAX(sa.left, sa.right) + 8.0);
+	CGFloat topY = MAX(12.0, sa.top + 6.0);
+	CGFloat botY = MAX(14.0, sa.bottom + 8.0);
+	CGFloat availW = b.size.width - padX * 2.0;
+
+	_cancelBtn.frame = CGRectMake(padX, topY, 68.0, 34.0);
+	_saveBtn.frame = CGRectMake(b.size.width - padX - 88.0, topY, 88.0, 34.0);
+	_titleLbl.frame = CGRectMake(padX + 78.0, topY - 2.0, MAX(120.0, availW - 176.0), 21.0);
+	_statusLbl.frame = CGRectMake(padX + 78.0, topY + 18.0, MAX(120.0, availW - 176.0), 15.0);
+
+	CGFloat ctrlH = 34.0;
+	CGFloat coordH = 18.0;
+	CGFloat canvasTop = topY + 46.0;
+	CGFloat canvasMaxH = MAX(100.0, b.size.height - canvasTop - botY - ctrlH - coordH - 22.0);
+	CGFloat aspect = (CGFloat)RW_GS_TRIG_FB_H / (CGFloat)RW_GS_TRIG_FB_W;
+	CGFloat cw = availW;
+	CGFloat ch = cw / aspect;
+	if (ch > canvasMaxH) {
+		ch = canvasMaxH;
+		cw = ch * aspect;
+	}
+	_canvas.frame = CGRectMake((b.size.width - cw) * 0.5, canvasTop + (canvasMaxH - ch) * 0.5, cw, ch);
+
+	CGFloat coordY = CGRectGetMaxY(_canvas.frame) + 8.0;
+	_coordLbl.frame = CGRectMake(padX, coordY, availW, coordH);
+
+	CGFloat rowY = b.size.height - botY - ctrlH;
+	CGFloat gap = 6.0;
+	NSInteger count = 5;
+	CGFloat bw = (availW - gap * (count - 1)) / (CGFloat)count;
+	for (NSUInteger i = 0; i < _presetBtns.count; i++) {
+		_presetBtns[i].frame = CGRectMake(padX + i * (bw + gap), rowY, bw, ctrlH);
+	}
+	_enableBtn.frame = CGRectMake(padX + 3 * (bw + gap), rowY, bw, ctrlH);
+	_aotBtn.frame = CGRectMake(padX + 4 * (bw + gap), rowY, bw, ctrlH);
+}
+
+- (void)_presetTap:(GS5GlassButton *)sender
+{
+	rmc_haptic(UIImpactFeedbackStyleLight);
+	rw_gs_trig_preset_coords((int)sender.tag, &_lx, &_ly, &_rx, &_ry);
+	[self _applyCoordsToCanvas];
+	[self _updateLabels];
+}
+
+- (void)_toggleEnableTap
+{
+	rmc_haptic(UIImpactFeedbackStyleMedium);
+	_en = !_en;
+	[_enableBtn setTitle:(_en ? @"肩键: 已激活" : @"肩键: 休眠") fontSize:11.5 icon:nil];
+	_enableBtn.active = _en;
+	[[RMCDataStore shared] runRawCtlArgs:@[@"triggers-enable", _en ? @"1" : @"0"] completion:^(int rc) {
+		(void)rc;
+		[[RMCDataStore shared] refreshNow];
+	}];
+}
+
+- (void)_aotTap
+{
+	rmc_haptic(UIImpactFeedbackStyleMedium);
+	[[RMCDataStore shared] runRawCtlArgs:@[@"triggers-aot"] completion:^(int rc) {
+		(void)rc;
+		[[RMCDataStore shared] refreshNow];
+	}];
+}
+
+- (void)_cancelTap
+{
+	[self dismissViewControllerAnimated:YES completion:nil];
+}
+
+- (void)_saveTap
+{
+	rmc_haptic(UIImpactFeedbackStyleHeavy);
+	NSString *mapStr = [NSString stringWithFormat:@"%u,%u,%u,%u", _lx, _ly, _rx, _ry];
+	__weak typeof(self) weakSelf = self;
+	[[RMCDataStore shared] runRawCtlArgs:@[@"triggers-map", mapStr] completion:^(int rc) {
+		(void)rc;
+		[[RMCDataStore shared] refreshNow];
+		dispatch_async(dispatch_get_main_queue(), ^{
+			__strong typeof(self) ss = weakSelf;
+			if (!ss) return;
+			if (ss.onSaved) ss.onSaved();
+			[ss dismissViewControllerAnimated:YES completion:nil];
+		});
+	}];
+}
+
+@end
+
 /* ---- Official RedMagic 10 Pro Game Space Lobby View Controller ---- */
 
 @interface RMCGameSpaceLobbyViewController : UIViewController
@@ -5173,6 +5585,7 @@ gs5_hexagon_path(CGRect r)
 	NSArray<GS5GlassButton *> *_hwLimitBtns;
 	NSArray<GS5GlassButton *> *_hwSwitchBtns;
 	NSArray<GS5GlassButton *> *_hwRgbBtns;
+	NSArray<GS5GlassButton *> *_hwTriggerBtns;
 
 	/* Bottom Trapezoid Dock + 3 Icon-Only Hex Quick Toggles */
 	GS5TrapezoidDock *_trapDock;
@@ -5942,13 +6355,14 @@ gs5_hexagon_path(CGRect r)
 	_hwLimitBtns  = [self _makeHwRow:@"充电上限"     options:@[@"不限", @"80%", @"90%"]                action:@selector(_hwLimitTap:)  y:&y width:w];
 	_hwSwitchBtns = [self _makeHwRow:@"侧边物理红键" options:@[@"竞技空间", @"静音模式"]               action:@selector(_hwSwitchTap:) y:&y width:w];
 	_hwRgbBtns    = [self _makeHwRow:@"机身光效"     options:@[@"关", @"红魔红", @"青", @"幻彩", @"流光"] action:@selector(_hwRgbTap:)  y:&y width:w];
+	_hwTriggerBtns = [self _makeHwRow:@"520Hz 双肩键" options:@[@"休眠", @"开启", @"键位映射", @"校准"]   action:@selector(_hwTriggerTap:) y:&y width:w];
 	_cubeHwContent.frame = CGRectMake(0.0, 0.0, w, y);
 	_cubeHwScroll.contentSize = CGSizeMake(w, y);
 }
 
 - (void)_relayoutHwRowsForWidth:(CGFloat)w
 {
-	NSArray<NSArray<GS5GlassButton *> *> *groups = @[_hwFanBtns, _hwHzBtns, _hwBypassBtns, _hwGamePaceBtns, _hwLowlatBtns, _hwHbmBtns, _hwLimitBtns, _hwSwitchBtns, _hwRgbBtns];
+	NSArray<NSArray<GS5GlassButton *> *> *groups = @[_hwFanBtns, _hwHzBtns, _hwBypassBtns, _hwGamePaceBtns, _hwLowlatBtns, _hwHbmBtns, _hwLimitBtns, _hwSwitchBtns, _hwRgbBtns, _hwTriggerBtns];
 	CGFloat stride = 62.0;
 	CGFloat gap = 6.0;
 	for (NSUInteger g = 0; g < groups.count; g++) {
@@ -6271,6 +6685,7 @@ gs5_hexagon_path(CGRect r)
 	for (NSUInteger i = 0; i < _hwLimitBtns.count; i++)  _hwLimitBtns[i].active  = ((NSInteger)i == limIdx);
 	for (NSUInteger i = 0; i < _hwSwitchBtns.count; i++) _hwSwitchBtns[i].active = ((NSInteger)i == swIdx);
 	for (NSUInteger i = 0; i < _hwRgbBtns.count; i++)    _hwRgbBtns[i].active    = ((NSInteger)i == rgbIdx);
+	for (NSUInteger i = 0; i < _hwTriggerBtns.count; i++) _hwTriggerBtns[i].active = ((i == 0 && !d.trig_en) || (i == 1 && d.trig_en));
 
 	/* Bottom-right 3 Hex Quick Toggles */
 	_hexBypassBtn.active = (d.bypass_active != 0 || d.bypass_mode > 0);
@@ -6461,6 +6876,37 @@ gs5_hexagon_path(CGRect r)
 	] optimisticCfg:opt];
 }
 
+- (void)_hwTriggerTap:(GS5GlassButton *)sender
+{
+	rmc_haptic(UIImpactFeedbackStyleLight);
+	if (sender.tag == 0 || sender.tag == 1) {
+		int en = (sender.tag == 1) ? 1 : 0;
+		rw_gs_dock_telem_t d = [RMCDataStore shared].dockTelem;
+		d.trig_en = en;
+		[[RMCDataStore shared] runRawCtlArgs:@[@"triggers-enable", en ? @"1" : @"0"] completion:^(int rc) {
+			(void)rc;
+			[[RMCDataStore shared] refreshNow];
+		}];
+		[self _showToast:(en ? @"双肩键 · 520Hz 激活" : @"双肩键 · 休眠")];
+	} else if (sender.tag == 2) {
+		RMCTriggerMapperViewController *vc = [[RMCTriggerMapperViewController alloc] init];
+		vc.landscapeMode = YES;
+		vc.modalPresentationStyle = UIModalPresentationFullScreen;
+		__weak typeof(self) weakSelf = self;
+		vc.onSaved = ^{
+			__strong typeof(self) ss = weakSelf;
+			if (ss) [ss _showToast:@"肩键映射已保存"];
+		};
+		[self presentViewController:vc animated:YES completion:nil];
+	} else {
+		[[RMCDataStore shared] runRawCtlArgs:@[@"triggers-aot"] completion:^(int rc) {
+			(void)rc;
+			[[RMCDataStore shared] refreshNow];
+		}];
+		[self _showToast:@"双肩键 · AOT 基线已校准"];
+	}
+}
+
 - (void)_quickBypassTap
 {
 	rw_gs_dock_telem_t d = [RMCDataStore shared].dockTelem;
@@ -6566,6 +7012,8 @@ gs5_hexagon_path(CGRect r)
 	UISwitch *_masterSw;
 	UISwitch *_autoRestoreSw;
 	UISwitch *_sliderModeSw;
+	UISwitch *_trigSw;
+	UILabel *_trigDetailLbl;
 	UIStackView *_gamesStack;
 	NSDictionary<NSString *, UIImage *> *_iconCache;
 	NSString *_renderedSig;
@@ -6730,6 +7178,65 @@ gs5_hexagon_path(CGRect r)
 	}
 	[stack addArrangedSubview:optCard];
 
+	/* 2.5 Dual 520Hz shoulder triggers cockpit card (AW96205) */
+	[stack addArrangedSubview:rmc_section_eyebrow(@"520Hz 双触控肩键（AW96205）")];
+	RMCGlassCard *trigCard = rmc_make_cockpit_card(24.0, nil);
+	UIStackView *tStack = [[UIStackView alloc] init];
+	tStack.translatesAutoresizingMaskIntoConstraints = NO;
+	tStack.axis = UILayoutConstraintAxisVertical;
+	tStack.spacing = 10.0;
+	[trigCard.contentView addSubview:tStack];
+	[NSLayoutConstraint activateConstraints:@[
+		[tStack.topAnchor constraintEqualToAnchor:trigCard.contentView.topAnchor constant:14],
+		[tStack.bottomAnchor constraintEqualToAnchor:trigCard.contentView.bottomAnchor constant:-14],
+		[tStack.leadingAnchor constraintEqualToAnchor:trigCard.contentView.leadingAnchor constant:16],
+		[tStack.trailingAnchor constraintEqualToAnchor:trigCard.contentView.trailingAnchor constant:-16],
+	]];
+	UIView *tTop = [[UIView alloc] init];
+	tTop.translatesAutoresizingMaskIntoConstraints = NO;
+	UILabel *tTitle = [[UILabel alloc] init];
+	tTitle.translatesAutoresizingMaskIntoConstraints = NO;
+	tTitle.text = @"手动激活 520Hz 双肩键";
+	tTitle.font = [UIFont systemFontOfSize:14.0 weight:UIFontWeightSemibold];
+	tTitle.textColor = [UIColor colorWithWhite:0.95 alpha:1.0];
+	_trigSw = [[UISwitch alloc] init];
+	_trigSw.translatesAutoresizingMaskIntoConstraints = NO;
+	_trigSw.onTintColor = rmc_crimson();
+	[_trigSw addTarget:self action:@selector(_trigSwitchChanged:) forControlEvents:UIControlEventValueChanged];
+	[tTop addSubview:tTitle];
+	[tTop addSubview:_trigSw];
+	[NSLayoutConstraint activateConstraints:@[
+		[tTop.heightAnchor constraintEqualToConstant:34],
+		[tTitle.leadingAnchor constraintEqualToAnchor:tTop.leadingAnchor],
+		[tTitle.centerYAnchor constraintEqualToAnchor:tTop.centerYAnchor],
+		[_trigSw.trailingAnchor constraintEqualToAnchor:tTop.trailingAnchor],
+		[_trigSw.centerYAnchor constraintEqualToAnchor:tTop.centerYAnchor],
+	]];
+	[tStack addArrangedSubview:tTop];
+
+	_trigDetailLbl = [[UILabel alloc] init];
+	_trigDetailLbl.translatesAutoresizingMaskIntoConstraints = NO;
+	_trigDetailLbl.text = @"进游戏自动激活 · 退游戏/息屏自动休眠防误触";
+	_trigDetailLbl.font = [UIFont monospacedDigitSystemFontOfSize:11.5 weight:UIFontWeightMedium];
+	_trigDetailLbl.textColor = [UIColor colorWithWhite:0.68 alpha:1.0];
+	_trigDetailLbl.numberOfLines = 0;
+	[tStack addArrangedSubview:_trigDetailLbl];
+
+	UIStackView *tBtns = [[UIStackView alloc] init];
+	tBtns.axis = UILayoutConstraintAxisHorizontal;
+	tBtns.spacing = 10.0;
+	tBtns.distribution = UIStackViewDistributionFillEqually;
+	UIButton *mapBtn = rmc_make_glass_button(@"可视化键位映射", nil, 13.5, YES, [UIColor whiteColor], rmc_crimson(), 18.0, YES, UIControlContentHorizontalAlignmentCenter);
+	[mapBtn.heightAnchor constraintEqualToConstant:38].active = YES;
+	[mapBtn addTarget:self action:@selector(_openTrigMapperTap) forControlEvents:UIControlEventTouchUpInside];
+	UIButton *calBtn = rmc_make_glass_button(@"一键 AOT 校准", nil, 13.5, NO, rmc_silver(), nil, 18.0, NO, UIControlContentHorizontalAlignmentCenter);
+	[calBtn.heightAnchor constraintEqualToConstant:38].active = YES;
+	[calBtn addTarget:self action:@selector(_trigAotTap) forControlEvents:UIControlEventTouchUpInside];
+	[tBtns addArrangedSubview:mapBtn];
+	[tBtns addArrangedSubview:calBtn];
+	[tStack addArrangedSubview:tBtns];
+	[stack addArrangedSubview:trigCard];
+
 	/* 3. Managed game cards */
 	[stack addArrangedSubview:rmc_section_eyebrow(@"已托管游戏（点击配置独立策略）")];
 	_gamesStack = [[UIStackView alloc] init];
@@ -6819,6 +7326,39 @@ gs5_hexagon_path(CGRect r)
 - (void)openAddGameModal
 {
 	[self _addGameTap];
+}
+
+- (void)_trigSwitchChanged:(UISwitch *)sender
+{
+	rmc_haptic(UIImpactFeedbackStyleLight);
+	int en = sender.isOn ? 1 : 0;
+	[[RMCDataStore shared] runRawCtlArgs:@[@"triggers-enable", en ? @"1" : @"0"] completion:^(int rc) {
+		(void)rc;
+		[[RMCDataStore shared] refreshNow];
+	}];
+}
+
+- (void)_openTrigMapperTap
+{
+	rmc_haptic(UIImpactFeedbackStyleLight);
+	RMCTriggerMapperViewController *vc = [[RMCTriggerMapperViewController alloc] init];
+	vc.landscapeMode = NO;
+	vc.modalPresentationStyle = UIModalPresentationFullScreen;
+	__weak typeof(self) weakSelf = self;
+	vc.onSaved = ^{
+		__strong typeof(self) ss = weakSelf;
+		if (ss) [ss _refreshUI];
+	};
+	[self presentViewController:vc animated:YES completion:nil];
+}
+
+- (void)_trigAotTap
+{
+	rmc_haptic(UIImpactFeedbackStyleMedium);
+	[[RMCDataStore shared] runRawCtlArgs:@[@"triggers-aot"] completion:^(int rc) {
+		(void)rc;
+		[[RMCDataStore shared] refreshNow];
+	}];
 }
 
 - (void)_addGameTap
@@ -7001,6 +7541,21 @@ gs5_hexagon_path(CGRect r)
 	}
 	if (_sliderModeSw != nil && _sliderModeSw.isOn != (gs.slider_mode == RW_SLIDER_MODE_GAMESPACE)) {
 		_sliderModeSw.on = (gs.slider_mode == RW_SLIDER_MODE_GAMESPACE);
+	}
+	rw_gs_dock_telem_t dt = [RMCDataStore shared].dockTelem;
+	if (_trigSw != nil && _trigSw.isOn != (dt.trig_en != 0)) {
+		_trigSw.on = (dt.trig_en != 0);
+	}
+	if (_trigDetailLbl != nil) {
+		if (dt.trig_valid) {
+			_trigDetailLbl.text = [NSString stringWithFormat:@"L%@ R%@ · %@ · L(%u,%u) R(%u,%u) · 校准:%u",
+			    dt.trig_sar0_ok ? @"✓" : @"×",
+			    dt.trig_sar1_ok ? @"✓" : @"×",
+			    (dt.trig_mode == 1) ? @"520Hz 活跃" : @"休眠",
+			    dt.trig_lx, dt.trig_ly, dt.trig_rx, dt.trig_ry, dt.trig_aot];
+		} else {
+			_trigDetailLbl.text = @"进游戏自动激活 · 退游戏/息屏自动休眠防误触";
+		}
 	}
 
 	if (act.active && act.bundle_id[0] != '\0') {

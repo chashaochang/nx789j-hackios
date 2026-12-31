@@ -324,6 +324,37 @@ main(void)
 	test_non_destructive_resolver();
 	test_transition_matrix();
 	test_landscape_insets();
+	{
+		rw_gs_dock_telem_t dt;
+		rw_gs_dock_init(&dt);
+		assert(dt.trig_lx == 260u && dt.trig_ly == 520u && dt.trig_rx == 260u && dt.trig_ry == 2168u);
+		assert(!rw_gs_parse_triggers_stats(NULL, &dt));
+		assert(rw_gs_parse_triggers_stats(
+		    "ready=1 en=1 dark=0 mode=1 sar0=0x20226205(ok=1,st=0,pr=7,diff=-3,err=0) "
+		    "sar1=0x20226205(ok=1,st=1,pr=12,diff=9,err=0) map=9999,5000,120,2200 aot=4", &dt));
+		assert(dt.trig_valid && dt.trig_ready == 1 && dt.trig_en == 1 && dt.trig_mode == 1);
+		assert(dt.trig_sar0_ok == 1 && dt.trig_sar1_ok == 1);
+		assert(dt.trig_l_pr == 7u && dt.trig_l_diff == -3);
+		assert(dt.trig_r_pr == 12u && dt.trig_r_diff == 9);
+		assert(dt.trig_lx == 1215u && dt.trig_ly == 2687u && dt.trig_rx == 120u && dt.trig_ry == 2200u);
+		assert(dt.trig_aot == 4u);
+		for (int p = 0; p < 3; p++) {
+			uint32_t lx, ly, rx, ry, rlx, rly, rrx, rry;
+			double u, v;
+			rw_gs_trig_preset_coords(p, &lx, &ly, &rx, &ry);
+			rw_gs_trig_px_to_land(lx, ly, &u, &v);
+			rw_gs_trig_land_to_px(u, v, &rlx, &rly);
+			assert(rlx == lx && rly == ly);
+			rw_gs_trig_px_to_land(rx, ry, &u, &v);
+			rw_gs_trig_land_to_px(u, v, &rrx, &rry);
+			assert(rrx == rx && rry == ry);
+		}
+		uint32_t cx, cy;
+		rw_gs_trig_land_to_px(-0.5, 2.0, &cx, &cy);
+		assert(cx == 0u && cy == 0u);
+		rw_gs_trig_land_to_px(1.5, -1.0, &cx, &cy);
+		assert(cx == 1215u && cy == 2687u);
+	}
 	printf("ALL_GAMESPACE_HOST_TESTS_PASSED\n");
 	return 0;
 }
