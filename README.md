@@ -19,6 +19,14 @@
 
 ## 更新说明
 
+- **2026-12-31（Wave 11：续航与发热第一波实机优化 — 已真机验收，零刷机）**：
+  - 基于 3 h 10 m 实机功耗与唤醒遥测，启用 6 项可一键回退（`/var/jb/.*` 哨兵）的省电控温策略并持久化至 `/private/var/hakios/wave40/boot_apply.sh`（同步 `/private/var/hakios/boot_apply.sh`）：
+    - `hw.nx789j_gpu_active_floor=5`（`7 -> 5`，443 MHz SVS 取代 607 MHz NOM）与 `hw.nx789j_touch_hold_decay=1`；
+    - `hw.nx789j_audio_lowlat=1`（`2 -> 1`，仅游戏活跃时开启低延迟音频）；
+    - `hw.nx789j_panel_acl=1`（RM692H5 硬件低档白底限流 `0x13`）；
+    - `hw.nx789j_nfc_ctl=0`（关闭闲置 ST21NFC 供电，`pwr=0 nci=0`）；
+    - `launchctl disable user/501/com.apple.dasd` 并把 `com.apple.duetactivityscheduler` 与 `com.apple.dasd.end-prewarm` 接入 `com.redwood.xpc-sink.plist`（冷启生效，保留 `.bak_w11_power` 备份）。
+  - 116 秒实测验收：`com.apple.dasd` **`runs = 24 -> 24`（零崩溃重启）**、`ReportCrash` `+0.00 s`、`launchd.ios` `+0.07 s`（0.06%）、`logd` `+0.02 s`、`coreauthd` `+0.00 s`、`itunesstored` `+0.01 s`，无新增 `.ips` 崩溃；`hw.nx789j_chg_bypass=2` / `hw.nx789j_game_pace=1` / `hw.nx789j_ipcc_irq=1` / `powerlogd` / 风扇 / 双肩键均保持正常。
 - **2026-12-31（`w38`：红魔 520 Hz 双触控肩键 AW96205 内核驱动与游戏空间联动 — 已真机验收）**：
   - **内核驱动 `w38`**：新增 `patches/xnu-12377/added/bsd/dev/nx789j_triggers.c`、`patches/xnu-12377/added/bsd/sys/nx789j_triggers.h` 与接线补丁 [`patches/xnu-12377/w38-aw96205-triggers.patch`](patches/xnu-12377/w38-aw96205-triggers.patch)，驱动双路 Awinic **AW96205**（`sar0 @ 0x13` 挂 `qupv3_hub_i2c8` GPIO 206/207 + SM8750 eGPIO bit-12 所有权位 + IRQ GPIO 171；`sar1 @ 0x12` 挂 `qup2_se7` GPIO 28/29 + IRQ GPIO 182；共享 `ldob9` 3.0 V via RPMh）。严格采用 16 位大端寄存器 / 32 位大端数据格式、仅放行 4 个寄存器（`0xFF10`/`0x4408`/`0x1A00`/`0x4414`）的写白名单与零 MCU Flash 擦写；开机默认休眠（`0x4408=2`，零空载唤醒），激活后进入 520 Hz 轮询（`0x4408=1` + 自动 AOT 校准 `0x1A00 |= 0xFF00`），通过独立虚拟多点触控槽位 `10`/`11` 经 `redwood_touch_inject_stamped()` 注入按键，并在禁用、息屏及关机时强制释放与休眠防卡键。真机已验：`sar0=0x20226205 (ok=1, err=0)`、`sar1=0x20226205 (ok=1, err=0)`、`aot=1 (err=0)`，编译门禁 `FP_ARITH=0 / UDIVTI3=0 / PAC_BAD=0`。
   - **游戏空间 v2 与宿主测试**：`userland/redmagic_control/rw_gamectl.c` 在 `gs-enter` 自动启用肩键、`gs-exit` / 日常恢复自动休眠，并新增 `triggers-status` / `triggers-enable` / `triggers-map` / `triggers-aot` 子命令；新增宿主 ASan+UBSan 测试 `scripts/kernel/test_nx789j_triggers_host.py` 并接入 `scripts/check_host.py`（macOS 全绿）。
