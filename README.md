@@ -19,6 +19,10 @@
 
 ## 更新说明
 
+- **2026-12-31（Wave 13.5：7 轮对抗审查缺陷全量修复 — 已部署验收）**：
+  - **P0 修复（3 项）**：① `rw-gamectl` 进入自定义肩键游戏前自动快照全局 `hw.nx789j_triggers_map` 至 `/private/var/tmp/rw_gs_saved_trig_map.state`，切换至「跟随全局/关闭」或退出游戏时自动还原并清理快照（杜绝跨游戏污染）；② 移除 `RedMagicControl.m` 中 `_trigLX > 0` / `initLX > 0` 误判，确保屏幕底边合法坐标 `px = 0` 不被重置；③ `RedwoodCallRecorder.m` 优先采信共享内存原子状态 `manual_req`/`live_state`，新增仅前台活跃态运行的 1 s 计时器及停录后 4 s 轮询落盘，解决 `rw-callrecd` 默认 2 s 休眠窗口导致的手动录音表面失灵。
+  - **P1 修复（9 项）**：扩大 `RedMagicControl.m` 列表签名缓冲 `4096 -> 8192` 并清零防未初始化读取；`rw-gamectl acl <0|1>` 同步维护 `/var/jb/.panel_acl_disabled` 冷启哨兵，并在 `RMCDataStore` 增加 `_aclSeq` 乐观状态防回弹；`perGameMode` 隐藏全局 `肩键启用`/`AOT 校准` 按钮；全部 4 个 Tab 补齐 `_visible` 守卫、缓存 `NSNumberFormatter`、移除冗余 `addSublayer`；`RedwoodCallRecorder.m` 改为串行 `_ioQueue`、无循环引用 `dispatch_source_t` 定时器、`AVAudioSessionCategoryPlayback` 与播完归零；`SwitchToAndroid/Info.plist` 移除硬编码 `Dark` 并将 `MinimumOSVersion` 升至 `26.0`（支持浅/深色自适应）。
+  - **P2 修复与卫生清理**：拒绝 15+ 字段脏行并补齐 `test_gamespace_host.py` 满载 32 游戏与 `px=0` 对抗单测；`gs-status` 输出完整 14 字段；统一机甲风格直角按钮与涡轮状态标签、游戏列表摘要补充肩键状态；`RedwoodCallRecorder.m` 改走 `rw-callrecctl delete` + 错误弹窗 + 离线置灰 + 时长缓存；`SwitchToAndroid.m` 异常路径解锁 UI 并弹错；将 `.app` 包内 7 份历史 `.bak_*` 迁移至 `/var/jb/var/backups/w13_5/`。
 - **2026-12-31（Wave 13：产品级 UI 双风格重构 + 单游戏 520 Hz 肩键映射 + OLED ACL 开关 — 已部署验收）**：
   - **系统类 App → 纯 Apple iOS 26 原生风格**（自动适配浅/深色、`UITableViewStyleInsetGrouped`、`prefersLargeTitles`、SF Symbols、零 `PrivateFrameworks`）：重写 `SwitchToAndroid.app`（`userland/switch-os/ios/SwitchToAndroid.m`）；将通话录音从 `RedMagicControl.app` 拆分为独立语音备忘录风 `RedwoodCallRecorder.app`（`userland/callrec/RedwoodCallRecorder.m` + `Info.plist` + 波形图标，底部播放条与分享导出，对齐 `rw-callrecctl` CLI 参数）。`RedwoodStoreSwitch.app` 保持原生 iOS 26 风格。
   - **红魔硬件/游戏 App → 纯红魔 OS 10 机甲电竞风格**（`RedMagicControl.app` 精简为 4 标签：`战控` / `涡轮` / `光效` / `游戏`）：移除模糊光晕与青蓝渐变，改用哑光战术黑曜石底色 `#050608` + 45° CNC 斜纹、45° 切角装甲卡片 `#0B0D12` + 钛灰描边 + `#E51D2B` 炽红切角标记、钛白/炽红双色表盘与硬朗竖条节标题。

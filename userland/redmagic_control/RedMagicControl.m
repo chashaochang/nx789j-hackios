@@ -313,49 +313,70 @@ rmc_apply_corner_config(UIView *v, CGFloat radius, BOOL capsule)
 	v.clipsToBounds = YES;
 }
 
-static UIVisualEffect *
-rmc_make_glass_effect(NSInteger style, BOOL interactive, UIColor *tint)
-{
-	Class glassCls = NSClassFromString(@"UIGlassEffect");
-	SEL factorySel = NSSelectorFromString(@"effectWithStyle:");
-	if (glassCls != Nil && [glassCls respondsToSelector:factorySel]) {
-		typedef id (*RMCGlassFactoryFn)(id, SEL, NSInteger);
-		RMCGlassFactoryFn fn = (RMCGlassFactoryFn)objc_msgSend;
-		id eff = fn(glassCls, factorySel, style);
-		if ([eff isKindOfClass:[UIVisualEffect class]]) {
-			SEL setIntSel = NSSelectorFromString(@"setInteractive:");
-			if (interactive && [eff respondsToSelector:setIntSel]) {
-				typedef void (*RMCSetBoolFn)(id, SEL, BOOL);
-				((RMCSetBoolFn)objc_msgSend)(eff, setIntSel, YES);
-			}
-			SEL setTintSel = NSSelectorFromString(@"setTintColor:");
-			if (tint != nil && [eff respondsToSelector:setTintSel]) {
-				typedef void (*RMCSetObjFn)(id, SEL, id);
-				((RMCSetObjFn)objc_msgSend)(eff, setTintSel, tint);
-			}
-			return (UIVisualEffect *)eff;
-		}
-	}
-	return [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark];
-}
-
-static UIVisualEffectView *
-rmc_make_liquid_glass_view(NSInteger style, BOOL interactive, UIColor *tint, CGFloat cornerRadius, BOOL capsule)
-{
-	UIVisualEffectView *ev = [[UIVisualEffectView alloc] initWithEffect:rmc_make_glass_effect(style, interactive, tint)];
-	ev.translatesAutoresizingMaskIntoConstraints = NO;
-	ev.userInteractionEnabled = NO;
-	ev.backgroundColor = [UIColor clearColor];
-	ev.alpha = 1.0;
-	rmc_apply_corner_config(ev, cornerRadius, capsule);
-	return ev;
-}
-
 static void
 rmc_update_glass_button(UIButton *btn, NSString *title, UIImage *image, CGFloat fontSize,
                         BOOL prominent, UIColor *fgColor, UIColor *tintColor,
                         CGFloat cornerRadius, BOOL capsule, UIControlContentHorizontalAlignment hAlign)
 {
+	/* Unified sharp RedMagic OS 10 mecha styling for titled action buttons; keep icon-only round buttons untouched. */
+	if (title != nil && title.length > 0) {
+		Class cfgCls = NSClassFromString(@"UIButtonConfiguration");
+		SEL setCfgSel = NSSelectorFromString(@"setConfiguration:");
+		if (cfgCls != Nil && [btn respondsToSelector:setCfgSel]) {
+			SEL plainSel = NSSelectorFromString(@"plainButtonConfiguration");
+			if ([cfgCls respondsToSelector:plainSel]) {
+				id cfg = ((id (*)(id, SEL))objc_msgSend)(cfgCls, plainSel);
+				if (cfg != nil) {
+					NSAttributedString *attr = [[NSAttributedString alloc] initWithString:title
+					                                                           attributes:@{
+						NSFontAttributeName: [UIFont systemFontOfSize:fontSize weight:UIFontWeightBold],
+						NSForegroundColorAttributeName: fgColor ?: [UIColor whiteColor],
+					}];
+					SEL setAttrSel = NSSelectorFromString(@"setAttributedTitle:");
+					if ([cfg respondsToSelector:setAttrSel]) {
+						((void (*)(id, SEL, id))objc_msgSend)(cfg, setAttrSel, attr);
+					}
+					if (image != nil) {
+						SEL setImgSel = NSSelectorFromString(@"setImage:");
+						if ([cfg respondsToSelector:setImgSel]) {
+							((void (*)(id, SEL, id))objc_msgSend)(cfg, setImgSel, image);
+						}
+						SEL setPadSel = NSSelectorFromString(@"setImagePadding:");
+						if ([cfg respondsToSelector:setPadSel]) {
+							((void (*)(id, SEL, CGFloat))objc_msgSend)(cfg, setPadSel, 6.0);
+						}
+					}
+					SEL setFgSel = NSSelectorFromString(@"setBaseForegroundColor:");
+					if ([cfg respondsToSelector:setFgSel]) {
+						((void (*)(id, SEL, id))objc_msgSend)(cfg, setFgSel, fgColor ?: [UIColor whiteColor]);
+					}
+					SEL setInsSel = NSSelectorFromString(@"setContentInsets:");
+					if ([cfg respondsToSelector:setInsSel]) {
+						((void (*)(id, SEL, NSDirectionalEdgeInsets))objc_msgSend)(
+						    cfg, setInsSel, NSDirectionalEdgeInsetsMake(7, 12, 7, 12));
+					}
+					((void (*)(id, SEL, id))objc_msgSend)(btn, setCfgSel, cfg);
+				}
+			}
+		} else {
+			[btn setTitle:title forState:UIControlStateNormal];
+			if (image != nil) [btn setImage:image forState:UIControlStateNormal];
+			[btn setTitleColor:fgColor ?: [UIColor whiteColor] forState:UIControlStateNormal];
+			btn.titleLabel.font = [UIFont systemFontOfSize:fontSize weight:UIFontWeightBold];
+		}
+		btn.contentHorizontalAlignment = hAlign;
+		btn.backgroundColor = prominent
+		    ? [UIColor colorWithRed:0.353 green:0.043 blue:0.071 alpha:1.0] /* #5A0B12 */
+		    : [UIColor colorWithRed:0.071 green:0.086 blue:0.118 alpha:1.0]; /* #12161E */
+		btn.layer.cornerRadius = 5.0;
+		btn.layer.cornerCurve = kCACornerCurveContinuous;
+		btn.layer.masksToBounds = YES;
+		btn.layer.borderWidth = 1.0;
+		btn.layer.borderColor = (prominent
+		    ? [UIColor colorWithRed:0.898 green:0.114 blue:0.169 alpha:0.92]
+		    : [UIColor colorWithWhite:1.0 alpha:0.16]).CGColor;
+		return;
+	}
 	Class cfgCls = NSClassFromString(@"UIButtonConfiguration");
 	SEL setCfgSel = NSSelectorFromString(@"setConfiguration:");
 	SEL factorySel = NSSelectorFromString(prominent ? @"prominentGlassButtonConfiguration" : @"glassButtonConfiguration");
@@ -519,8 +540,6 @@ rmc_chamfer_path(CGRect r, CGFloat tl, CGFloat tr, CGFloat br, CGFloat bl)
 	_notch.frame = b;
 	_notch.path = np;
 	CGPathRelease(np);
-	[self.layer addSublayer:_rim];
-	[self.layer addSublayer:_notch];
 	[CATransaction commit];
 }
 
@@ -683,6 +702,7 @@ rmc_section_eyebrow(NSString *text)
 - (void)runArgs:(NSArray<NSString *> *)args optimisticCfg:(rw_control_cfg_t)opt;
 - (void)runGameSpaceArgs:(NSArray<NSString *> *)args optimisticGs:(rw_gs_cfg_t)optGs;
 - (void)runDockArgs:(NSArray<NSString *> *)args optimisticDock:(rw_gs_dock_telem_t)optDock;
+- (void)runAclEnabled:(BOOL)on;
 - (void)runRawCtlArgs:(NSArray<NSString *> *)args completion:(void (^)(int rc))completion;
 - (void)launchGameWithBundleID:(NSString *)bundleID;
 @end
@@ -699,6 +719,7 @@ rmc_section_eyebrow(NSString *text)
 	int _panelAcl;
 	uint64_t _cmdSeq;
 	uint64_t _dockSeq;
+	uint64_t _aclSeq;
 	BOOL _polling;
 }
 
@@ -814,6 +835,7 @@ rmc_section_eyebrow(NSString *text)
 {
 	uint64_t expectedSeq = _cmdSeq;
 	uint64_t expectedDockSeq = _dockSeq;
+	uint64_t expectedAclSeq = _aclSeq;
 	__weak typeof(self) weakSelf = self;
 	dispatch_async(_ioQueue, ^{
 		rw_control_cfg_t loadedCfg;
@@ -913,7 +935,9 @@ rmc_section_eyebrow(NSString *text)
 			if (!ss) return;
 			ss->_telem = snap;
 			ss->_gsActive = loadedAct;
-			ss->_panelAcl = aclVal;
+			if (ss->_aclSeq == expectedAclSeq) {
+				ss->_panelAcl = aclVal;
+			}
 			if (ss->_dockSeq == expectedDockSeq) {
 				ss->_dockTelem = dockSnap;
 			}
@@ -1012,6 +1036,26 @@ rmc_section_eyebrow(NSString *text)
 		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 200LL * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
 			__strong typeof(self) ss2 = weakSelf;
 			if (ss2 && ss2->_dockSeq == seq) {
+				[ss2 refreshNow];
+			}
+		});
+	});
+}
+
+- (void)runAclEnabled:(BOOL)on
+{
+	_panelAcl = on ? 1 : 0;
+	uint64_t seq = ++_aclSeq;
+	[[NSNotificationCenter defaultCenter] postNotificationName:kRMCDataUpdated object:self];
+
+	__weak typeof(self) weakSelf = self;
+	dispatch_async(_ioQueue, ^{
+		__strong typeof(self) ss = weakSelf;
+		if (!ss) return;
+		(void)[ss _spawnCtlBlocking:@[@"acl", on ? @"1" : @"0"]];
+		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 200LL * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+			__strong typeof(self) ss2 = weakSelf;
+			if (ss2 && ss2->_aclSeq == seq) {
 				[ss2 refreshNow];
 			}
 		});
@@ -1318,7 +1362,7 @@ rmc_section_eyebrow(NSString *text)
 	UIImageView *_rotorImg;
 	UILabel *_rpmLabel;
 	UILabel *_unitLabel;
-	UIVisualEffectView *_statusPill;
+	UIView *_statusPill;
 	UILabel *_statusLabel;
 	CGFloat _lastW;
 	CGFloat _lastH;
@@ -1404,7 +1448,12 @@ rmc_section_eyebrow(NSString *text)
 		_unitLabel.textAlignment = NSTextAlignmentCenter;
 		[self addSubview:_unitLabel];
 
-		_statusPill = rmc_make_liquid_glass_view(1, NO, [UIColor colorWithWhite:1.0 alpha:0.12], 11.0, YES);
+		_statusPill = [[UIView alloc] init];
+		_statusPill.translatesAutoresizingMaskIntoConstraints = NO;
+		_statusPill.backgroundColor = [UIColor colorWithRed:0.086 green:0.098 blue:0.125 alpha:1.0];
+		_statusPill.layer.borderWidth = 1.0;
+		_statusPill.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.16].CGColor;
+		_statusPill.layer.cornerRadius = 3.0;
 		[self addSubview:_statusPill];
 
 		_statusLabel = [[UILabel alloc] init];
@@ -1412,7 +1461,7 @@ rmc_section_eyebrow(NSString *text)
 		_statusLabel.text = @"已停转";
 		_statusLabel.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightBold];
 		_statusLabel.textColor = [UIColor colorWithWhite:0.78 alpha:1.0];
-		[_statusPill.contentView addSubview:_statusLabel];
+		[_statusPill addSubview:_statusLabel];
 
 		[NSLayoutConstraint activateConstraints:@[
 			[_rotorGlow.centerXAnchor constraintEqualToAnchor:self.centerXAnchor],
@@ -1433,10 +1482,10 @@ rmc_section_eyebrow(NSString *text)
 
 			[_statusPill.centerXAnchor constraintEqualToAnchor:self.centerXAnchor],
 			[_statusPill.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-1],
-			[_statusLabel.leadingAnchor constraintEqualToAnchor:_statusPill.contentView.leadingAnchor constant:12],
-			[_statusLabel.trailingAnchor constraintEqualToAnchor:_statusPill.contentView.trailingAnchor constant:-12],
-			[_statusLabel.topAnchor constraintEqualToAnchor:_statusPill.contentView.topAnchor constant:3.5],
-			[_statusLabel.bottomAnchor constraintEqualToAnchor:_statusPill.contentView.bottomAnchor constant:-3.5],
+			[_statusLabel.leadingAnchor constraintEqualToAnchor:_statusPill.leadingAnchor constant:10],
+			[_statusLabel.trailingAnchor constraintEqualToAnchor:_statusPill.trailingAnchor constant:-10],
+			[_statusLabel.topAnchor constraintEqualToAnchor:_statusPill.topAnchor constant:2.5],
+			[_statusLabel.bottomAnchor constraintEqualToAnchor:_statusPill.bottomAnchor constant:-2.5],
 		]];
 	}
 	return self;
@@ -1516,12 +1565,16 @@ rmc_section_eyebrow(NSString *text)
 	_lastRPM = rpm;
 	_lastActive = active;
 
-	NSNumberFormatter *nf = [[NSNumberFormatter alloc] init];
-	nf.numberStyle = NSNumberFormatterDecimalStyle;
-	_rpmLabel.text = [nf stringFromNumber:@(rpm)] ?: [NSString stringWithFormat:@"%u", rpm];
+	static NSNumberFormatter *sRpmFmt = nil;
+	static dispatch_once_t sFmtOnce;
+	dispatch_once(&sFmtOnce, ^{
+		sRpmFmt = [[NSNumberFormatter alloc] init];
+		sRpmFmt.numberStyle = NSNumberFormatterDecimalStyle;
+	});
+	_rpmLabel.text = [sRpmFmt stringFromNumber:@(rpm)] ?: [NSString stringWithFormat:@"%u", rpm];
 	_statusLabel.text = statusText;
 	_statusLabel.textColor = accent;
-	_statusPill.effect = rmc_make_glass_effect(1, NO, [accent colorWithAlphaComponent:0.24]);
+	_statusPill.layer.borderColor = [accent colorWithAlphaComponent:0.55].CGColor;
 
 	double arcFrac = (rpm > 0) ? ((double)rpm / kRMCMaxFanRPM) : ((double)duty / 100.0 * 0.15);
 	if (arcFrac > 1.0) arcFrac = 1.0;
@@ -2213,6 +2266,7 @@ rmc_section_eyebrow(NSString *text)
 	UISwitch *_aclSwitch;
 	UILabel *_aclSubLabel;
 	UISwitch *_optSwitches[5];
+	BOOL _visible;
 }
 
 - (void)viewDidLoad
@@ -2498,6 +2552,19 @@ rmc_section_eyebrow(NSString *text)
 	return box;
 }
 
+- (void)viewWillAppear:(BOOL)animated
+{
+	[super viewWillAppear:animated];
+	_visible = YES;
+	[self _refreshUI];
+}
+
+- (void)viewWillDisappear:(BOOL)animated
+{
+	[super viewWillDisappear:animated];
+	_visible = NO;
+}
+
 - (void)dealloc
 {
 	[[NSNotificationCenter defaultCenter] removeObserver:self];
@@ -2505,6 +2572,7 @@ rmc_section_eyebrow(NSString *text)
 
 - (void)_refreshUI
 {
+	if (!_visible) return;
 	rw_control_cfg_t cfg = [RMCDataStore shared].cfg;
 	rw_control_telem_t t = [RMCDataStore shared].telem;
 	rw_perf_mode_t curMode = (rw_perf_mode_t)rw_ctrl_clamp_int(cfg.perf_mode, 0, 3);
@@ -2620,7 +2688,7 @@ rmc_section_eyebrow(NSString *text)
 	rmc_haptic(UIImpactFeedbackStyleLight);
 	BOOL on = sw.on;
 	_aclSubLabel.text = on ? @"已开启 · RM692H5 低功耗 ACL (0x13)" : @"已关闭 · 峰值亮度无限制";
-	[[RMCDataStore shared] runRawCtlArgs:@[@"acl", on ? @"1" : @"0"] completion:nil];
+	[[RMCDataStore shared] runAclEnabled:on];
 }
 
 - (void)_optSwitchChanged:(UISwitch *)sw
@@ -2909,6 +2977,7 @@ rmc_section_eyebrow(NSString *text)
 
 - (void)_refreshUI
 {
+	if (!_visible) return;
 	rw_control_cfg_t cfg = [RMCDataStore shared].cfg;
 	rw_control_telem_t t = [RMCDataStore shared].telem;
 	BOOL spinning = (t.fan_running || t.fan_rpm > 0);
@@ -3313,6 +3382,7 @@ static const uint32_t kRMCSwatches[7] = {
 
 - (void)_refreshUI
 {
+	if (!_visible) return;
 	rw_control_cfg_t cfg = [RMCDataStore shared].cfg;
 	rw_control_telem_t t = [RMCDataStore shared].telem;
 	BOOL on = (cfg.rgb_mode != 0 && cfg.rgb_bright > 0 && cfg.rgb_zones != 0);
@@ -3620,7 +3690,8 @@ rmc_gs_summary_line(const rw_gs_game_t *g)
 	        : rmc_fan_policy_title((rw_fan_policy_t)g->fan_policy));
 	NSString *rStr = (g->rgb_mode < 0) ? @"灯效跟随" : rmc_rgb_mode_title(g->rgb_mode);
 	NSString *fsStr = rmc_gs_fs_title(g->fs_mode);
-	return [NSString stringWithFormat:@"%@ · %@ · %@ · %@", pStr, fStr, rStr, fsStr];
+	NSString *tStr = (g->trig_mode == 0) ? @" · 禁肩键" : ((g->trig_mode == 1) ? @" · 自定义肩键" : @"");
+	return [NSString stringWithFormat:@"%@ · %@ · %@ · %@%@", pStr, fStr, rStr, fsStr, tStr];
 }
 
 static UIImage *
@@ -4492,10 +4563,10 @@ gs5_hexagon_path(CGRect r)
 	RMCTriggerMapperViewController *vc = [[RMCTriggerMapperViewController alloc] init];
 	vc.landscapeMode = _landscapeMode;
 	vc.perGameMode = YES;
-	vc.initLX = (_trigLX > 0) ? _trigLX : RW_GS_TRIG_DEF_LX;
-	vc.initLY = (_trigLY > 0) ? _trigLY : RW_GS_TRIG_DEF_LY;
-	vc.initRX = (_trigRX > 0) ? _trigRX : RW_GS_TRIG_DEF_RX;
-	vc.initRY = (_trigRY > 0) ? _trigRY : RW_GS_TRIG_DEF_RY;
+	vc.initLX = _trigLX;
+	vc.initLY = _trigLY;
+	vc.initRX = _trigRX;
+	vc.initRY = _trigRY;
 	__weak typeof(self) weakSelf = self;
 	vc.onPickCoords = ^(uint32_t lx, uint32_t ly, uint32_t rx, uint32_t ry) {
 		__strong typeof(self) ss = weakSelf;
@@ -5626,11 +5697,11 @@ gs5_hexagon_path(CGRect r)
 	self.view.backgroundColor = gs5_obsidian();
 
 	rw_gs_dock_telem_t d = [RMCDataStore shared].dockTelem;
-	if (self.perGameMode && self.initLX > 0) {
-		_lx = self.initLX;
-		_ly = self.initLY;
-		_rx = self.initRX;
-		_ry = self.initRY;
+	if (self.perGameMode) {
+		_lx = (self.initLX < RW_GS_TRIG_FB_W) ? self.initLX : RW_GS_TRIG_DEF_LX;
+		_ly = (self.initLY < RW_GS_TRIG_FB_H) ? self.initLY : RW_GS_TRIG_DEF_LY;
+		_rx = (self.initRX < RW_GS_TRIG_FB_W) ? self.initRX : RW_GS_TRIG_DEF_RX;
+		_ry = (self.initRY < RW_GS_TRIG_FB_H) ? self.initRY : RW_GS_TRIG_DEF_RY;
 	} else {
 		_lx = d.trig_valid ? d.trig_lx : RW_GS_TRIG_DEF_LX;
 		_ly = d.trig_valid ? d.trig_ly : RW_GS_TRIG_DEF_LY;
@@ -5698,6 +5769,11 @@ gs5_hexagon_path(CGRect r)
 	[_aotBtn setTitle:@"一键 AOT 校准" fontSize:11.5 icon:nil];
 	[_aotBtn addTarget:self action:@selector(_aotTap) forControlEvents:UIControlEventTouchUpInside];
 	[self.view addSubview:_aotBtn];
+
+	if (self.perGameMode) {
+		_enableBtn.hidden = YES;
+		_aotBtn.hidden = YES;
+	}
 
 	[self _applyCoordsToCanvas];
 	[self _updateLabels];
@@ -5771,13 +5847,15 @@ gs5_hexagon_path(CGRect r)
 
 	CGFloat rowY = b.size.height - botY - ctrlH;
 	CGFloat gap = 6.0;
-	NSInteger count = 5;
+	NSInteger count = self.perGameMode ? 3 : 5;
 	CGFloat bw = (availW - gap * (count - 1)) / (CGFloat)count;
 	for (NSUInteger i = 0; i < _presetBtns.count; i++) {
 		_presetBtns[i].frame = CGRectMake(padX + i * (bw + gap), rowY, bw, ctrlH);
 	}
-	_enableBtn.frame = CGRectMake(padX + 3 * (bw + gap), rowY, bw, ctrlH);
-	_aotBtn.frame = CGRectMake(padX + 4 * (bw + gap), rowY, bw, ctrlH);
+	if (!self.perGameMode) {
+		_enableBtn.frame = CGRectMake(padX + 3 * (bw + gap), rowY, bw, ctrlH);
+		_aotBtn.frame = CGRectMake(padX + 4 * (bw + gap), rowY, bw, ctrlH);
+	}
 }
 
 - (void)_presetTap:(GS5GlassButton *)sender
@@ -6966,8 +7044,10 @@ gs5_hexagon_path(CGRect r)
 	}
 
 	/* Rebuild list only when changed */
-	char buf[4096];
-	(void)rw_gs_cfg_format(&gs, buf, sizeof(buf));
+	char buf[8192] = {0};
+	if (rw_gs_cfg_format(&gs, buf, sizeof(buf)) < 0) {
+		buf[0] = '\0';
+	}
 	NSString *sig = [NSString stringWithFormat:@"%s|%ld|%lu", buf, (long)_selectedGameIdx, (unsigned long)_iconCache.count];
 	if (![sig isEqualToString:_listSig] && _gameListScroll.bounds.size.width > 20.0) {
 		_listSig = sig;
@@ -7336,6 +7416,7 @@ gs5_hexagon_path(CGRect r)
 	UIStackView *_gamesStack;
 	NSDictionary<NSString *, UIImage *> *_iconCache;
 	NSString *_renderedSig;
+	BOOL _visible;
 }
 
 - (void)viewDidLoad
@@ -7589,7 +7670,14 @@ gs5_hexagon_path(CGRect r)
 - (void)viewWillAppear:(BOOL)animated
 {
 	[super viewWillAppear:animated];
+	_visible = YES;
 	[self _refreshUI];
+}
+
+- (void)viewWillDisappear:(BOOL)animated
+{
+	[super viewWillDisappear:animated];
+	_visible = NO;
 }
 
 - (void)dealloc
@@ -7850,6 +7938,7 @@ gs5_hexagon_path(CGRect r)
 
 - (void)_refreshUI
 {
+	if (!_visible) return;
 	rw_gs_cfg_t gs = [RMCDataStore shared].gsCfg;
 	rw_gs_active_t act = [RMCDataStore shared].gsActive;
 	if (_masterSw.isOn != (gs.enabled != 0)) {
@@ -7899,10 +7988,14 @@ gs5_hexagon_path(CGRect r)
 		[_ambientView updatePrimary:rmc_cobalt() secondary:rmc_crimson() tertiary:[UIColor colorWithRed:0.35 green:0.12 blue:0.65 alpha:1.0]];
 	}
 
-	char buf[4096];
-	char actBuf[512];
-	(void)rw_gs_cfg_format(&gs, buf, sizeof(buf));
-	(void)rw_gs_active_format(&act, actBuf, sizeof(actBuf));
+	char buf[8192] = {0};
+	char actBuf[512] = {0};
+	if (rw_gs_cfg_format(&gs, buf, sizeof(buf)) < 0) {
+		buf[0] = '\0';
+	}
+	if (rw_gs_active_format(&act, actBuf, sizeof(actBuf)) < 0) {
+		actBuf[0] = '\0';
+	}
 	NSString *sig = [NSString stringWithFormat:@"%s|%s|%lu", buf, actBuf, (unsigned long)_iconCache.count];
 	if (![sig isEqualToString:_renderedSig]) {
 		_renderedSig = sig;

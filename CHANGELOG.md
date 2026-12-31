@@ -33,6 +33,10 @@
 
 > 相关源码见 [`userland/redmagic_control/`](userland/redmagic_control/)、[`userland/display_align/`](userland/display_align/)、[`userland/cc_fan/`](userland/cc_fan/)、[`userland/cc_rgb/`](userland/cc_rgb/)、[`patches/xnu-12377/added/bsd/dev/nx789j_rgb.c`](patches/xnu-12377/added/bsd/dev/nx789j_rgb.c) 与 [`patches/xnu-12377/added/bsd/dev/nx789j_triggers.c`](patches/xnu-12377/added/bsd/dev/nx789j_triggers.c)。
 
+- **[修复] Wave 13.5（7 轮对抗审查 P0/P1/P2 全量修复）**：
+  - 修复自定义肩键覆盖全局 `hw.nx789j_triggers_map`（新增快照与还原 `rw_gs_saved_trig_map.state`）、底边 `px=0` 坐标被重置、及 `rw-callrecd` 2 s 休眠竞态导致手动录音表面失灵等 3 项 P0 缺陷。
+  - 修复 `buf[4096]` 截断、`rw-gamectl acl` 冷启哨兵丢失与 UI 回弹、`perGameMode` 误显全局开关、隐藏 Tab 1.5 s 重绘/冗余 `addSublayer`/`NSNumberFormatter` 反复分配、`RedwoodCallRecorder` 并发写 `_cfg`/`NSTimer` 泄漏/静音播放无声、及 `SwitchToAndroid/Info.plist` 硬编码深色模式。
+  - 严格拒绝 15+ 字段脏配置行并扩充 `test_gamespace_host.py`；统一机甲风格按钮/标签；录音删除改走 `rw-callrecctl delete` 并加时长缓存与离线保护；`SwitchToAndroid` 失败可解锁重试；将 `.app` 内历史 `.bak_*` 迁至 `/var/jb/var/backups/w13_5/`。
 - **[新增] Wave 13 产品级 UI 双风格重构、单游戏 520 Hz 肩键与 OLED ACL 开关**：
   - 系统类 App 统一为纯 Apple iOS 26 原生风格（浅/深色自适应、`UITableViewStyleInsetGrouped`、SF Symbols、零 `PrivateFrameworks`）：重写 `SwitchToAndroid.app`；将通话录音从 `RedMagicControl.app` 拆分为独立 `RedwoodCallRecorder.app`（`userland/callrec/RedwoodCallRecorder.m` + `Info.plist`，修复 `rw_callrec_shm` 字段与 `rw-callrecctl` 子命令匹配）。
   - `RedMagicControl.app` 精简为 4 标签（`战控`/`涡轮`/`光效`/`游戏`）并重构为纯红魔 OS 10 机甲电竞风（哑光黑曜石 `#050608` + 45° CNC 斜纹、切角装甲面板 `#0B0D12` + `#E51D2B` 炽红切角标记、钛白/炽红双色表盘）。

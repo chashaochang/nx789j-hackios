@@ -81,7 +81,8 @@ static void
 rwcr_read_live_status(BOOL *shmOnlineOut, BOOL *recOut, BOOL *manOut,
     NSString *__strong *appOut, time_t *startOut)
 {
-	BOOL shmOk = NO, rec = NO, man = NO;
+	BOOL shmOk = NO, shmLiveRec = NO, shmManReq = NO;
+	BOOL liveRec = NO, liveMan = NO;
 	NSString *app = @"";
 	time_t stEp = 0;
 	int fd = open(RW_CALLREC_SHM_PATH, O_RDONLY);
@@ -95,10 +96,8 @@ rwcr_read_live_status(BOOL *shmOnlineOut, BOOL *recOut, BOOL *manOut,
 					shmOk = YES;
 					uint32_t ls = __atomic_load_n(&shm->live_state, __ATOMIC_ACQUIRE);
 					uint32_t mr = __atomic_load_n(&shm->manual_req, __ATOMIC_ACQUIRE);
-					if (ls == (uint32_t)RW_FSM_RECORDING || mr == 1u) {
-						rec = YES;
-					}
-					if (mr == 1u) man = YES;
+					shmLiveRec = (ls == (uint32_t)RW_FSM_RECORDING);
+					shmManReq = (mr == 1u);
 				}
 				munmap((void *)shm, RW_CALLREC_SHM_SIZE);
 			}
@@ -114,11 +113,23 @@ rwcr_read_live_status(BOOL *shmOnlineOut, BOOL *recOut, BOOL *manOut,
 			if (eq.location == NSNotFound) continue;
 			NSString *k = [line substringToIndex:eq.location];
 			NSString *v = [line substringFromIndex:eq.location + 1];
-			if ([k isEqualToString:@"recording"]) rec = ([v integerValue] != 0);
-			else if ([k isEqualToString:@"manual"]) man = ([v integerValue] != 0);
+			if ([k isEqualToString:@"recording"]) liveRec = ([v integerValue] != 0);
+			else if ([k isEqualToString:@"manual"]) liveMan = ([v integerValue] != 0);
 			else if ([k isEqualToString:@"app"]) app = v;
 			else if ([k isEqualToString:@"started_epoch"]) stEp = (time_t)[v longLongValue];
 		}
+	}
+
+	/* Trust SHM atomic flags over potentially stale live.state (rw-callrecd sleeps 2s when idle/disabled). */
+	BOOL rec = shmOk ? (shmLiveRec || shmManReq) : liveRec;
+	BOOL man = shmOk ? shmManReq : liveMan;
+	if (shmOk && shmManReq && !liveRec) {
+		app = @"manual";
+		if (stEp == 0) stEp = time(NULL);
+	} else if (shmOk && !shmLiveRec && !shmManReq) {
+		rec = NO;
+		man = NO;
+		stEp = 0;
 	}
 	if (shmOnlineOut) *shmOnlineOut = shmOk;
 	if (recOut) *recOut = rec;
@@ -141,7 +152,7 @@ rwcr_read_live_status(BOOL *shmOnlineOut, BOOL *recOut, BOOL *manOut,
 @end
 
 static NSArray<RWCallRecItem *> *
-rwcr_scan_recordings(const char *dirPath)
+rwcr_scan_recordings(const char *dirPath, NSMutableDictionary<NSString *, NSNumber *> *durCache)
 {
 	NSFileManager *fm = [NSFileManager defaultManager];
 	NSString *dir = [NSString stringWithUTF8String:(dirPath && dirPath[0]) ? dirPath : RW_CALLREC_DEFAULT_DIR];
@@ -151,6 +162,7 @@ rwcr_scan_recordings(const char *dirPath)
 	NSDateFormatter *df = [[NSDateFormatter alloc] init];
 	df.dateFormat = @"MM-dd HH:mm";
 	NSMutableArray<RWCallRecItem *> *out = [NSMutableArray array];
+	NSMutableSet<NSString *> *seenKeys = [NSMutableSet set];
 	for (NSString *name in names) {
 		if (![name.lowercaseString hasSuffix:@".m4a"]) continue;
 		if (!rw_callrec_is_safe_basename([name UTF8String])) continue;
@@ -167,10 +179,23 @@ rwcr_scan_recordings(const char *dirPath)
 		NSArray<NSString *> *parts = [stem componentsSeparatedByString:@"_"];
 		NSString *srcKey = (parts.count >= 3) ? parts[2].lowercaseString : @"voip";
 		it.sourceLabel = rwcr_source_zh(srcKey);
-		AVURLAsset *asset = [AVURLAsset URLAssetWithURL:[NSURL fileURLWithPath:fp] options:nil];
-		double d = CMTimeGetSeconds(asset.duration);
-		it.durationSec = isfinite(d) && d > 0.0 ? d : 0.0;
+		NSString *cacheKey = [NSString stringWithFormat:@"%@|%llu|%.0f", name, it.sizeBytes, [it.mtime timeIntervalSince1970]];
+		[seenKeys addObject:cacheKey];
+		NSNumber *cachedDur = durCache[cacheKey];
+		if (cachedDur != nil) {
+			it.durationSec = cachedDur.doubleValue;
+		} else {
+			AVURLAsset *asset = [AVURLAsset URLAssetWithURL:[NSURL fileURLWithPath:fp] options:nil];
+			double d = CMTimeGetSeconds(asset.duration);
+			it.durationSec = isfinite(d) && d > 0.0 ? d : 0.0;
+			if (durCache != nil) durCache[cacheKey] = @(it.durationSec);
+		}
 		[out addObject:it];
+	}
+	if (durCache != nil && durCache.count > seenKeys.count) {
+		for (NSString *k in [durCache allKeys]) {
+			if (![seenKeys containsObject:k]) [durCache removeObjectForKey:k];
+		}
 	}
 	[out sortUsingComparator:^NSComparisonResult(RWCallRecItem *a, RWCallRecItem *b) {
 		return [b.mtime compare:a.mtime];
@@ -186,6 +211,7 @@ rwcr_scan_recordings(const char *dirPath)
 
 @implementation RWCallRecSettingsVC {
 	struct rw_callrec_config _cfg;
+	dispatch_queue_t _ioQueue;
 }
 
 - (instancetype)initWithConfig:(struct rw_callrec_config)cfg
@@ -193,6 +219,7 @@ rwcr_scan_recordings(const char *dirPath)
 	self = [super initWithStyle:UITableViewStyleInsetGrouped];
 	if (self) {
 		_cfg = cfg;
+		_ioQueue = dispatch_queue_create("com.redwood.callrecorder.settings.io", DISPATCH_QUEUE_SERIAL);
 	}
 	return self;
 }
@@ -260,14 +287,30 @@ rwcr_scan_recordings(const char *dirPath)
 	return cell;
 }
 
+- (void)_showError:(NSString *)title code:(int)rc
+{
+	NSString *msg = (rc == ENOENT)
+	    ? @"未找到后台控制工具 /var/jb/usr/bin/rw-callrecctl。"
+	    : [NSString stringWithFormat:@"命令执行失败（返回码 %d）。", rc];
+	UIAlertController *ac = [UIAlertController alertControllerWithTitle:title message:msg preferredStyle:UIAlertControllerStyleAlert];
+	[ac addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+	[self presentViewController:ac animated:YES completion:nil];
+}
+
 - (void)_runAndReload:(NSArray<NSString *> *)args
 {
-	dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-		(void)rwcr_spawn_ctl(args);
-		rw_callrec_config_load(&self->_cfg, RW_CALLREC_CONF_PATH);
+	__weak typeof(self) weakSelf = self;
+	dispatch_async(_ioQueue, ^{
+		int rc = rwcr_spawn_ctl(args);
+		struct rw_callrec_config nextCfg;
+		rw_callrec_config_load(&nextCfg, RW_CALLREC_CONF_PATH);
 		dispatch_async(dispatch_get_main_queue(), ^{
-			[self.tableView reloadData];
-			if (self.onChanged) self.onChanged();
+			__strong typeof(self) ss = weakSelf;
+			if (!ss) return;
+			ss->_cfg = nextCfg;
+			[ss.tableView reloadData];
+			if (ss.onChanged) ss.onChanged();
+			if (rc != 0) [ss _showError:@"设置失败" code:rc];
 		});
 	});
 }
@@ -327,17 +370,23 @@ rwcr_scan_recordings(const char *dirPath)
 	UIButton *_playBtn;
 	UIButton *_shareBtn;
 
+	dispatch_queue_t _ioQueue;
+	NSMutableDictionary<NSString *, NSNumber *> *_durCache;
 	struct rw_callrec_config _cfg;
 	BOOL _shmOnline;
 	BOOL _recording;
 	BOOL _manualRec;
+	BOOL _pendingManual;
+	int _stopRefreshTicks;
 	NSString *_recApp;
 	time_t _recStart;
 	NSArray<RWCallRecItem *> *_items;
 	AVAudioPlayer *_player;
 	RWCallRecItem *_playingItem;
-	NSTimer *_playTimer;
+	dispatch_source_t _playTimer;
+	dispatch_source_t _liveTimer;
 	BOOL _scrubbing;
+	BOOL _visible;
 }
 
 - (void)viewDidLoad
@@ -345,6 +394,9 @@ rwcr_scan_recordings(const char *dirPath)
 	[super viewDidLoad];
 	self.title = @"通话录音";
 	self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
+	_ioQueue = dispatch_queue_create("com.redwood.callrecorder.main.io", DISPATCH_QUEUE_SERIAL);
+	_durCache = [NSMutableDictionary dictionary];
+	[[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(_didEnterBackground) name:UIApplicationDidEnterBackgroundNotification object:nil];
 	self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc]
 	    initWithImage:[UIImage systemImageNamed:@"gearshape"]
 	            style:UIBarButtonItemStylePlain
@@ -452,32 +504,113 @@ rwcr_scan_recordings(const char *dirPath)
 	[self _reload];
 }
 
+- (void)dealloc
+{
+	[[NSNotificationCenter defaultCenter] removeObserver:self];
+	[self _stopPlayTimer];
+	[self _stopLiveTimer];
+}
+
+- (void)_didEnterBackground
+{
+	[self _stopLiveTimer];
+	[self _stopPlayTimer];
+}
+
+- (void)_stopLiveTimer
+{
+	if (_liveTimer != nil) {
+		dispatch_source_cancel(_liveTimer);
+		_liveTimer = nil;
+	}
+}
+
+- (void)_stopPlayTimer
+{
+	if (_playTimer != nil) {
+		dispatch_source_cancel(_playTimer);
+		_playTimer = nil;
+	}
+}
+
+- (void)_syncLiveTimer
+{
+	BOOL need = _visible && (_recording || _pendingManual || _stopRefreshTicks > 0);
+	if (!need) {
+		[self _stopLiveTimer];
+		return;
+	}
+	if (_liveTimer != nil) return;
+	__weak typeof(self) weakSelf = self;
+	_liveTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+	dispatch_source_set_timer(_liveTimer,
+	    dispatch_time(DISPATCH_TIME_NOW, 1000LL * NSEC_PER_MSEC),
+	    1000LL * NSEC_PER_MSEC,
+	    150LL * NSEC_PER_MSEC);
+	dispatch_source_set_event_handler(_liveTimer, ^{
+		__strong typeof(self) ss = weakSelf;
+		if (!ss) return;
+		if (ss->_stopRefreshTicks > 0) ss->_stopRefreshTicks--;
+		[ss _reload];
+	});
+	dispatch_resume(_liveTimer);
+}
+
 - (void)viewWillAppear:(BOOL)animated
 {
 	[super viewWillAppear:animated];
+	_visible = YES;
 	[self _reload];
+}
+
+- (void)viewWillDisappear:(BOOL)animated
+{
+	[super viewWillDisappear:animated];
+	_visible = NO;
+	[self _stopLiveTimer];
+	[self _stopPlayTimer];
+}
+
+- (void)_showError:(NSString *)title code:(int)rc
+{
+	NSString *msg = (rc == ENOENT)
+	    ? @"未找到后台控制工具 /var/jb/usr/bin/rw-callrecctl。"
+	    : [NSString stringWithFormat:@"命令执行失败（返回码 %d）。", rc];
+	UIAlertController *ac = [UIAlertController alertControllerWithTitle:title message:msg preferredStyle:UIAlertControllerStyleAlert];
+	[ac addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+	[self presentViewController:ac animated:YES completion:nil];
 }
 
 - (void)_reload
 {
-	dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+	__weak typeof(self) weakSelf = self;
+	dispatch_async(_ioQueue, ^{
+		__strong typeof(self) ss0 = weakSelf;
+		if (!ss0) return;
 		struct rw_callrec_config c;
 		rw_callrec_config_load(&c, RW_CALLREC_CONF_PATH);
 		BOOL shmOk = NO, rec = NO, man = NO;
 		NSString *app = @"";
 		time_t stEp = 0;
 		rwcr_read_live_status(&shmOk, &rec, &man, &app, &stEp);
-		NSArray<RWCallRecItem *> *list = rwcr_scan_recordings(c.output_dir);
+		NSArray<RWCallRecItem *> *list = rwcr_scan_recordings(c.output_dir, ss0->_durCache);
 		dispatch_async(dispatch_get_main_queue(), ^{
-			self->_cfg = c;
-			self->_shmOnline = shmOk;
-			self->_recording = rec;
-			self->_manualRec = man;
-			self->_recApp = app;
-			self->_recStart = stEp;
-			self->_items = list;
-			[self->_table reloadData];
-			if (self->_refresh.isRefreshing) [self->_refresh endRefreshing];
+			__strong typeof(self) ss = weakSelf;
+			if (!ss) return;
+			ss->_cfg = c;
+			ss->_shmOnline = shmOk;
+			ss->_recording = rec;
+			ss->_manualRec = man;
+			ss->_pendingManual = (man && !rec);
+			if (rec && app.length > 0) ss->_recApp = app;
+			else if (!rec) ss->_recApp = @"";
+			if (rec && ss->_recStart == 0) ss->_recStart = (stEp > 0) ? stEp : time(NULL);
+			else if (!rec) ss->_recStart = 0;
+			else if (stEp > 0) ss->_recStart = stEp;
+			ss->_items = list;
+			[ss->_table reloadData];
+			if (ss->_refresh.isRefreshing) [ss->_refresh endRefreshing];
+			[ss _syncLiveTimer];
 		});
 	});
 }
@@ -494,19 +627,58 @@ rwcr_scan_recordings(const char *dirPath)
 
 - (void)_masterChanged:(UISwitch *)sw
 {
-	NSArray<NSString *> *args = @[sw.isOn ? @"enable" : @"disable"];
-	dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-		(void)rwcr_spawn_ctl(args);
-		dispatch_async(dispatch_get_main_queue(), ^{ [self _reload]; });
+	BOOL on = sw.isOn;
+	NSArray<NSString *> *args = @[on ? @"enable" : @"disable"];
+	__weak typeof(self) weakSelf = self;
+	dispatch_async(_ioQueue, ^{
+		int rc = rwcr_spawn_ctl(args);
+		dispatch_async(dispatch_get_main_queue(), ^{
+			__strong typeof(self) ss = weakSelf;
+			if (!ss) return;
+			if (rc != 0) [ss _showError:@"开关切换失败" code:rc];
+			[ss _reload];
+		});
 	});
 }
 
 - (void)_toggleManual
 {
-	NSString *cmd = _manualRec ? @"manual-stop" : @"manual-start";
-	dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-		(void)rwcr_spawn_ctl(@[cmd]);
-		dispatch_async(dispatch_get_main_queue(), ^{ [self _reload]; });
+	if (!_shmOnline) {
+		UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"后台录音服务未就绪"
+		                                                            message:@"未检测到 /private/var/tmp/rw_callrec_shm.bin，请确认 rw-callrecd 正在运行。"
+		                                                     preferredStyle:UIAlertControllerStyleAlert];
+		[ac addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+		[self presentViewController:ac animated:YES completion:nil];
+		return;
+	}
+	BOOL starting = !_manualRec;
+	NSString *cmd = starting ? @"manual-start" : @"manual-stop";
+	if (starting) {
+		_pendingManual = YES;
+		_manualRec = YES;
+		_recording = YES;
+		_recApp = @"manual";
+		_recStart = time(NULL);
+		_stopRefreshTicks = 0;
+	} else {
+		_pendingManual = NO;
+		_manualRec = NO;
+		_recording = NO;
+		_stopRefreshTicks = 4; /* poll 4s for finalized .m4a.tmp -> .m4a rename */
+	}
+	[_table reloadSections:[NSIndexSet indexSetWithIndex:0] withRowAnimation:UITableViewRowAnimationNone];
+	[self _syncLiveTimer];
+	__weak typeof(self) weakSelf = self;
+	dispatch_async(_ioQueue, ^{
+		int rc = rwcr_spawn_ctl(@[cmd]);
+		dispatch_async(dispatch_get_main_queue(), ^{
+			__strong typeof(self) ss = weakSelf;
+			if (!ss) return;
+			if (rc != 0) {
+				[ss _showError:starting ? @"启动手动录音失败" : @"停止手动录音失败" code:rc];
+			}
+			[ss _reload];
+		});
 	});
 }
 
@@ -565,9 +737,10 @@ rwcr_scan_recordings(const char *dirPath)
 		UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
 		UIListContentConfiguration *cfg = [cell defaultContentConfiguration];
 		cfg.image = [UIImage systemImageNamed:_manualRec ? @"stop.circle.fill" : @"record.circle.fill"];
-		cfg.imageProperties.tintColor = [UIColor systemRedColor];
+		UIColor *tint = _shmOnline ? [UIColor systemRedColor] : [UIColor secondaryLabelColor];
+		cfg.imageProperties.tintColor = tint;
 		cfg.text = _manualRec ? @"停止手动录音" : @"开始手动录音";
-		cfg.textProperties.color = [UIColor systemRedColor];
+		cfg.textProperties.color = tint;
 		cell.contentConfiguration = cfg;
 		return cell;
 	}
@@ -617,18 +790,37 @@ rwcr_scan_recordings(const char *dirPath)
 {
 	(void)tableView;
 	if (style != UITableViewCellEditingStyleDelete || indexPath.section != 1 || _items.count == 0) return;
-	RWCallRecItem *it = _items[(NSUInteger)indexPath.row];
+	NSUInteger idx = (NSUInteger)indexPath.row;
+	if (idx >= _items.count) return;
+	RWCallRecItem *it = _items[idx];
 	if ([_playingItem.fullPath isEqualToString:it.fullPath]) {
 		[self _stopPlayback];
 	}
-	unlink([it.fullPath UTF8String]);
-	[self _reload];
+	NSMutableArray<RWCallRecItem *> *next = [_items mutableCopy];
+	[next removeObjectAtIndex:idx];
+	_items = next;
+	[_table reloadSections:[NSIndexSet indexSetWithIndex:1] withRowAnimation:UITableViewRowAnimationAutomatic];
+	NSString *fn = it.fileName;
+	__weak typeof(self) weakSelf = self;
+	dispatch_async(_ioQueue, ^{
+		int rc = rwcr_spawn_ctl(@[@"delete", fn]);
+		dispatch_async(dispatch_get_main_queue(), ^{
+			__strong typeof(self) ss = weakSelf;
+			if (!ss) return;
+			if (rc != 0) [ss _showError:@"删除录音失败" code:rc];
+			[ss _reload];
+		});
+	});
 }
 
 - (void)_playItem:(RWCallRecItem *)it
 {
 	[self _stopPlayback];
 	NSError *err = nil;
+	AVAudioSession *sess = [AVAudioSession sharedInstance];
+	[sess setCategory:AVAudioSessionCategoryPlayback error:&err];
+	[sess setActive:YES error:&err];
+	err = nil;
 	AVAudioPlayer *p = [[AVAudioPlayer alloc] initWithContentsOfURL:[NSURL fileURLWithPath:it.fullPath] error:&err];
 	if (!p || err) return;
 	p.delegate = self;
@@ -643,14 +835,23 @@ rwcr_scan_recordings(const char *dirPath)
 	_playerSlider.value = 0.0f;
 	_playerTimeLbl.text = [NSString stringWithFormat:@"00:00 / %@", rwcr_fmt_dur(p.duration)];
 	[_playBtn setImage:[UIImage systemImageNamed:@"pause.fill"] forState:UIControlStateNormal];
-	_playTimer = [NSTimer scheduledTimerWithTimeInterval:0.2 target:self selector:@selector(_tickPlay) userInfo:nil repeats:YES];
+	__weak typeof(self) weakSelf = self;
+	_playTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+	dispatch_source_set_timer(_playTimer,
+	    dispatch_time(DISPATCH_TIME_NOW, 200LL * NSEC_PER_MSEC),
+	    200LL * NSEC_PER_MSEC,
+	    40LL * NSEC_PER_MSEC);
+	dispatch_source_set_event_handler(_playTimer, ^{
+		__strong typeof(self) ss = weakSelf;
+		if (ss) [ss _tickPlay];
+	});
+	dispatch_resume(_playTimer);
 	[_table reloadSections:[NSIndexSet indexSetWithIndex:1] withRowAnimation:UITableViewRowAnimationNone];
 }
 
 - (void)_stopPlayback
 {
-	[_playTimer invalidate];
-	_playTimer = nil;
+	[self _stopPlayTimer];
 	[_player stop];
 	_player = nil;
 	_playingItem = nil;
@@ -693,6 +894,10 @@ rwcr_scan_recordings(const char *dirPath)
 - (void)audioPlayerDidFinishPlaying:(AVAudioPlayer *)player successfully:(BOOL)flag
 {
 	(void)player; (void)flag;
+	if (_player != nil) {
+		_player.currentTime = 0.0;
+		_playerTimeLbl.text = [NSString stringWithFormat:@"00:00 / %@", rwcr_fmt_dur(_player.duration)];
+	}
 	[_playBtn setImage:[UIImage systemImageNamed:@"play.fill"] forState:UIControlStateNormal];
 	_playerSlider.value = 0.0f;
 }

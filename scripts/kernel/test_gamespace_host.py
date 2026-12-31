@@ -370,6 +370,37 @@ main(void)
 		assert(strstr(fmtbuf, "|1|950|480|1215|2687") != NULL);
 		assert(rw_gs_cfg_parse(fmtbuf, &tcfg2));
 		assert(tcfg2.count == 1u && tcfg2.games[0].trig_mode == 1 && tcfg2.games[0].trig_lx == 950u);
+
+		/* Wave 13.5 adversarial: reject 15-field malformed line */
+		assert(!rw_gs_parse_game_line("com.bad.f|Bad|1|2|1|75|3|1|0|1|260|520|260|2168|999", &gp14));
+
+		/* Wave 13.5 adversarial: bottom-edge px=0 coordinate round-trips cleanly */
+		assert(rw_gs_parse_game_line("com.edge.z|Edge|1|2|1|75|3|1|0|1|0|520|260|2168", &gp14));
+		assert(gp14.trig_mode == 1 && gp14.trig_lx == 0u && gp14.trig_ly == 520u && gp14.trig_rx == 260u && gp14.trig_ry == 2168u);
+
+		/* Wave 13.5 adversarial: 32 full 14-field games fit in 8192 but fail cleanly in 4096 */
+		rw_gs_cfg_t full32;
+		rw_gs_cfg_empty(&full32);
+		for (int i = 0; i < (int)RW_GS_MAX_GAMES; i++) {
+			rw_gs_game_t fg;
+			memset(&fg, 0, sizeof(fg));
+			snprintf(fg.bundle_id, sizeof(fg.bundle_id), "com.stress.longbundleidname%02d.game%02d", i, i);
+			snprintf(fg.display_name, sizeof(fg.display_name), "LongGameName_%02d_TestTitle_%02d_XYZ_ABC_1234567890", i, i);
+			fg.enabled = 1;
+			fg.perf_mode = RW_PERF_DIABLO;
+			fg.fan_policy = RW_FAN_POLICY_MANUAL;
+			fg.fan_duty = 100;
+			fg.rgb_mode = 5;
+			fg.fs_mode = RW_GS_FS_LANDSCAPE_KEEP_BOTTOM;
+			fg.fs_margin_pt = 12;
+			fg.trig_mode = 1;
+			fg.trig_lx = 1000u; fg.trig_ly = 2000u; fg.trig_rx = 1100u; fg.trig_ry = 2500u;
+			assert(rw_gs_cfg_upsert(&full32, &fg));
+		}
+		char b4k[4096];
+		char b8k[8192];
+		assert(rw_gs_cfg_format(&full32, b4k, sizeof(b4k)) == -1);
+		assert(rw_gs_cfg_format(&full32, b8k, sizeof(b8k)) > 0);
 	}
 	printf("ALL_GAMESPACE_HOST_TESTS_PASSED\n");
 	return 0;
@@ -404,6 +435,9 @@ def compiler_supports_asan(cc: str, tmp: Path) -> bool:
 def main() -> int:
     print("=== Host Suite: RedMagic Game Space v1 ===")
     test_static_invariants()
+    gctl_src = (RMCTL / "rw_gamectl.c").read_text(encoding="utf-8")
+    assert "RW_GS_SAVED_TRIG_MAP_PATH" in gctl_src, "missing global trigger map save/restore"
+    assert "RW_PANEL_ACL_DISABLE_SENTINEL" in gctl_src, "missing ACL persistence sentinel"
     compilers = find_compilers()
     with tempfile.TemporaryDirectory(prefix="gamespace_host_") as td:
         tmp = Path(td)

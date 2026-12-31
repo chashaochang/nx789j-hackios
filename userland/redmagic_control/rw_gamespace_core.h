@@ -27,6 +27,8 @@ extern "C" {
 #define RW_GAMESPACE_DISABLE_SENTINEL  "/var/jb/.gamespace_disabled"
 #define RW_GS_SWITCH_DISABLE_SENTINEL  "/var/jb/.gs_switch_disabled"
 #define RW_GS_LOBBY_SAVED_DAILY_PATH   "/private/var/tmp/rw_gs_lobby_daily.state"
+#define RW_GS_SAVED_TRIG_MAP_PATH      "/private/var/tmp/rw_gs_saved_trig_map.state"
+#define RW_PANEL_ACL_DISABLE_SENTINEL  "/var/jb/.panel_acl_disabled"
 #define RW_NOTIFY_GAMESPACE            "com.redwood.gamespace.configChanged"
 #define RW_NOTIFY_GS_LOBBY_ENTER       "com.redwood.gamespace.lobbyEnter"
 #define RW_NOTIFY_GS_LOBBY_EXIT        "com.redwood.gamespace.lobbyExit"
@@ -453,6 +455,10 @@ rw_gs_parse_game_line(const char *val, rw_gs_game_t *out)
 			flens[f] = strlen(p);
 			nfields = f + 1;
 			break;
+		}
+		if (f == 13) {
+			/* Reject malformed lines with 15+ fields. */
+			return false;
 		}
 		flens[f] = (size_t)(bar - p);
 		p = bar + 1;

@@ -254,6 +254,62 @@ is_lowpower_active(void)
 	return active;
 }
 
+static void
+snapshot_global_trigger_map_if_needed(void)
+{
+	struct stat st;
+	char mbuf[64] = {0};
+	uint32_t lx = 0, ly = 0, rx = 0, ry = 0;
+
+	if (stat(RW_GS_SAVED_TRIG_MAP_PATH, &st) == 0) {
+		return;
+	}
+	if (!read_str_sysctl("hw.nx789j_triggers_map", mbuf, sizeof(mbuf))) {
+		return;
+	}
+	size_t len = strlen(mbuf);
+	while (len > 0u && (mbuf[len - 1u] == '\n' || mbuf[len - 1u] == '\r' || mbuf[len - 1u] == ' ')) {
+		mbuf[--len] = '\0';
+	}
+	if (!rw_gs_trig_parse_map_str(mbuf, &lx, &ly, &rx, &ry)) {
+		return;
+	}
+	char out[64];
+	int n = snprintf(out, sizeof(out), "%u,%u,%u,%u\n", lx, ly, rx, ry);
+	if (n > 0 && (size_t)n < sizeof(out)) {
+		(void)write_file_atomic(RW_GS_SAVED_TRIG_MAP_PATH, out, (size_t)n);
+	}
+}
+
+static void
+restore_saved_trigger_map(void)
+{
+	char mbuf[64] = {0};
+	uint32_t lx = 0, ly = 0, rx = 0, ry = 0;
+	int fd = open(RW_GS_SAVED_TRIG_MAP_PATH, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+	if (fd < 0) {
+		return;
+	}
+	ssize_t n = read(fd, mbuf, sizeof(mbuf) - 1u);
+	close(fd);
+	if (n > 0) {
+		mbuf[n] = '\0';
+		size_t len = strlen(mbuf);
+		while (len > 0u && (mbuf[len - 1u] == '\n' || mbuf[len - 1u] == '\r' || mbuf[len - 1u] == ' ')) {
+			mbuf[--len] = '\0';
+		}
+		if (rw_gs_trig_parse_map_str(mbuf, &lx, &ly, &rx, &ry)) {
+			char out[64];
+			int on = snprintf(out, sizeof(out), "%u,%u,%u,%u", lx, ly, rx, ry);
+			if (on > 0 && (size_t)on < sizeof(out)) {
+				(void)sysctlbyname("hw.nx789j_triggers_map", NULL, NULL,
+				    out, (size_t)on + 1u);
+			}
+		}
+	}
+	(void)unlink(RW_GS_SAVED_TRIG_MAP_PATH);
+}
+
 static int
 apply_daily_restore_hw(const rw_control_cfg_t *daily)
 {
@@ -264,6 +320,7 @@ apply_daily_restore_hw(const rw_control_cfg_t *daily)
 	(void)apply_fan_hw((rw_fan_policy_t)daily->fan_policy, daily->fan_manual_duty);
 	(void)apply_rgb_hw(daily);
 	(void)write_int_sysctl_best_effort("hw.nx789j_triggers_enable", 0);
+	restore_saved_trigger_map();
 	return 0;
 }
 
@@ -280,8 +337,10 @@ apply_game_entry_hw(const rw_control_cfg_t *daily, const rw_gs_game_t *game)
 	(void)apply_fan_hw((rw_fan_policy_t)eff.fan_policy, eff.fan_manual_duty);
 	(void)apply_rgb_hw(&eff);
 	if (game->trig_mode == 0) {
+		restore_saved_trigger_map();
 		(void)write_int_sysctl_best_effort("hw.nx789j_triggers_enable", 0);
 	} else if (game->trig_mode == 1) {
+		snapshot_global_trigger_map_if_needed();
 		char mbuf[64];
 		int mn = snprintf(mbuf, sizeof(mbuf), "%u,%u,%u,%u",
 		    game->trig_lx, game->trig_ly, game->trig_rx, game->trig_ry);
@@ -291,6 +350,7 @@ apply_game_entry_hw(const rw_control_cfg_t *daily, const rw_gs_game_t *game)
 		}
 		(void)write_int_sysctl_best_effort("hw.nx789j_triggers_enable", 1);
 	} else {
+		restore_saved_trigger_map();
 		(void)write_int_sysctl_best_effort("hw.nx789j_triggers_enable", 1);
 	}
 
@@ -469,7 +529,7 @@ usage(void)
 	    "  rw-gamectl gs-enter <bundle_id>\n"
 	    "  rw-gamectl gs-exit\n"
 	    "  rw-gamectl gs-opt <enabled|auto_restore> <0|1>\n"
-	    "  rw-gamectl gs-set <bundle_id> <name> <en:0|1> <perf:-1..3> <fan:-1..3> <duty:35..100> <rgb:-1..5> <fs:0..2> <margin:0..24>\n"
+	    "  rw-gamectl gs-set <bundle_id> <name> <en:0|1> <perf:-1..3> <fan:-1..3> <duty:35..100> <rgb:-1..5> <fs:0..2> <margin:0..24> [trig_mode:-1..1 lx ly rx ry]\n"
 	    "  rw-gamectl gs-del <bundle_id>\n"
 	    "  rw-gamectl slider-mode <0|1>\n"
 	    "  rw-gamectl bypass <0|1|2>\n"
@@ -660,10 +720,18 @@ main(int argc, char **argv)
 		    act.active ? act.bundle_id : "-", gs.count);
 		for (size_t i = 0u; i < gs.count && i < RW_GS_MAX_GAMES; i++) {
 			const rw_gs_game_t *g = &gs.games[i];
-			printf("game=%s|%s|%d|%d|%d|%d|%d|%d|%d\n",
-			    g->bundle_id, g->display_name, g->enabled,
-			    g->perf_mode, g->fan_policy, g->fan_duty,
-			    g->rgb_mode, g->fs_mode, g->fs_margin_pt);
+			if (g->trig_mode != -1) {
+				printf("game=%s|%s|%d|%d|%d|%d|%d|%d|%d|%d|%u|%u|%u|%u\n",
+				    g->bundle_id, g->display_name, g->enabled,
+				    g->perf_mode, g->fan_policy, g->fan_duty,
+				    g->rgb_mode, g->fs_mode, g->fs_margin_pt,
+				    g->trig_mode, g->trig_lx, g->trig_ly, g->trig_rx, g->trig_ry);
+			} else {
+				printf("game=%s|%s|%d|%d|%d|%d|%d|%d|%d\n",
+				    g->bundle_id, g->display_name, g->enabled,
+				    g->perf_mode, g->fan_policy, g->fan_duty,
+				    g->rgb_mode, g->fs_mode, g->fs_margin_pt);
+			}
 		}
 		return 0;
 	}
@@ -1062,6 +1130,14 @@ main(int argc, char **argv)
 		if (rc != 0) {
 			fprintf(stderr, "rw-gamectl: acl=%d failed: %s\n", v, strerror(rc));
 			return 1;
+		}
+		if (v == 0) {
+			(void)write_file_atomic(RW_PANEL_ACL_DISABLE_SENTINEL, "1\n", 2u);
+		} else {
+			if (unlink(RW_PANEL_ACL_DISABLE_SENTINEL) != 0 && errno != ENOENT) {
+				fprintf(stderr, "rw-gamectl: warn unlink %s: %s\n",
+				    RW_PANEL_ACL_DISABLE_SENTINEL, strerror(errno));
+			}
 		}
 		(void)notify_post(RW_NOTIFY_GAMECTL);
 		return 0;

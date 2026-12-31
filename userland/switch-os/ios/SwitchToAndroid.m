@@ -127,16 +127,41 @@ extern char **environ;
     _switching = YES;
     [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:1] withRowAnimation:UITableViewRowAnimationNone];
 
+    __weak typeof(self) weakSelf = self;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         pid_t pid = 0;
+        int exitCode = -1;
         char *argv[] = { "/var/jb/usr/bin/nx-reboot-android", NULL };
         int rc = posix_spawn(&pid, "/var/jb/usr/bin/nx-reboot-android", NULL, NULL, argv, environ);
         if (rc == 0 && pid > 0) {
             int st = 0;
-            waitpid(pid, &st, 0);
+            while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+            exitCode = WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+        } else {
+            exitCode = rc;
         }
-        char *argv2[] = { "/var/jb/sbin/reboot", NULL };
-        (void)posix_spawn(&pid, "/var/jb/sbin/reboot", NULL, NULL, argv2, environ);
+        if (exitCode != 0) {
+            pid_t pid2 = 0;
+            char *argv2[] = { "/var/jb/usr/sbin/reboot", NULL };
+            int rc2 = posix_spawn(&pid2, "/var/jb/usr/sbin/reboot", NULL, NULL, argv2, environ);
+            if (rc2 == 0 && pid2 > 0) {
+                int st2 = 0;
+                while (waitpid(pid2, &st2, 0) < 0 && errno == EINTR) {}
+            }
+        }
+        /* If still alive after 1.5s, reboot did not happen — unlock UI and surface error. */
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1500 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+            __strong typeof(self) ss = weakSelf;
+            if (!ss) return;
+            ss->_switching = NO;
+            [ss.tableView reloadSections:[NSIndexSet indexSetWithIndex:1] withRowAnimation:UITableViewRowAnimationNone];
+            UIAlertController *ac = [UIAlertController
+                alertControllerWithTitle:@"切回安卓失败"
+                                 message:[NSString stringWithFormat:@"引导切槽命令未完成重启（返回码 %d）。请检查 /var/jb/usr/bin/nx-reboot-android 权限或稍后重试。", exitCode]
+                          preferredStyle:UIAlertControllerStyleAlert];
+            [ac addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+            [ss presentViewController:ac animated:YES completion:nil];
+        });
     });
 }
 
