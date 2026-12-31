@@ -68,8 +68,13 @@ typedef struct {
 	int  fan_policy;   /* -1=follow preset/daily, 0..3=off/quiet/auto/manual */
 	int  fan_duty;     /* 35..100 (used when fan_policy==manual) */
 	int  rgb_mode;     /* -1=follow preset/daily, 0..5 */
-	int  fs_mode;      /* 0=stock, 1=landscape keep bottom, 2=full all */
-	int  fs_margin_pt; /* 0..24 pt */
+	int      fs_mode;      /* 0=stock, 1=landscape keep bottom, 2=full all */
+	int      fs_margin_pt; /* 0..24 pt */
+	int      trig_mode;    /* -1=follow global/auto-on, 0=off, 1=custom coords */
+	uint32_t trig_lx;      /* portrait px 0..1215 */
+	uint32_t trig_ly;      /* portrait px 0..2687 */
+	uint32_t trig_rx;      /* portrait px 0..1215 */
+	uint32_t trig_ry;      /* portrait px 0..2687 */
 } rw_gs_game_t;
 
 typedef struct {
@@ -264,6 +269,20 @@ rw_gs_game_clamp(rw_gs_game_t *g)
 	g->rgb_mode     = rw_ctrl_clamp_int(g->rgb_mode, -1, 5);
 	g->fs_mode      = rw_ctrl_clamp_int(g->fs_mode, RW_GS_FS_OFF, RW_GS_FS_FULL_ALL);
 	g->fs_margin_pt = rw_ctrl_clamp_int(g->fs_margin_pt, 0, RW_GS_FS_MARGIN_MAX);
+	if (g->trig_mode < -1 || g->trig_mode > 1) {
+		g->trig_mode = -1;
+	}
+	if (g->trig_lx == 0u && g->trig_ly == 0u && g->trig_rx == 0u && g->trig_ry == 0u) {
+		g->trig_lx = 260u;
+		g->trig_ly = 520u;
+		g->trig_rx = 260u;
+		g->trig_ry = 2168u;
+	} else {
+		if (g->trig_lx >= 1216u) g->trig_lx = 1215u;
+		if (g->trig_ly >= 2688u) g->trig_ly = 2687u;
+		if (g->trig_rx >= 1216u) g->trig_rx = 1215u;
+		if (g->trig_ry >= 2688u) g->trig_ry = 2687u;
+	}
 }
 
 static inline void
@@ -297,6 +316,11 @@ rw_gs_cfg_defaults(rw_gs_cfg_t *cfg)
 	g->rgb_mode     = 4; /* 电竞流光 */
 	g->fs_mode      = RW_GS_FS_LANDSCAPE_KEEP_BOTTOM;
 	g->fs_margin_pt = 0;
+	g->trig_mode    = -1;
+	g->trig_lx      = 260u;
+	g->trig_ly      = 520u;
+	g->trig_rx      = 260u;
+	g->trig_ry      = 2168u;
 	cfg->count      = 1u;
 }
 
@@ -386,11 +410,21 @@ rw_gs_cfg_format(const rw_gs_cfg_t *cfg, char *buf, size_t sz)
 			continue;
 		}
 		rw_gs_game_clamp(&g);
-		int w = snprintf(buf + off, sz - (size_t)off,
-		    "game=%s|%s|%d|%d|%d|%d|%d|%d|%d\n",
-		    g.bundle_id, g.display_name,
-		    g.enabled, g.perf_mode, g.fan_policy, g.fan_duty,
-		    g.rgb_mode, g.fs_mode, g.fs_margin_pt);
+		int w;
+		if (g.trig_mode != -1) {
+			w = snprintf(buf + off, sz - (size_t)off,
+			    "game=%s|%s|%d|%d|%d|%d|%d|%d|%d|%d|%u|%u|%u|%u\n",
+			    g.bundle_id, g.display_name,
+			    g.enabled, g.perf_mode, g.fan_policy, g.fan_duty,
+			    g.rgb_mode, g.fs_mode, g.fs_margin_pt,
+			    g.trig_mode, g.trig_lx, g.trig_ly, g.trig_rx, g.trig_ry);
+		} else {
+			w = snprintf(buf + off, sz - (size_t)off,
+			    "game=%s|%s|%d|%d|%d|%d|%d|%d|%d\n",
+			    g.bundle_id, g.display_name,
+			    g.enabled, g.perf_mode, g.fan_policy, g.fan_duty,
+			    g.rgb_mode, g.fs_mode, g.fs_margin_pt);
+		}
 		if (w <= 0 || (size_t)w >= sz - (size_t)off) {
 			return -1;
 		}
@@ -402,32 +436,40 @@ rw_gs_cfg_format(const rw_gs_cfg_t *cfg, char *buf, size_t sz)
 static inline bool
 rw_gs_parse_game_line(const char *val, rw_gs_game_t *out)
 {
-	const char *fields[9];
-	size_t flens[9];
+	const char *fields[14];
+	size_t flens[14];
 	const char *p = val;
 	char tmp[RW_GS_BID_MAX];
 	int iv;
+	int nfields = 0;
 
 	if (val == NULL || out == NULL) {
 		return false;
 	}
-	for (int f = 0; f < 9; f++) {
+	for (int f = 0; f < 14; f++) {
 		fields[f] = p;
-		if (f < 8) {
-			const char *bar = strchr(p, '|');
-			if (bar == NULL) {
-				return false;
-			}
-			flens[f] = (size_t)(bar - p);
-			p = bar + 1;
-		} else {
+		const char *bar = strchr(p, '|');
+		if (bar == NULL) {
 			flens[f] = strlen(p);
+			nfields = f + 1;
+			break;
 		}
+		flens[f] = (size_t)(bar - p);
+		p = bar + 1;
+		nfields = f + 1;
+	}
+	if (nfields != 9 && nfields != 14) {
+		return false;
 	}
 	if (flens[0] == 0u || flens[0] >= RW_GS_BID_MAX || flens[1] >= RW_GS_NAME_MAX) {
 		return false;
 	}
 	memset(out, 0, sizeof(*out));
+	out->trig_mode = -1;
+	out->trig_lx = 260u;
+	out->trig_ly = 520u;
+	out->trig_rx = 260u;
+	out->trig_ry = 2168u;
 	memcpy(out->bundle_id, fields[0], flens[0]);
 	out->bundle_id[flens[0]] = '\0';
 	if (!rw_gs_valid_bundle_id(out->bundle_id)) {
@@ -456,6 +498,26 @@ rw_gs_parse_game_line(const char *val, rw_gs_game_t *out)
 			return false;
 		}
 		*targets[i] = iv;
+	}
+	if (nfields == 14) {
+		int tvals[5] = { -1, 260, 520, 260, 2168 };
+		for (int i = 0; i < 5; i++) {
+			size_t fl = flens[9 + i];
+			if (fl == 0u || fl >= 16u) {
+				return false;
+			}
+			memcpy(tmp, fields[9 + i], fl);
+			tmp[fl] = '\0';
+			if (!rw_ctrl_parse_i32(tmp, &iv)) {
+				return false;
+			}
+			tvals[i] = iv;
+		}
+		out->trig_mode = tvals[0];
+		out->trig_lx = (tvals[1] > 0) ? (uint32_t)tvals[1] : 0u;
+		out->trig_ly = (tvals[2] > 0) ? (uint32_t)tvals[2] : 0u;
+		out->trig_rx = (tvals[3] > 0) ? (uint32_t)tvals[3] : 0u;
+		out->trig_ry = (tvals[4] > 0) ? (uint32_t)tvals[4] : 0u;
 	}
 	rw_gs_game_clamp(out);
 	return true;

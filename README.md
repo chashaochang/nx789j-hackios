@@ -19,6 +19,10 @@
 
 ## 更新说明
 
+- **2026-12-31（Wave 13：产品级 UI 双风格重构 + 单游戏 520 Hz 肩键映射 + OLED ACL 开关 — 已部署验收）**：
+  - **系统类 App → 纯 Apple iOS 26 原生风格**（自动适配浅/深色、`UITableViewStyleInsetGrouped`、`prefersLargeTitles`、SF Symbols、零 `PrivateFrameworks`）：重写 `SwitchToAndroid.app`（`userland/switch-os/ios/SwitchToAndroid.m`）；将通话录音从 `RedMagicControl.app` 拆分为独立语音备忘录风 `RedwoodCallRecorder.app`（`userland/callrec/RedwoodCallRecorder.m` + `Info.plist` + 波形图标，底部播放条与分享导出，对齐 `rw-callrecctl` CLI 参数）。`RedwoodStoreSwitch.app` 保持原生 iOS 26 风格。
+  - **红魔硬件/游戏 App → 纯红魔 OS 10 机甲电竞风格**（`RedMagicControl.app` 精简为 4 标签：`战控` / `涡轮` / `光效` / `游戏`）：移除模糊光晕与青蓝渐变，改用哑光战术黑曜石底色 `#050608` + 45° CNC 斜纹、45° 切角装甲卡片 `#0B0D12` + 钛灰描边 + `#E51D2B` 炽红切角标记、钛白/炽红双色表盘与硬朗竖条节标题。
+  - **单游戏 520 Hz 肩键与 OLED 省电开关**：`rw_gamespace_core.h` / `rw_gamectl.c` / `RedMagicControl.m` 支持 9/14 字段兼容与每款游戏独立 `trig_mode`（跟随全局 / 关闭 / 自定义坐标，16 参 `gs-set`）并新增 `rw-gamectl acl <0|1>` 与战控页 `OLED 省电限流 (ACL)` 开关；清理设备陈旧备份 `RedMagicControl.app.bak_pre_gs` 并保留 `.bak_w12` 回滚。
 - **2026-12-31（Wave 12：游戏空间可视化 520 Hz 双触控肩键映射 UI — 已部署验收）**：
   - 在 `userland/redmagic_control/rw_gamespace_core.h` 新增 `hw.nx789j_triggers_stats` 遥测解析（`rw_gs_parse_triggers_stats`）、横屏画布 ↔ 竖屏帧缓冲双向坐标投射（`rw_gs_trig_px_to_land` / `rw_gs_trig_land_to_px`）与 3 套预设（默认 / FPS 射瞄 / MOBA 技能），并在 `scripts/kernel/test_gamespace_host.py` 补充 clang/gcc ASan+UBSan 双向往返与越界钳位单测（全绿）。
   - 在 `RedMagicControl.m` 新增纯 UIKit/CoreGraphics 拖拽映射页 `RMCTriggerMapperViewController`（`2688:1216` 等比烟熏碳纤维画布、`L` 红 / `R` 青双准星拖拽、实时 `px`/`diff` 遥测、休眠/520 Hz 激活切换与一键 AOT 校准），同步接入竞技空间大厅抽屉（`520Hz 双肩键` 行）与「游戏空间」主页卡片（零 `PrivateFrameworks`，`-Wall -Wextra -Werror` 实签部署，保留 `.bak_w11` 回滚）。真机已完成 `triggers-map` 往返读写与全子系统健康校验（`dasd runs=24` 零重启、`0` `.ips` 崩溃）。

@@ -39,15 +39,12 @@
 
 #include "rw_control_core.h"
 #include "rw_gamespace_core.h"
-#include "rw_callrec_ring.h"
-#include "rw_callrec_core.h"
 
 static NSString *const kRMCDataUpdated = @"com.nx789j.redmagiccontrol.dataUpdated";
 static const char *const kRMCGameCtlPaths[] = {
 	"/var/jb/usr/libexec/rw-gamectl",
 	"/var/jb/usr/bin/rw-gamectl",
 };
-static const char *const kRMCCallRecCtlPath = "/var/jb/usr/bin/rw-callrecctl";
 
 static const double kRMCMaxFanRPM = 23000.0;
 static const double kRMCPi = 3.14159265358979323846;
@@ -427,29 +424,106 @@ rmc_make_glass_button(NSString *title, UIImage *image, CGFloat fontSize, BOOL pr
 	return btn;
 }
 
-/* True borderless iOS 26 Liquid Glass Card (alpha=1.0, clear bg, cornerConfiguration, subviews in contentView!) */
-@interface RMCGlassCard : UIVisualEffectView
+/* Pure RedMagic OS 10 Mecha Armor Panel (45-deg chamfered obsidian + titanium hairline + crimson notch) */
+static CGPathRef
+rmc_chamfer_path(CGRect r, CGFloat tl, CGFloat tr, CGFloat br, CGFloat bl)
+{
+	CGFloat w = r.size.width, h = r.size.height;
+	CGFloat maxC = MAX(0.0, MIN(w, h) * 0.50);
+	tl = MIN(MAX(0.0, tl), maxC);
+	tr = MIN(MAX(0.0, tr), maxC);
+	br = MIN(MAX(0.0, br), maxC);
+	bl = MIN(MAX(0.0, bl), maxC);
+	CGFloat x0 = r.origin.x, y0 = r.origin.y;
+	CGFloat x1 = x0 + w,     y1 = y0 + h;
+	CGMutablePathRef path = CGPathCreateMutable();
+	CGPathMoveToPoint(path, NULL, x0 + tl, y0);
+	CGPathAddLineToPoint(path, NULL, x1 - tr, y0);
+	if (tr > 0.0) CGPathAddLineToPoint(path, NULL, x1, y0 + tr);
+	CGPathAddLineToPoint(path, NULL, x1, y1 - br);
+	if (br > 0.0) CGPathAddLineToPoint(path, NULL, x1 - br, y1);
+	CGPathAddLineToPoint(path, NULL, x0 + bl, y1);
+	if (bl > 0.0) CGPathAddLineToPoint(path, NULL, x0, y1 - bl);
+	CGPathAddLineToPoint(path, NULL, x0, y0 + tl);
+	CGPathCloseSubpath(path);
+	return path;
+}
+
+@interface RMCGlassCard : UIView
+@property (nonatomic, strong, readonly) UIView *contentView;
 - (instancetype)initWithRadius:(CGFloat)radius tint:(UIColor *)tint;
 @end
 
-@implementation RMCGlassCard
+@implementation RMCGlassCard {
+	CAShapeLayer *_mask;
+	CAShapeLayer *_rim;
+	CAShapeLayer *_notch;
+}
+
 - (instancetype)initWithRadius:(CGFloat)radius tint:(UIColor *)tint
 {
-	(void)tint;
-	self = [super initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleDark]];
+	(void)radius; (void)tint;
+	self = [super initWithFrame:CGRectZero];
 	if (self) {
 		self.translatesAutoresizingMaskIntoConstraints = NO;
-		self.backgroundColor = [UIColor colorWithRed:0.055 green:0.067 blue:0.098 alpha:0.80];
+		self.backgroundColor = [UIColor colorWithRed:0.043 green:0.051 blue:0.071 alpha:1.0]; /* #0B0D12 */
 		self.alpha = 1.0;
-		CGFloat r = MIN(radius, 16.0);
-		self.layer.cornerRadius = r;
-		self.layer.cornerCurve = kCACornerCurveContinuous;
-		self.layer.masksToBounds = YES;
-		self.layer.borderWidth = 0.6;
-		self.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.10].CGColor;
+
+		_contentView = [[UIView alloc] init];
+		_contentView.translatesAutoresizingMaskIntoConstraints = NO;
+		_contentView.backgroundColor = [UIColor clearColor];
+		[self addSubview:_contentView];
+		[NSLayoutConstraint activateConstraints:@[
+			[_contentView.topAnchor constraintEqualToAnchor:self.topAnchor],
+			[_contentView.bottomAnchor constraintEqualToAnchor:self.bottomAnchor],
+			[_contentView.leadingAnchor constraintEqualToAnchor:self.leadingAnchor],
+			[_contentView.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
+		]];
+
+		_mask = [CAShapeLayer layer];
+		_rim = [CAShapeLayer layer];
+		_rim.fillColor = [UIColor clearColor].CGColor;
+		_rim.strokeColor = [UIColor colorWithWhite:1.0 alpha:0.14].CGColor;
+		_rim.lineWidth = 1.0;
+		[self.layer addSublayer:_rim];
+
+		_notch = [CAShapeLayer layer];
+		_notch.fillColor = [UIColor clearColor].CGColor;
+		_notch.strokeColor = [UIColor colorWithRed:0.898 green:0.114 blue:0.169 alpha:0.95].CGColor; /* #E51D2B */
+		_notch.lineWidth = 2.0;
+		[self.layer addSublayer:_notch];
 	}
 	return self;
 }
+
+- (void)layoutSubviews
+{
+	[super layoutSubviews];
+	CGRect b = self.bounds;
+	if (b.size.width < 4.0 || b.size.height < 4.0) return;
+	[CATransaction begin];
+	[CATransaction setDisableActions:YES];
+	CGPathRef p = rmc_chamfer_path(b, 12.0, 3.0, 12.0, 3.0);
+	_mask.frame = b;
+	_mask.path = p;
+	self.layer.mask = _mask;
+	_rim.frame = b;
+	_rim.path = p;
+	CGPathRelease(p);
+
+	CGMutablePathRef np = CGPathCreateMutable();
+	CGPathMoveToPoint(np, NULL, 12.0, 1.0);
+	CGPathAddLineToPoint(np, NULL, MIN(30.0, b.size.width * 0.4), 1.0);
+	CGPathMoveToPoint(np, NULL, 0.5, 12.5);
+	CGPathAddLineToPoint(np, NULL, 12.5, 0.5);
+	_notch.frame = b;
+	_notch.path = np;
+	CGPathRelease(np);
+	[self.layer addSublayer:_rim];
+	[self.layer addSublayer:_notch];
+	[CATransaction commit];
+}
+
 @end
 
 static RMCGlassCard *
@@ -458,14 +532,14 @@ rmc_make_cockpit_card(CGFloat radius, UIColor *tintColor)
 	return [[RMCGlassCard alloc] initWithRadius:radius tint:tintColor];
 }
 
-/* Living 3-orb radial atmospheric backdrop so Liquid Glass refracts shifting depth across the full screen */
+/* Matte tactical obsidian backdrop with subtle 45-deg CNC diagonal line pattern (zero color glow blobs) */
 @interface RMCAmbientBackdropView : UIView
 - (void)updatePrimary:(UIColor *)c1 secondary:(UIColor *)c2 tertiary:(UIColor *)c3;
 @end
 
 @implementation RMCAmbientBackdropView {
-	CAGradientLayer *_topAura;
-	CAShapeLayer *_gridLine;
+	CAShapeLayer *_cncLayer;
+	CAShapeLayer *_accentLine;
 }
 
 - (instancetype)initWithPrimary:(UIColor *)c1 secondary:(UIColor *)c2 tertiary:(UIColor *)c3
@@ -474,20 +548,19 @@ rmc_make_cockpit_card(CGFloat radius, UIColor *tintColor)
 	if (self) {
 		self.translatesAutoresizingMaskIntoConstraints = NO;
 		self.userInteractionEnabled = NO;
-		self.backgroundColor = rmc_bg_obsidian();
+		self.backgroundColor = [UIColor colorWithRed:0.020 green:0.024 blue:0.031 alpha:1.0]; /* #050608 */
 
-		_topAura = [CAGradientLayer layer];
-		_topAura.type = kCAGradientLayerRadial;
-		_topAura.startPoint = CGPointMake(0.5, 0.0);
-		_topAura.endPoint = CGPointMake(1.0, 0.62);
-		_topAura.locations = @[@0.0, @0.45, @1.0];
-		[self.layer addSublayer:_topAura];
+		_cncLayer = [CAShapeLayer layer];
+		_cncLayer.fillColor = [UIColor clearColor].CGColor;
+		_cncLayer.strokeColor = [UIColor colorWithWhite:1.0 alpha:0.026].CGColor;
+		_cncLayer.lineWidth = 0.6;
+		[self.layer addSublayer:_cncLayer];
 
-		_gridLine = [CAShapeLayer layer];
-		_gridLine.fillColor = [UIColor clearColor].CGColor;
-		_gridLine.strokeColor = [UIColor colorWithWhite:1.0 alpha:0.025].CGColor;
-		_gridLine.lineWidth = 0.6;
-		[self.layer addSublayer:_gridLine];
+		_accentLine = [CAShapeLayer layer];
+		_accentLine.fillColor = [UIColor clearColor].CGColor;
+		_accentLine.strokeColor = [UIColor colorWithRed:0.898 green:0.114 blue:0.169 alpha:0.16].CGColor;
+		_accentLine.lineWidth = 1.0;
+		[self.layer addSublayer:_accentLine];
 
 		[self updatePrimary:c1 secondary:c2 tertiary:c3];
 	}
@@ -501,31 +574,33 @@ rmc_make_cockpit_card(CGFloat radius, UIColor *tintColor)
 	if (w < 10 || h < 10) return;
 	[CATransaction begin];
 	[CATransaction setDisableActions:YES];
-	_topAura.frame = self.bounds;
 	UIBezierPath *hp = [UIBezierPath bezierPath];
-	[hp moveToPoint:CGPointMake(w * 0.12, 0.0)];
-	[hp addLineToPoint:CGPointMake(w * 0.92, h * 0.34)];
-	[hp moveToPoint:CGPointMake(0.0, h * 0.18)];
-	[hp addLineToPoint:CGPointMake(w, h * 0.56)];
-	_gridLine.frame = self.bounds;
-	_gridLine.path = hp.CGPath;
+	CGFloat step = 28.0;
+	for (CGFloat x = -h; x < w + h; x += step) {
+		[hp moveToPoint:CGPointMake(x, h)];
+		[hp addLineToPoint:CGPointMake(x + h, 0.0)];
+	}
+	_cncLayer.frame = self.bounds;
+	_cncLayer.path = hp.CGPath;
+
+	UIBezierPath *ap = [UIBezierPath bezierPath];
+	[ap moveToPoint:CGPointMake(0.0, 0.5)];
+	[ap addLineToPoint:CGPointMake(w * 0.42, 0.5)];
+	[ap addLineToPoint:CGPointMake(w * 0.46, 12.0)];
+	[ap addLineToPoint:CGPointMake(w, 12.0)];
+	_accentLine.frame = self.bounds;
+	_accentLine.path = ap.CGPath;
 	[CATransaction commit];
 }
 
 - (void)updatePrimary:(UIColor *)c1 secondary:(UIColor *)c2 tertiary:(UIColor *)c3
 {
 	(void)c2; (void)c3;
-	/* Strictly restrained dark obsidian + crimson top wash (no purple/cyan/green blobs). */
 	CGFloat r = 0, g = 0, b = 0, a = 0;
 	BOOL hot = (c1 != nil && [c1 getRed:&r green:&g blue:&b alpha:&a] && r > 0.72 && g < 0.30);
-	CGFloat peak = hot ? 0.20 : 0.13;
 	[CATransaction begin];
 	[CATransaction setDisableActions:YES];
-	_topAura.colors = @[
-		(id)[UIColor colorWithRed:0.76 green:0.08 blue:0.13 alpha:peak].CGColor,
-		(id)[UIColor colorWithRed:0.35 green:0.04 blue:0.07 alpha:peak * 0.28].CGColor,
-		(id)[UIColor clearColor].CGColor,
-	];
+	_accentLine.strokeColor = [UIColor colorWithRed:0.898 green:0.114 blue:0.169 alpha:(hot ? 0.36 : 0.14)].CGColor;
 	[CATransaction commit];
 }
 
@@ -564,15 +639,32 @@ rmc_setup_nav_bar_badge(UIViewController *vc, NSString *navTitle, NSString *badg
 	vc.navigationItem.rightBarButtonItem = item;
 }
 
-static UILabel *
+static UIView *
 rmc_section_eyebrow(NSString *text)
 {
+	UIView *wrap = [[UIView alloc] init];
+	wrap.translatesAutoresizingMaskIntoConstraints = NO;
+	UIView *bar = [[UIView alloc] init];
+	bar.translatesAutoresizingMaskIntoConstraints = NO;
+	bar.backgroundColor = [UIColor colorWithRed:0.898 green:0.114 blue:0.169 alpha:1.0]; /* #E51D2B */
 	UILabel *l = [[UILabel alloc] init];
 	l.translatesAutoresizingMaskIntoConstraints = NO;
 	l.text = text;
-	l.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightBold];
-	l.textColor = [UIColor colorWithWhite:0.62 alpha:1.0];
-	return l;
+	l.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightBold];
+	l.textColor = [UIColor colorWithRed:0.82 green:0.85 blue:0.90 alpha:1.0];
+	[wrap addSubview:bar];
+	[wrap addSubview:l];
+	[NSLayoutConstraint activateConstraints:@[
+		[wrap.heightAnchor constraintEqualToConstant:18],
+		[bar.leadingAnchor constraintEqualToAnchor:wrap.leadingAnchor constant:2],
+		[bar.centerYAnchor constraintEqualToAnchor:wrap.centerYAnchor],
+		[bar.widthAnchor constraintEqualToConstant:3],
+		[bar.heightAnchor constraintEqualToConstant:11],
+		[l.leadingAnchor constraintEqualToAnchor:bar.trailingAnchor constant:7],
+		[l.trailingAnchor constraintLessThanOrEqualToAnchor:wrap.trailingAnchor],
+		[l.centerYAnchor constraintEqualToAnchor:wrap.centerYAnchor],
+	]];
+	return wrap;
 }
 
 /* ---- Shared Data Store (Zero background timers!) ---------------------------------------------- */
@@ -583,6 +675,7 @@ rmc_section_eyebrow(NSString *text)
 @property (nonatomic, readonly) rw_gs_cfg_t gsCfg;
 @property (nonatomic, readonly) rw_gs_active_t gsActive;
 @property (nonatomic, readonly) rw_gs_dock_telem_t dockTelem;
+@property (nonatomic, readonly) int panelAcl;
 + (instancetype)shared;
 - (void)startForegroundPolling;
 - (void)stopForegroundPolling;
@@ -603,6 +696,7 @@ rmc_section_eyebrow(NSString *text)
 	rw_gs_cfg_t _gsCfg;
 	rw_gs_active_t _gsActive;
 	rw_gs_dock_telem_t _dockTelem;
+	int _panelAcl;
 	uint64_t _cmdSeq;
 	uint64_t _dockSeq;
 	BOOL _polling;
@@ -658,6 +752,7 @@ rmc_section_eyebrow(NSString *text)
 - (rw_gs_cfg_t)gsCfg { return _gsCfg; }
 - (rw_gs_active_t)gsActive { return _gsActive; }
 - (rw_gs_dock_telem_t)dockTelem { return _dockTelem; }
+- (int)panelAcl { return _panelAcl; }
 
 - (void)_registerNotifications
 {
@@ -807,12 +902,18 @@ rmc_section_eyebrow(NSString *text)
 		if (rmc_read_sysctl_str("hw.nx789j_triggers_stats", buf, sizeof(buf))) {
 			(void)rw_gs_parse_triggers_stats(buf, &dockSnap);
 		}
+		int aclVal = 0;
+		size_t aclLen = sizeof(aclVal);
+		if (sysctlbyname("hw.nx789j_panel_acl", &aclVal, &aclLen, NULL, 0) != 0) {
+			aclVal = -1;
+		}
 
 		dispatch_async(dispatch_get_main_queue(), ^{
 			__strong typeof(self) ss = weakSelf;
 			if (!ss) return;
 			ss->_telem = snap;
 			ss->_gsActive = loadedAct;
+			ss->_panelAcl = aclVal;
 			if (ss->_dockSeq == expectedDockSeq) {
 				ss->_dockTelem = dockSnap;
 			}
@@ -837,8 +938,8 @@ rmc_section_eyebrow(NSString *text)
 	if (helper == NULL) return ENOENT;
 
 	NSUInteger count = args.count;
-	if (count > 14) return EINVAL;
-	char *argv_exec[16];
+	if (count > 20) return EINVAL;
+	char *argv_exec[24];
 	argv_exec[0] = (char *)helper;
 	for (NSUInteger i = 0; i < count; i++) {
 		argv_exec[i + 1] = (char *)[args[i] UTF8String];
@@ -996,7 +1097,7 @@ rmc_section_eyebrow(NSString *text)
 	UILabel *_titleLabel;
 	UILabel *_valueLabel;
 	UILabel *_unitLabel;
-	UIVisualEffectView *_subPill;
+	UIView *_subPill;
 	UILabel *_subLabel;
 	CGFloat _lastW;
 	CGFloat _lastH;
@@ -1012,22 +1113,22 @@ rmc_section_eyebrow(NSString *text)
 
 		_ticksLayer = [CAShapeLayer layer];
 		_ticksLayer.fillColor = [UIColor clearColor].CGColor;
-		_ticksLayer.strokeColor = [UIColor colorWithWhite:1.0 alpha:0.20].CGColor;
+		_ticksLayer.strokeColor = [UIColor colorWithWhite:1.0 alpha:0.22].CGColor;
 		_ticksLayer.lineWidth = 1.25;
 		[self.layer addSublayer:_ticksLayer];
 
 		_trackLayer = [CAShapeLayer layer];
 		_trackLayer.fillColor = [UIColor clearColor].CGColor;
 		_trackLayer.strokeColor = [UIColor colorWithWhite:1.0 alpha:0.10].CGColor;
-		_trackLayer.lineWidth = 8.0;
-		_trackLayer.lineCap = kCALineCapRound;
+		_trackLayer.lineWidth = 7.0;
+		_trackLayer.lineCap = kCALineCapButt;
 		[self.layer addSublayer:_trackLayer];
 
 		_arcMask = [CAShapeLayer layer];
 		_arcMask.fillColor = [UIColor clearColor].CGColor;
 		_arcMask.strokeColor = [UIColor whiteColor].CGColor;
-		_arcMask.lineWidth = 8.0;
-		_arcMask.lineCap = kCALineCapRound;
+		_arcMask.lineWidth = 7.0;
+		_arcMask.lineCap = kCALineCapButt;
 		_arcMask.strokeStart = 0.0;
 		_arcMask.strokeEnd = 0.0;
 
@@ -1035,19 +1136,18 @@ rmc_section_eyebrow(NSString *text)
 		_arcGrad.startPoint = CGPointMake(0.0, 1.0);
 		_arcGrad.endPoint = CGPointMake(1.0, 0.0);
 		_arcGrad.colors = @[
-			(id)[accent colorWithAlphaComponent:0.70].CGColor,
 			(id)accent.CGColor,
-			(id)[UIColor whiteColor].CGColor,
+			(id)[UIColor colorWithRed:0.910 green:0.925 blue:0.949 alpha:1.0].CGColor,
 		];
-		_arcGrad.locations = @[@0.0, @0.78, @1.0];
+		_arcGrad.locations = @[@0.0, @1.0];
 		_arcGrad.mask = _arcMask;
 		[self.layer addSublayer:_arcGrad];
 
 		_floorTickLayer = [CAShapeLayer layer];
 		_floorTickLayer.fillColor = [UIColor clearColor].CGColor;
-		_floorTickLayer.strokeColor = [UIColor whiteColor].CGColor;
-		_floorTickLayer.lineWidth = 2.6;
-		_floorTickLayer.lineCap = kCALineCapRound;
+		_floorTickLayer.strokeColor = [UIColor colorWithRed:0.898 green:0.114 blue:0.169 alpha:1.0].CGColor;
+		_floorTickLayer.lineWidth = 2.4;
+		_floorTickLayer.lineCap = kCALineCapButt;
 		_floorTickLayer.hidden = YES;
 		[self.layer addSublayer:_floorTickLayer];
 
@@ -1055,7 +1155,7 @@ rmc_section_eyebrow(NSString *text)
 		_titleLabel.translatesAutoresizingMaskIntoConstraints = NO;
 		_titleLabel.text = title;
 		_titleLabel.font = [UIFont monospacedSystemFontOfSize:10.0 weight:UIFontWeightBold];
-		_titleLabel.textColor = [UIColor colorWithWhite:0.58 alpha:1.0];
+		_titleLabel.textColor = [UIColor colorWithRed:0.65 green:0.69 blue:0.74 alpha:1.0];
 		_titleLabel.textAlignment = NSTextAlignmentCenter;
 		[self addSubview:_titleLabel];
 
@@ -1063,7 +1163,7 @@ rmc_section_eyebrow(NSString *text)
 		_valueLabel.translatesAutoresizingMaskIntoConstraints = NO;
 		_valueLabel.text = @"--";
 		_valueLabel.font = [UIFont monospacedDigitSystemFontOfSize:26.0 weight:UIFontWeightBold];
-		_valueLabel.textColor = [UIColor whiteColor];
+		_valueLabel.textColor = [UIColor colorWithRed:0.910 green:0.925 blue:0.949 alpha:1.0];
 		_valueLabel.textAlignment = NSTextAlignmentCenter;
 		_valueLabel.adjustsFontSizeToFitWidth = YES;
 		_valueLabel.minimumScaleFactor = 0.72;
@@ -1073,11 +1173,16 @@ rmc_section_eyebrow(NSString *text)
 		_unitLabel.translatesAutoresizingMaskIntoConstraints = NO;
 		_unitLabel.text = unit;
 		_unitLabel.font = [UIFont monospacedSystemFontOfSize:10.5 weight:UIFontWeightSemibold];
-		_unitLabel.textColor = [UIColor colorWithWhite:0.65 alpha:1.0];
+		_unitLabel.textColor = [UIColor colorWithRed:0.65 green:0.69 blue:0.74 alpha:1.0];
 		_unitLabel.textAlignment = NSTextAlignmentCenter;
 		[self addSubview:_unitLabel];
 
-		_subPill = rmc_make_liquid_glass_view(1, NO, [accent colorWithAlphaComponent:0.24], 9.0, YES);
+		_subPill = [[UIView alloc] init];
+		_subPill.translatesAutoresizingMaskIntoConstraints = NO;
+		_subPill.backgroundColor = [UIColor colorWithRed:0.086 green:0.098 blue:0.125 alpha:1.0];
+		_subPill.layer.borderWidth = 1.0;
+		_subPill.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.14].CGColor;
+		_subPill.layer.cornerRadius = 3.0;
 		[self addSubview:_subPill];
 
 		_subLabel = [[UILabel alloc] init];
@@ -1086,7 +1191,7 @@ rmc_section_eyebrow(NSString *text)
 		_subLabel.font = [UIFont monospacedDigitSystemFontOfSize:10.5 weight:UIFontWeightBold];
 		_subLabel.textColor = accent;
 		_subLabel.textAlignment = NSTextAlignmentCenter;
-		[_subPill.contentView addSubview:_subLabel];
+		[_subPill addSubview:_subLabel];
 
 		[NSLayoutConstraint activateConstraints:@[
 			[_titleLabel.centerXAnchor constraintEqualToAnchor:self.centerXAnchor],
@@ -1101,10 +1206,10 @@ rmc_section_eyebrow(NSString *text)
 
 			[_subPill.centerXAnchor constraintEqualToAnchor:self.centerXAnchor],
 			[_subPill.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-4],
-			[_subLabel.leadingAnchor constraintEqualToAnchor:_subPill.contentView.leadingAnchor constant:10],
-			[_subLabel.trailingAnchor constraintEqualToAnchor:_subPill.contentView.trailingAnchor constant:-10],
-			[_subLabel.topAnchor constraintEqualToAnchor:_subPill.contentView.topAnchor constant:3],
-			[_subLabel.bottomAnchor constraintEqualToAnchor:_subPill.contentView.bottomAnchor constant:-3],
+			[_subLabel.leadingAnchor constraintEqualToAnchor:_subPill.leadingAnchor constant:8],
+			[_subLabel.trailingAnchor constraintEqualToAnchor:_subPill.trailingAnchor constant:-8],
+			[_subLabel.topAnchor constraintEqualToAnchor:_subPill.topAnchor constant:2],
+			[_subLabel.bottomAnchor constraintEqualToAnchor:_subPill.bottomAnchor constant:-2],
 		]];
 	}
 	return self;
@@ -1178,7 +1283,7 @@ rmc_section_eyebrow(NSString *text)
 	_valueLabel.text = valText;
 	_subLabel.text = subText;
 	_subLabel.textColor = subColor;
-	_subPill.effect = rmc_make_glass_effect(1, NO, [subColor colorWithAlphaComponent:0.24]);
+	_subPill.layer.borderColor = [subColor colorWithAlphaComponent:0.55].CGColor;
 
 	CGFloat clamped = progress < 0.0 ? 0.0 : (progress > 1.0 ? 1.0 : progress);
 	_floorFrac = floorFrac;
@@ -1187,9 +1292,8 @@ rmc_section_eyebrow(NSString *text)
 	[CATransaction begin];
 	[CATransaction setAnimationDuration:0.35];
 	_arcGrad.colors = @[
-		(id)[accent colorWithAlphaComponent:0.72].CGColor,
 		(id)accent.CGColor,
-		(id)[UIColor colorWithWhite:1.0 alpha:0.95].CGColor,
+		(id)[UIColor colorWithRed:0.910 green:0.925 blue:0.949 alpha:1.0].CGColor,
 	];
 	_arcMask.strokeEnd = clamped;
 	[CATransaction commit];
@@ -1780,10 +1884,13 @@ rmc_section_eyebrow(NSString *text)
 	UIColor *_accent;
 	UIImageView *_emblemView;
 	UIView *_emblemGlow;
+	UIView *_activeStrip;
 	UIView *_activeDot;
 	UILabel *_titleLabel;
 	UILabel *_specLabel;
-	UIVisualEffectView *_glassBg;
+	UIView *_plateBg;
+	CAShapeLayer *_plateMask;
+	CAShapeLayer *_plateRim;
 	BOOL _selectedState;
 }
 
@@ -1797,16 +1904,26 @@ rmc_section_eyebrow(NSString *text)
 		self.backgroundColor = [UIColor clearColor];
 		self.clipsToBounds = NO;
 
-		_glassBg = rmc_make_liquid_glass_view(0, YES, nil, 15.0, NO);
-		_glassBg.layer.cornerRadius = 15.0;
-		_glassBg.layer.cornerCurve = kCACornerCurveContinuous;
-		_glassBg.layer.masksToBounds = YES;
-		_glassBg.layer.borderWidth = 0.6;
-		_glassBg.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.10].CGColor;
-		_glassBg.backgroundColor = [UIColor colorWithRed:0.059 green:0.071 blue:0.102 alpha:0.82];
-		[self addSubview:_glassBg];
+		_plateBg = [[UIView alloc] init];
+		_plateBg.translatesAutoresizingMaskIntoConstraints = NO;
+		_plateBg.userInteractionEnabled = NO;
+		_plateBg.backgroundColor = [UIColor colorWithRed:0.055 green:0.063 blue:0.086 alpha:1.0]; /* #0E1016 */
+		[self addSubview:_plateBg];
 
-		UIView *cv = _glassBg.contentView;
+		_plateMask = [CAShapeLayer layer];
+		_plateRim = [CAShapeLayer layer];
+		_plateRim.fillColor = [UIColor clearColor].CGColor;
+		_plateRim.strokeColor = [UIColor colorWithWhite:1.0 alpha:0.14].CGColor;
+		_plateRim.lineWidth = 1.0;
+		[_plateBg.layer addSublayer:_plateRim];
+
+		_activeStrip = [[UIView alloc] init];
+		_activeStrip.translatesAutoresizingMaskIntoConstraints = NO;
+		_activeStrip.backgroundColor = [UIColor colorWithRed:0.898 green:0.114 blue:0.169 alpha:1.0];
+		_activeStrip.hidden = YES;
+		[_plateBg addSubview:_activeStrip];
+
+		UIView *cv = _plateBg;
 
 		_emblemGlow = [[UIView alloc] init];
 		_emblemGlow.translatesAutoresizingMaskIntoConstraints = NO;
@@ -1821,6 +1938,7 @@ rmc_section_eyebrow(NSString *text)
 
 		_activeDot = [[UIView alloc] init];
 		_activeDot.translatesAutoresizingMaskIntoConstraints = NO;
+		_activeDot.backgroundColor = [UIColor colorWithRed:0.898 green:0.114 blue:0.169 alpha:1.0];
 		_activeDot.hidden = YES;
 		[cv addSubview:_activeDot];
 
@@ -1837,33 +1955,38 @@ rmc_section_eyebrow(NSString *text)
 		_specLabel.userInteractionEnabled = NO;
 		_specLabel.text = rmc_scene_spec(mode);
 		_specLabel.font = [UIFont monospacedDigitSystemFontOfSize:10.5 weight:UIFontWeightMedium];
-		_specLabel.textColor = [UIColor colorWithWhite:0.72 alpha:1.0];
+		_specLabel.textColor = [UIColor colorWithWhite:0.62 alpha:1.0];
 		_specLabel.adjustsFontSizeToFitWidth = YES;
 		_specLabel.minimumScaleFactor = 0.80;
 		[cv addSubview:_specLabel];
 
 		[NSLayoutConstraint activateConstraints:@[
-			[self.heightAnchor constraintEqualToConstant:118],
+			[self.heightAnchor constraintEqualToConstant:116],
 
-			[_glassBg.topAnchor constraintEqualToAnchor:self.topAnchor],
-			[_glassBg.bottomAnchor constraintEqualToAnchor:self.bottomAnchor],
-			[_glassBg.leadingAnchor constraintEqualToAnchor:self.leadingAnchor],
-			[_glassBg.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
+			[_plateBg.topAnchor constraintEqualToAnchor:self.topAnchor],
+			[_plateBg.bottomAnchor constraintEqualToAnchor:self.bottomAnchor],
+			[_plateBg.leadingAnchor constraintEqualToAnchor:self.leadingAnchor],
+			[_plateBg.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
 
-			[_emblemGlow.leadingAnchor constraintEqualToAnchor:cv.leadingAnchor constant:12],
+			[_activeStrip.leadingAnchor constraintEqualToAnchor:cv.leadingAnchor],
+			[_activeStrip.topAnchor constraintEqualToAnchor:cv.topAnchor constant:16],
+			[_activeStrip.bottomAnchor constraintEqualToAnchor:cv.bottomAnchor constant:-16],
+			[_activeStrip.widthAnchor constraintEqualToConstant:3],
+
+			[_emblemGlow.leadingAnchor constraintEqualToAnchor:cv.leadingAnchor constant:13],
 			[_emblemGlow.topAnchor constraintEqualToAnchor:cv.topAnchor constant:11],
-			[_emblemGlow.widthAnchor constraintEqualToConstant:52],
-			[_emblemGlow.heightAnchor constraintEqualToConstant:52],
+			[_emblemGlow.widthAnchor constraintEqualToConstant:50],
+			[_emblemGlow.heightAnchor constraintEqualToConstant:50],
 
 			[_emblemView.centerXAnchor constraintEqualToAnchor:_emblemGlow.centerXAnchor],
 			[_emblemView.centerYAnchor constraintEqualToAnchor:_emblemGlow.centerYAnchor],
-			[_emblemView.widthAnchor constraintEqualToConstant:48],
-			[_emblemView.heightAnchor constraintEqualToConstant:48],
+			[_emblemView.widthAnchor constraintEqualToConstant:46],
+			[_emblemView.heightAnchor constraintEqualToConstant:46],
 
-			[_activeDot.topAnchor constraintEqualToAnchor:cv.topAnchor constant:16],
-			[_activeDot.trailingAnchor constraintEqualToAnchor:cv.trailingAnchor constant:-15],
-			[_activeDot.widthAnchor constraintEqualToConstant:9],
-			[_activeDot.heightAnchor constraintEqualToConstant:9],
+			[_activeDot.topAnchor constraintEqualToAnchor:cv.topAnchor constant:14],
+			[_activeDot.trailingAnchor constraintEqualToAnchor:cv.trailingAnchor constant:-14],
+			[_activeDot.widthAnchor constraintEqualToConstant:6],
+			[_activeDot.heightAnchor constraintEqualToConstant:6],
 
 			[_titleLabel.leadingAnchor constraintEqualToAnchor:cv.leadingAnchor constant:14],
 			[_titleLabel.trailingAnchor constraintEqualToAnchor:cv.trailingAnchor constant:-12],
@@ -1877,30 +2000,48 @@ rmc_section_eyebrow(NSString *text)
 	return self;
 }
 
+- (void)layoutSubviews
+{
+	[super layoutSubviews];
+	CGRect b = _plateBg.bounds;
+	if (b.size.width < 4 || b.size.height < 4) return;
+	[CATransaction begin];
+	[CATransaction setDisableActions:YES];
+	CGPathRef p = rmc_chamfer_path(b, 10.0, 2.0, 10.0, 2.0);
+	_plateMask.frame = b;
+	_plateMask.path = p;
+	_plateBg.layer.mask = _plateMask;
+	_plateRim.frame = b;
+	_plateRim.path = p;
+	CGPathRelease(p);
+	[CATransaction commit];
+}
+
 - (void)setHighlighted:(BOOL)highlighted
 {
 	[super setHighlighted:highlighted];
-	[UIView animateWithDuration:0.12 animations:^{
-		self.transform = highlighted ? CGAffineTransformMakeScale(0.965, 0.965) : CGAffineTransformIdentity;
+	[UIView animateWithDuration:0.10 animations:^{
+		self.transform = highlighted ? CGAffineTransformMakeScale(0.97, 0.97) : CGAffineTransformIdentity;
 	}];
 }
 
 - (void)setModeSelected:(BOOL)selected
 {
-	if (_selectedState == selected && _glassBg.effect != nil) {
+	if (_selectedState == selected && _plateRim.strokeColor != nil) {
 		return;
 	}
 	_selectedState = selected;
-	[UIView animateWithDuration:0.20 animations:^{
-		self->_glassBg.effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleDark];
-		self->_glassBg.backgroundColor = selected
-		    ? [UIColor colorWithRed:0.635 green:0.071 blue:0.118 alpha:0.46]
-		    : [UIColor colorWithRed:0.059 green:0.071 blue:0.102 alpha:0.82];
-		self->_glassBg.layer.borderWidth = selected ? 1.0 : 0.6;
-		self->_glassBg.layer.borderColor = (selected
-		    ? [UIColor colorWithRed:0.94 green:0.26 blue:0.32 alpha:0.78]
-		    : [UIColor colorWithWhite:1.0 alpha:0.10]).CGColor;
-		self->_specLabel.textColor = selected ? [UIColor colorWithWhite:0.92 alpha:1.0] : [UIColor colorWithWhite:0.62 alpha:1.0];
+	_activeStrip.hidden = !selected;
+	_activeDot.hidden = !selected;
+	[UIView animateWithDuration:0.16 animations:^{
+		self->_plateBg.backgroundColor = selected
+		    ? [UIColor colorWithRed:0.118 green:0.031 blue:0.043 alpha:1.0]
+		    : [UIColor colorWithRed:0.055 green:0.063 blue:0.086 alpha:1.0];
+		self->_plateRim.lineWidth = selected ? 1.5 : 1.0;
+		self->_plateRim.strokeColor = (selected
+		    ? [UIColor colorWithRed:0.898 green:0.114 blue:0.169 alpha:0.95]
+		    : [UIColor colorWithWhite:1.0 alpha:0.14]).CGColor;
+		self->_specLabel.textColor = selected ? [UIColor colorWithWhite:0.92 alpha:1.0] : [UIColor colorWithWhite:0.60 alpha:1.0];
 	}];
 }
 
@@ -1917,7 +2058,9 @@ rmc_section_eyebrow(NSString *text)
 @end
 
 @implementation RMCTileButton {
-	UIVisualEffectView *_glassBg;
+	UIView *_plateBg;
+	CAShapeLayer *_plateMask;
+	CAShapeLayer *_plateRim;
 	BOOL _hasInitState;
 	BOOL _lastSelected;
 	uint32_t _lastAccentRGBA;
@@ -1931,18 +2074,23 @@ rmc_section_eyebrow(NSString *text)
 		self.backgroundColor = [UIColor clearColor];
 		self.clipsToBounds = NO;
 
-		_glassBg = rmc_make_liquid_glass_view(0, YES, nil, 12.0, NO);
-		_glassBg.layer.cornerRadius = 12.0;
-		_glassBg.layer.cornerCurve = kCACornerCurveContinuous;
-		_glassBg.layer.masksToBounds = YES;
-		_glassBg.layer.borderWidth = 0.6;
-		_glassBg.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.10].CGColor;
-		_glassBg.backgroundColor = [UIColor colorWithRed:0.059 green:0.071 blue:0.102 alpha:0.80];
-		[self addSubview:_glassBg];
-		UIView *cv = _glassBg.contentView;
+		_plateBg = [[UIView alloc] init];
+		_plateBg.translatesAutoresizingMaskIntoConstraints = NO;
+		_plateBg.userInteractionEnabled = NO;
+		_plateBg.backgroundColor = [UIColor colorWithRed:0.055 green:0.063 blue:0.086 alpha:1.0];
+		[self addSubview:_plateBg];
+		UIView *cv = _plateBg;
+
+		_plateMask = [CAShapeLayer layer];
+		_plateRim = [CAShapeLayer layer];
+		_plateRim.fillColor = [UIColor clearColor].CGColor;
+		_plateRim.strokeColor = [UIColor colorWithWhite:1.0 alpha:0.13].CGColor;
+		_plateRim.lineWidth = 1.0;
+		[_plateBg.layer addSublayer:_plateRim];
 
 		_accentBar = [[UIView alloc] init];
 		_accentBar.translatesAutoresizingMaskIntoConstraints = NO;
+		_accentBar.backgroundColor = [UIColor colorWithRed:0.898 green:0.114 blue:0.169 alpha:1.0];
 		_accentBar.hidden = YES;
 		[cv addSubview:_accentBar];
 
@@ -1950,16 +2098,20 @@ rmc_section_eyebrow(NSString *text)
 		_titleLabel.translatesAutoresizingMaskIntoConstraints = NO;
 		_titleLabel.userInteractionEnabled = NO;
 		_titleLabel.text = title;
-		_titleLabel.font = [UIFont systemFontOfSize:14.5 weight:UIFontWeightBold];
+		_titleLabel.font = [UIFont systemFontOfSize:14.0 weight:UIFontWeightBold];
 		_titleLabel.textColor = [UIColor whiteColor];
 		_titleLabel.textAlignment = NSTextAlignmentCenter;
 		[cv addSubview:_titleLabel];
 
 		[NSLayoutConstraint activateConstraints:@[
-			[_glassBg.topAnchor constraintEqualToAnchor:self.topAnchor],
-			[_glassBg.bottomAnchor constraintEqualToAnchor:self.bottomAnchor],
-			[_glassBg.leadingAnchor constraintEqualToAnchor:self.leadingAnchor],
-			[_glassBg.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
+			[_plateBg.topAnchor constraintEqualToAnchor:self.topAnchor],
+			[_plateBg.bottomAnchor constraintEqualToAnchor:self.bottomAnchor],
+			[_plateBg.leadingAnchor constraintEqualToAnchor:self.leadingAnchor],
+			[_plateBg.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
+			[_accentBar.leadingAnchor constraintEqualToAnchor:cv.leadingAnchor],
+			[_accentBar.topAnchor constraintEqualToAnchor:cv.topAnchor constant:8],
+			[_accentBar.bottomAnchor constraintEqualToAnchor:cv.bottomAnchor constant:-8],
+			[_accentBar.widthAnchor constraintEqualToConstant:2.5],
 		]];
 
 		if (sub != nil) {
@@ -1968,7 +2120,7 @@ rmc_section_eyebrow(NSString *text)
 			_subLabel.userInteractionEnabled = NO;
 			_subLabel.text = sub;
 			_subLabel.font = [UIFont monospacedDigitSystemFontOfSize:10.0 weight:UIFontWeightMedium];
-			_subLabel.textColor = [UIColor colorWithWhite:0.68 alpha:1.0];
+			_subLabel.textColor = [UIColor colorWithWhite:0.65 alpha:1.0];
 			_subLabel.textAlignment = NSTextAlignmentCenter;
 			[cv addSubview:_subLabel];
 
@@ -1993,6 +2145,23 @@ rmc_section_eyebrow(NSString *text)
 	return self;
 }
 
+- (void)layoutSubviews
+{
+	[super layoutSubviews];
+	CGRect b = _plateBg.bounds;
+	if (b.size.width < 4 || b.size.height < 4) return;
+	[CATransaction begin];
+	[CATransaction setDisableActions:YES];
+	CGPathRef p = rmc_chamfer_path(b, 8.0, 2.0, 8.0, 2.0);
+	_plateMask.frame = b;
+	_plateMask.path = p;
+	_plateBg.layer.mask = _plateMask;
+	_plateRim.frame = b;
+	_plateRim.path = p;
+	CGPathRelease(p);
+	[CATransaction commit];
+}
+
 - (void)setHighlighted:(BOOL)highlighted
 {
 	[super setHighlighted:highlighted];
@@ -2008,14 +2177,14 @@ rmc_section_eyebrow(NSString *text)
 		_hasInitState = YES;
 		_lastSelected = selected;
 		_lastAccentRGBA = sig;
-		_glassBg.effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleDark];
-		_glassBg.backgroundColor = selected
-		    ? [UIColor colorWithRed:0.635 green:0.071 blue:0.118 alpha:0.46]
-		    : [UIColor colorWithRed:0.059 green:0.071 blue:0.102 alpha:0.80];
-		_glassBg.layer.borderWidth = selected ? 1.0 : 0.6;
-		_glassBg.layer.borderColor = (selected
-		    ? [UIColor colorWithRed:0.94 green:0.26 blue:0.32 alpha:0.78]
-		    : [UIColor colorWithWhite:1.0 alpha:0.10]).CGColor;
+		_accentBar.hidden = !selected;
+		_plateBg.backgroundColor = selected
+		    ? [UIColor colorWithRed:0.125 green:0.031 blue:0.043 alpha:1.0]
+		    : [UIColor colorWithRed:0.055 green:0.063 blue:0.086 alpha:1.0];
+		_plateRim.lineWidth = selected ? 1.5 : 1.0;
+		_plateRim.strokeColor = (selected
+		    ? [UIColor colorWithRed:0.898 green:0.114 blue:0.169 alpha:0.95]
+		    : [UIColor colorWithWhite:1.0 alpha:0.13]).CGColor;
 	}
 	_titleLabel.textColor = selected ? [UIColor whiteColor] : [UIColor colorWithRed:0.62 green:0.65 blue:0.71 alpha:1.0];
 	if (_subLabel != nil) {
@@ -2041,6 +2210,8 @@ rmc_section_eyebrow(NSString *text)
 	RMCModeCard *_modeCards[4];
 	UISwitch *_gamePaceSwitch;
 	UILabel *_gamePaceSubLabel;
+	UISwitch *_aclSwitch;
+	UILabel *_aclSubLabel;
 	UISwitch *_optSwitches[5];
 }
 
@@ -2195,6 +2366,51 @@ rmc_section_eyebrow(NSString *text)
 		gpDv.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
 		[gpDv.heightAnchor constraintEqualToConstant:0.6].active = YES;
 		[optStack addArrangedSubview:gpDv];
+	}
+
+	/* Wave-13 OLED ACL Low-Power Limiter Row */
+	{
+		UIView *aclRow = [[UIView alloc] init];
+		aclRow.translatesAutoresizingMaskIntoConstraints = NO;
+		UILabel *aclTitle = [[UILabel alloc] init];
+		aclTitle.translatesAutoresizingMaskIntoConstraints = NO;
+		aclTitle.text = @"OLED 省电限流 (ACL)";
+		aclTitle.font = [UIFont systemFontOfSize:14.5 weight:UIFontWeightMedium];
+		aclTitle.textColor = [UIColor colorWithWhite:0.95 alpha:1.0];
+		[aclRow addSubview:aclTitle];
+
+		_aclSubLabel = [[UILabel alloc] init];
+		_aclSubLabel.translatesAutoresizingMaskIntoConstraints = NO;
+		_aclSubLabel.text = @"降低高白屏功耗 · RM692H5 硬件限流";
+		_aclSubLabel.font = [UIFont monospacedDigitSystemFontOfSize:11.5 weight:UIFontWeightRegular];
+		_aclSubLabel.textColor = [UIColor colorWithWhite:0.62 alpha:1.0];
+		[aclRow addSubview:_aclSubLabel];
+
+		_aclSwitch = [[UISwitch alloc] init];
+		_aclSwitch.translatesAutoresizingMaskIntoConstraints = NO;
+		_aclSwitch.onTintColor = rmc_crimson();
+		_aclSwitch.on = YES;
+		[_aclSwitch addTarget:self action:@selector(_aclSwitchChanged:) forControlEvents:UIControlEventValueChanged];
+		[aclRow addSubview:_aclSwitch];
+
+		[NSLayoutConstraint activateConstraints:@[
+			[aclRow.heightAnchor constraintEqualToConstant:58],
+			[aclTitle.leadingAnchor constraintEqualToAnchor:aclRow.leadingAnchor constant:16],
+			[aclTitle.topAnchor constraintEqualToAnchor:aclRow.topAnchor constant:10],
+			[aclTitle.trailingAnchor constraintLessThanOrEqualToAnchor:_aclSwitch.leadingAnchor constant:-10],
+			[_aclSubLabel.leadingAnchor constraintEqualToAnchor:aclTitle.leadingAnchor],
+			[_aclSubLabel.topAnchor constraintEqualToAnchor:aclTitle.bottomAnchor constant:2],
+			[_aclSubLabel.trailingAnchor constraintLessThanOrEqualToAnchor:_aclSwitch.leadingAnchor constant:-10],
+			[_aclSwitch.trailingAnchor constraintEqualToAnchor:aclRow.trailingAnchor constant:-16],
+			[_aclSwitch.centerYAnchor constraintEqualToAnchor:aclRow.centerYAnchor],
+		]];
+		[optStack addArrangedSubview:aclRow];
+
+		UIView *aclDv = [[UIView alloc] init];
+		aclDv.translatesAutoresizingMaskIntoConstraints = NO;
+		aclDv.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
+		[aclDv.heightAnchor constraintEqualToConstant:0.6].active = YES;
+		[optStack addArrangedSubview:aclDv];
 	}
 
 	static NSString *const kOptTitles[5] = {
@@ -2359,6 +2575,17 @@ rmc_section_eyebrow(NSString *text)
 	} else {
 		_gamePaceSubLabel.text = @"已关闭 · 传统温控曲线";
 	}
+	int aclVal = [RMCDataStore shared].panelAcl;
+	if (aclVal >= 0) {
+		BOOL aclOn = (aclVal != 0);
+		if (_aclSwitch.on != aclOn) {
+			[_aclSwitch setOn:aclOn animated:YES];
+		}
+		_aclSubLabel.text = aclOn ? @"已开启 · RM692H5 低功耗 ACL (0x13)" : @"已关闭 · 峰值亮度无限制";
+		_aclSwitch.enabled = YES;
+	} else {
+		_aclSubLabel.text = @"等待驱动读取 hw.nx789j_panel_acl";
+	}
 
 	int vals[5] = { cfg.link_fan, cfg.link_rgb, cfg.diablo_fan_max, cfg.boot_restore, cfg.boot_safe_perf };
 	for (int i = 0; i < 5; i++) {
@@ -2386,6 +2613,14 @@ rmc_section_eyebrow(NSString *text)
 	rw_gs_dock_telem_t d = [RMCDataStore shared].dockTelem;
 	d.game_pace_en = sw.on ? 1 : 0;
 	[[RMCDataStore shared] runDockArgs:@[@"game-pace", sw.on ? @"1" : @"0"] optimisticDock:d];
+}
+
+- (void)_aclSwitchChanged:(UISwitch *)sw
+{
+	rmc_haptic(UIImpactFeedbackStyleLight);
+	BOOL on = sw.on;
+	_aclSubLabel.text = on ? @"已开启 · RM692H5 低功耗 ACL (0x13)" : @"已关闭 · 峰值亮度无限制";
+	[[RMCDataStore shared] runRawCtlArgs:@[@"acl", on ? @"1" : @"0"] completion:nil];
 }
 
 - (void)_optSwitchChanged:(UISwitch *)sw
@@ -3490,6 +3725,11 @@ rmc_gs_set_args(const rw_gs_game_t *g)
 		[NSString stringWithFormat:@"%d", g->rgb_mode],
 		[NSString stringWithFormat:@"%d", g->fs_mode],
 		[NSString stringWithFormat:@"%d", g->fs_margin_pt],
+		[NSString stringWithFormat:@"%d", g->trig_mode],
+		[NSString stringWithFormat:@"%u", g->trig_lx],
+		[NSString stringWithFormat:@"%u", g->trig_ly],
+		[NSString stringWithFormat:@"%u", g->trig_rx],
+		[NSString stringWithFormat:@"%u", g->trig_ry],
 	];
 }
 
@@ -3822,6 +4062,14 @@ gs5_hexagon_path(CGRect r)
 
 /* ---- Single-game policy editor modal (Obsidian RedMagic Cockpit) ---- */
 
+@interface RMCTriggerMapperViewController : UIViewController
+@property (nonatomic, assign) BOOL landscapeMode;
+@property (nonatomic, assign) BOOL perGameMode;
+@property (nonatomic, assign) uint32_t initLX, initLY, initRX, initRY;
+@property (nonatomic, copy) void (^onPickCoords)(uint32_t lx, uint32_t ly, uint32_t rx, uint32_t ry);
+@property (nonatomic, copy) void (^onSaved)(void);
+@end
+
 @interface RMCGameEditViewController : UIViewController
 @property (nonatomic, copy) void (^onSaved)(void);
 @property (nonatomic, assign) BOOL landscapeMode;
@@ -3862,6 +4110,9 @@ gs5_hexagon_path(CGRect r)
 	GS5SmokedPanel *_fsCard;
 	UILabel *_fsTitleLbl;
 	NSArray<GS5GlassButton *> *_fsBtns;
+	UILabel *_trigTitleLbl;
+	NSArray<GS5GlassButton *> *_trigBtns;
+	GS5GlassButton *_trigEditBtn;
 	UILabel *_fsHintLbl;
 	GS5GlassButton *_delBtn;
 
@@ -3869,6 +4120,8 @@ gs5_hexagon_path(CGRect r)
 	int _selFan;
 	int _selRgb;
 	int _selFs;
+	int _selTrig;
+	uint32_t _trigLX, _trigLY, _trigRX, _trigRY;
 }
 
 - (instancetype)initWithGame:(rw_gs_game_t)game isExisting:(BOOL)existing
@@ -3882,6 +4135,11 @@ gs5_hexagon_path(CGRect r)
 		_selFan  = rw_ctrl_clamp_int(_game.fan_policy + 1, 0, 4);
 		_selRgb  = rw_ctrl_clamp_int(_game.rgb_mode + 1, 0, 6);
 		_selFs   = (_game.fs_mode > RW_GS_FS_OFF) ? 1 : 0;
+		_selTrig = (_game.trig_mode == 0) ? 1 : ((_game.trig_mode == 1) ? 2 : 0);
+		_trigLX  = _game.trig_lx;
+		_trigLY  = _game.trig_ly;
+		_trigRX  = _game.trig_rx;
+		_trigRY  = _game.trig_ry;
 		self.modalPresentationStyle = UIModalPresentationFullScreen;
 		self.modalTransitionStyle = UIModalTransitionStyleCrossDissolve;
 	}
@@ -4042,8 +4300,16 @@ gs5_hexagon_path(CGRect r)
 	_fsTitleLbl = [self _makeSectionLbl:@"游戏内灵动岛防误触" parent:_fsCard.body];
 	_fsBtns = [self _makeOpts:@[@"允许灵动岛", @"禁灵动岛防误触"] tagBase:0 action:@selector(_fsTap:) parent:_fsCard.body];
 
+	_trigTitleLbl = [self _makeSectionLbl:@"520Hz 双触控肩键" parent:_fsCard.body];
+	_trigBtns = [self _makeOpts:@[@"跟随全局", @"关闭", @"自定义键位"] tagBase:0 action:@selector(_trigTap:) parent:_fsCard.body];
+	_trigEditBtn = [[GS5GlassButton alloc] init];
+	[_trigEditBtn setCutTL:7.0 tr:2.0 br:7.0 bl:2.0];
+	[_trigEditBtn setTitle:@"编辑此游戏键位" fontSize:12.5 icon:rmc_symbol(@"scope", @"target", 13.0, UIImageSymbolWeightSemibold)];
+	[_trigEditBtn addTarget:self action:@selector(_editGameTrigTap) forControlEvents:UIControlEventTouchUpInside];
+	[_fsCard.body addSubview:_trigEditBtn];
+
 	_fsHintLbl = [[UILabel alloc] init];
-	_fsHintLbl.text = @"开启后将在游戏期间隐藏灵动岛并阻断误触，退出游戏后自动恢复日常配置。";
+	_fsHintLbl.text = @"专属肩键坐标仅对该游戏生效，退出后自动恢复全局默认与日常配置。";
 	_fsHintLbl.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightRegular];
 	_fsHintLbl.textColor = gs5_text_dim();
 	_fsHintLbl.numberOfLines = 0;
@@ -4083,6 +4349,12 @@ gs5_hexagon_path(CGRect r)
 	for (GS5GlassButton *b in _rgbRow1Btns) b.active = (b.tag == _selRgb);
 	for (GS5GlassButton *b in _rgbRow2Btns) b.active = (b.tag == _selRgb);
 	for (NSUInteger i = 0; i < _fsBtns.count; i++)   _fsBtns[i].active   = ((NSInteger)i == _selFs);
+	for (NSUInteger i = 0; i < _trigBtns.count; i++) _trigBtns[i].active = ((NSInteger)i == _selTrig);
+	_trigEditBtn.hidden = (_selTrig != 2);
+	if (_selTrig == 2) {
+		NSString *t = [NSString stringWithFormat:@"编辑键位 · L(%u,%u) R(%u,%u)", _trigLX, _trigLY, _trigRX, _trigRY];
+		[_trigEditBtn setTitle:t fontSize:11.5 icon:rmc_symbol(@"scope", @"target", 12.5, UIImageSymbolWeightSemibold)];
+	}
 	_dutyRow.hidden = (_selFan != 4);
 	if (_delBtn != nil) {
 		_delBtn.titleLbl.textColor = gs5_crimson_text();
@@ -4176,7 +4448,13 @@ gs5_hexagon_path(CGRect r)
 	CGFloat fInW = fsCardW - cp * 2.0;
 	CGFloat fy = isWide ? 10.0 : 14.0;
 	_fsTitleLbl.frame = CGRectMake(cp, fy, fInW, 16.0); fy += lblStep;
-	[self _layoutBtnRow:_fsBtns x:cp y:fy w:fInW h:btnH]; fy += (btnH + 10.0);
+	[self _layoutBtnRow:_fsBtns x:cp y:fy w:fInW h:btnH]; fy += (btnH + 12.0);
+	_trigTitleLbl.frame = CGRectMake(cp, fy, fInW, 16.0); fy += lblStep;
+	[self _layoutBtnRow:_trigBtns x:cp y:fy w:fInW h:btnH]; fy += (btnH + 8.0);
+	if (!_trigEditBtn.hidden) {
+		_trigEditBtn.frame = CGRectMake(cp, fy, fInW, btnH + 2.0);
+		fy += (btnH + 12.0);
+	}
 	CGSize hs = [_fsHintLbl sizeThatFits:CGSizeMake(fInW, 200.0)];
 	_fsHintLbl.frame = CGRectMake(cp, fy, fInW, ceil(hs.height)); fy += ceil(hs.height) + 14.0;
 	CGFloat delH = isWide ? 38.0 : 44.0;
@@ -4206,6 +4484,32 @@ gs5_hexagon_path(CGRect r)
 - (void)_fanTap:(GS5GlassButton *)sender  { rmc_haptic(UIImpactFeedbackStyleLight); rmc_play_ui_sfx(@"gs_click", 0.55f); _selFan  = (int)sender.tag; [self _syncSelectionVisuals]; }
 - (void)_rgbTap:(GS5GlassButton *)sender  { rmc_haptic(UIImpactFeedbackStyleLight); rmc_play_ui_sfx(@"gs_click", 0.55f); _selRgb  = (int)sender.tag; [self _syncSelectionVisuals]; }
 - (void)_fsTap:(GS5GlassButton *)sender   { rmc_haptic(UIImpactFeedbackStyleLight); rmc_play_ui_sfx(@"gs_click", 0.55f); _selFs   = (int)sender.tag; [self _syncSelectionVisuals]; }
+- (void)_trigTap:(GS5GlassButton *)sender { rmc_haptic(UIImpactFeedbackStyleLight); rmc_play_ui_sfx(@"gs_click", 0.55f); _selTrig = (int)sender.tag; [self _syncSelectionVisuals]; }
+
+- (void)_editGameTrigTap
+{
+	rmc_haptic(UIImpactFeedbackStyleMedium);
+	RMCTriggerMapperViewController *vc = [[RMCTriggerMapperViewController alloc] init];
+	vc.landscapeMode = _landscapeMode;
+	vc.perGameMode = YES;
+	vc.initLX = (_trigLX > 0) ? _trigLX : RW_GS_TRIG_DEF_LX;
+	vc.initLY = (_trigLY > 0) ? _trigLY : RW_GS_TRIG_DEF_LY;
+	vc.initRX = (_trigRX > 0) ? _trigRX : RW_GS_TRIG_DEF_RX;
+	vc.initRY = (_trigRY > 0) ? _trigRY : RW_GS_TRIG_DEF_RY;
+	__weak typeof(self) weakSelf = self;
+	vc.onPickCoords = ^(uint32_t lx, uint32_t ly, uint32_t rx, uint32_t ry) {
+		__strong typeof(self) ss = weakSelf;
+		if (!ss) return;
+		ss->_trigLX = lx;
+		ss->_trigLY = ly;
+		ss->_trigRX = rx;
+		ss->_trigRY = ry;
+		ss->_selTrig = 2;
+		[ss _syncSelectionVisuals];
+	};
+	vc.modalPresentationStyle = UIModalPresentationFullScreen;
+	[self presentViewController:vc animated:YES completion:nil];
+}
 
 - (void)_dutySliderChanged
 {
@@ -4230,6 +4534,11 @@ gs5_hexagon_path(CGRect r)
 	_game.rgb_mode = _selRgb - 1;
 	_game.fs_mode = (_selFs == 1) ? RW_GS_FS_LANDSCAPE_KEEP_BOTTOM : RW_GS_FS_OFF;
 	_game.fs_margin_pt = 0;
+	_game.trig_mode = (_selTrig == 1) ? 0 : ((_selTrig == 2) ? 1 : -1);
+	_game.trig_lx = _trigLX;
+	_game.trig_ly = _trigLY;
+	_game.trig_rx = _trigRX;
+	_game.trig_ry = _trigRY;
 	rw_gs_game_clamp(&_game);
 
 	rw_gs_cfg_t optGs = [RMCDataStore shared].gsCfg;
@@ -5290,11 +5599,6 @@ gs5_hexagon_path(CGRect r)
 
 @end
 
-@interface RMCTriggerMapperViewController : UIViewController
-@property (nonatomic, assign) BOOL landscapeMode;
-@property (nonatomic, copy) void (^onSaved)(void);
-@end
-
 @implementation RMCTriggerMapperViewController {
 	UILabel *_titleLbl;
 	UILabel *_statusLbl;
@@ -5322,14 +5626,21 @@ gs5_hexagon_path(CGRect r)
 	self.view.backgroundColor = gs5_obsidian();
 
 	rw_gs_dock_telem_t d = [RMCDataStore shared].dockTelem;
-	_lx = d.trig_valid ? d.trig_lx : RW_GS_TRIG_DEF_LX;
-	_ly = d.trig_valid ? d.trig_ly : RW_GS_TRIG_DEF_LY;
-	_rx = d.trig_valid ? d.trig_rx : RW_GS_TRIG_DEF_RX;
-	_ry = d.trig_valid ? d.trig_ry : RW_GS_TRIG_DEF_RY;
+	if (self.perGameMode && self.initLX > 0) {
+		_lx = self.initLX;
+		_ly = self.initLY;
+		_rx = self.initRX;
+		_ry = self.initRY;
+	} else {
+		_lx = d.trig_valid ? d.trig_lx : RW_GS_TRIG_DEF_LX;
+		_ly = d.trig_valid ? d.trig_ly : RW_GS_TRIG_DEF_LY;
+		_rx = d.trig_valid ? d.trig_rx : RW_GS_TRIG_DEF_RX;
+		_ry = d.trig_valid ? d.trig_ry : RW_GS_TRIG_DEF_RY;
+	}
 	_en = (d.trig_en != 0);
 
 	_titleLbl = [[UILabel alloc] init];
-	_titleLbl.text = @"520Hz 双触控肩键映射";
+	_titleLbl.text = self.perGameMode ? @"此游戏专属 520Hz 肩键" : @"520Hz 双触控肩键映射";
 	_titleLbl.font = [UIFont systemFontOfSize:17.0 weight:UIFontWeightBold];
 	_titleLbl.textColor = gs5_text_hi();
 	[self.view addSubview:_titleLbl];
@@ -5506,6 +5817,14 @@ gs5_hexagon_path(CGRect r)
 - (void)_saveTap
 {
 	rmc_haptic(UIImpactFeedbackStyleHeavy);
+	if (self.perGameMode) {
+		void (^cb)(uint32_t, uint32_t, uint32_t, uint32_t) = self.onPickCoords;
+		uint32_t lx = _lx, ly = _ly, rx = _rx, ry = _ry;
+		[self dismissViewControllerAnimated:YES completion:^{
+			if (cb) cb(lx, ly, rx, ry);
+		}];
+		return;
+	}
 	NSString *mapStr = [NSString stringWithFormat:@"%u,%u,%u,%u", _lx, _ly, _rx, _ry];
 	__weak typeof(self) weakSelf = self;
 	[[RMCDataStore shared] runRawCtlArgs:@[@"triggers-map", mapStr] completion:^(int rc) {
@@ -7593,974 +7912,6 @@ gs5_hexagon_path(CGRect r)
 
 @end
 
-/* ---- Tab 5: 录音 (Auto Call Recorder Phase 2, Obsidian + Crimson Cockpit) --------------------- */
-
-@interface RMCCallRecItem : NSObject
-@property (nonatomic, copy) NSString *fileName;
-@property (nonatomic, copy) NSString *fullPath;
-@property (nonatomic, copy) NSString *sourceKey;
-@property (nonatomic, copy) NSString *sourceLabel;
-@property (nonatomic, copy) NSString *timeLabel;
-@property (nonatomic, assign) unsigned long long sizeBytes;
-@property (nonatomic, assign) double durationSec;
-@property (nonatomic, strong) NSDate *mtime;
-@end
-
-@implementation RMCCallRecItem
-@end
-
-static NSString *
-rmc_callrec_source_zh(NSString *key)
-{
-	if ([key isEqualToString:@"phone"])    return @"电话";
-	if ([key isEqualToString:@"wechat"])   return @"微信";
-	if ([key isEqualToString:@"qq"])       return @"QQ";
-	if ([key isEqualToString:@"wecom"])    return @"企微";
-	if ([key isEqualToString:@"dingtalk"]) return @"钉钉";
-	if ([key isEqualToString:@"feishu"])   return @"飞书";
-	if ([key isEqualToString:@"manual"])   return @"手动";
-	return @"通话";
-}
-
-static NSString *
-rmc_callrec_fmt_dur(double sec)
-{
-	if (!isfinite(sec) || sec < 0.0) sec = 0.0;
-	int s = (int)llround(sec);
-	int m = s / 60;
-	int r = s % 60;
-	if (m >= 60) {
-		return [NSString stringWithFormat:@"%d:%02d:%02d", m / 60, m % 60, r];
-	}
-	return [NSString stringWithFormat:@"%02d:%02d", m, r];
-}
-
-static NSString *
-rmc_callrec_fmt_size(unsigned long long bytes)
-{
-	if (bytes < 1024ULL) return [NSString stringWithFormat:@"%llu B", bytes];
-	if (bytes < 1024ULL * 1024ULL) return [NSString stringWithFormat:@"%.0f KB", (double)bytes / 1024.0];
-	return [NSString stringWithFormat:@"%.2f MB", (double)bytes / (1024.0 * 1024.0)];
-}
-
-static int
-rmc_spawn_callrecctl(NSArray<NSString *> *args)
-{
-	if (access(kRMCCallRecCtlPath, X_OK) != 0) return ENOENT;
-	NSMutableArray<NSString *> *full = [NSMutableArray arrayWithObject:[NSString stringWithUTF8String:kRMCCallRecCtlPath]];
-	[full addObjectsFromArray:args];
-	size_t argc = full.count;
-	char **argv = (char **)calloc(argc + 1, sizeof(char *));
-	if (argv == NULL) return ENOMEM;
-	for (size_t i = 0; i < argc; i++) {
-		argv[i] = strdup([full[i] UTF8String]);
-	}
-	char *const envp[] = { (char *)"PATH=/var/jb/usr/bin:/var/jb/bin:/usr/bin:/bin:/usr/sbin:/sbin", NULL };
-	pid_t pid = -1;
-	int rc = posix_spawn(&pid, kRMCCallRecCtlPath, NULL, NULL, argv, envp);
-	if (rc == 0) {
-		int status = 0;
-		while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
-		rc = WIFEXITED(status) ? WEXITSTATUS(status) : 1;
-	}
-	for (size_t i = 0; i < argc; i++) free(argv[i]);
-	free(argv);
-	return rc;
-}
-
-static BOOL
-rmc_callrec_read_live_status(BOOL *shmOnlineOut, BOOL *recordingOut, BOOL *manualOut, NSString *__strong *appOut, time_t *startEpochOut)
-{
-	BOOL shmOk = NO;
-	BOOL rec = NO;
-	BOOL man = NO;
-	NSString *app = @"";
-	time_t startEp = 0;
-
-	int fd = open(RW_CALLREC_SHM_PATH, O_RDONLY);
-	if (fd >= 0) {
-		struct stat st;
-		if (fstat(fd, &st) == 0 && st.st_size >= (off_t)RW_CALLREC_SHM_SIZE) {
-			const struct rw_callrec_shm *shm = (const struct rw_callrec_shm *)mmap(
-			    NULL, RW_CALLREC_SHM_SIZE, PROT_READ, MAP_SHARED, fd, 0);
-			if (shm != MAP_FAILED) {
-				if (rw_callrec_shm_valid(shm)) {
-					shmOk = YES;
-					uint32_t ls = __atomic_load_n(&shm->live_state, __ATOMIC_ACQUIRE);
-					uint32_t mr = __atomic_load_n(&shm->manual_req, __ATOMIC_ACQUIRE);
-					if (ls == (uint32_t)RW_FSM_RECORDING || mr == 1u) {
-						rec = YES;
-					}
-					if (mr == 1u) man = YES;
-				}
-				munmap((void *)shm, RW_CALLREC_SHM_SIZE);
-			}
-		}
-		close(fd);
-	}
-
-	NSString *liveTxt = [NSString stringWithContentsOfFile:[NSString stringWithUTF8String:RW_CALLREC_LIVE_STATE_PATH]
-	                                              encoding:NSUTF8StringEncoding
-	                                                 error:nil];
-	if (liveTxt.length > 0) {
-		for (NSString *line in [liveTxt componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]]) {
-			NSRange eq = [line rangeOfString:@"="];
-			if (eq.location == NSNotFound) continue;
-			NSString *k = [line substringToIndex:eq.location];
-			NSString *v = [line substringFromIndex:eq.location + 1];
-			if ([k isEqualToString:@"recording"]) rec = ([v integerValue] != 0);
-			else if ([k isEqualToString:@"manual"]) man = ([v integerValue] != 0);
-			else if ([k isEqualToString:@"app"]) app = v;
-			else if ([k isEqualToString:@"started_epoch"]) startEp = (time_t)[v longLongValue];
-		}
-	}
-
-	if (shmOnlineOut) *shmOnlineOut = shmOk;
-	if (recordingOut) *recordingOut = rec;
-	if (manualOut) *manualOut = man;
-	if (appOut) *appOut = app;
-	if (startEpochOut) *startEpochOut = startEp;
-	return shmOk;
-}
-
-static NSArray<RMCCallRecItem *> *
-rmc_scan_call_recordings(NSString *dirPath)
-{
-	NSMutableArray<RMCCallRecItem *> *out = [NSMutableArray array];
-	if (dirPath.length == 0) dirPath = [NSString stringWithUTF8String:RW_CALLREC_DEFAULT_DIR];
-	NSFileManager *fm = [NSFileManager defaultManager];
-	NSArray<NSString *> *names = [fm contentsOfDirectoryAtPath:dirPath error:nil];
-	for (NSString *name in names) {
-		if (!rw_callrec_is_safe_basename([name UTF8String])) continue;
-		NSString *full = [dirPath stringByAppendingPathComponent:name];
-		NSDictionary *attrs = [fm attributesOfItemAtPath:full error:nil];
-		if (attrs == nil || ![attrs[NSFileType] isEqualToString:NSFileTypeRegular]) continue;
-
-		RMCCallRecItem *it = [[RMCCallRecItem alloc] init];
-		it.fileName = name;
-		it.fullPath = full;
-		it.sizeBytes = [attrs[NSFileSize] unsignedLongLongValue];
-		it.mtime = attrs[NSFileModificationDate] ?: [NSDate distantPast];
-
-		/* Expected format: YYYYMMDD_HHMMSS_<src>_<label>.m4a */
-		NSString *stem = [name stringByDeletingPathExtension];
-		NSArray<NSString *> *parts = [stem componentsSeparatedByString:@"_"];
-		if (parts.count >= 3 && parts[0].length == 8 && parts[1].length == 6) {
-			NSString *d = parts[0], *t = parts[1];
-			it.timeLabel = [NSString stringWithFormat:@"%@-%@ %@:%@",
-			    [d substringWithRange:NSMakeRange(4, 2)],
-			    [d substringWithRange:NSMakeRange(6, 2)],
-			    [t substringWithRange:NSMakeRange(0, 2)],
-			    [t substringWithRange:NSMakeRange(2, 2)]];
-			it.sourceKey = parts[2].lowercaseString;
-		} else {
-			NSDateFormatter *df = [[NSDateFormatter alloc] init];
-			df.dateFormat = @"MM-dd HH:mm";
-			it.timeLabel = [df stringFromDate:it.mtime];
-			it.sourceKey = @"voip";
-		}
-		it.sourceLabel = rmc_callrec_source_zh(it.sourceKey);
-
-		/* Estimate duration quickly from AVURLAsset (no blocking decode). */
-		AVURLAsset *asset = [AVURLAsset URLAssetWithURL:[NSURL fileURLWithPath:full] options:nil];
-		CMTime dur = asset.duration;
-		double sec = CMTIME_IS_NUMERIC(dur) ? CMTimeGetSeconds(dur) : 0.0;
-		it.durationSec = (isfinite(sec) && sec > 0.0) ? sec : 0.0;
-		[out addObject:it];
-	}
-	[out sortUsingComparator:^NSComparisonResult(RMCCallRecItem *a, RMCCallRecItem *b) {
-		return [b.mtime compare:a.mtime];
-	}];
-	return out;
-}
-
-@interface RMCCallRecViewController : UIViewController <AVAudioPlayerDelegate>
-@end
-
-@implementation RMCCallRecViewController {
-	RMCAmbientBackdropView *_ambientView;
-	UIScrollView *_scroll;
-	UIView *_heroDot;
-	UILabel *_heroStateLbl;
-	UILabel *_heroSubLbl;
-	UISwitch *_masterSw;
-	UIButton *_manualBtn;
-
-	UISwitch *_appSwitches[RW_APP_COUNT];
-	UIImageView *_appIconViews[RW_APP_COUNT];
-	NSDictionary<NSString *, UIImage *> *_iconCache;
-
-	RMCTileButton *_modeTiles[2];
-	RMCTileButton *_retTiles[4];
-	RMCTileButton *_minTiles[3];
-
-	UILabel *_listHeaderLbl;
-	UIStackView *_listStack;
-
-	struct rw_callrec_config _cfg;
-	BOOL _shmOnline;
-	BOOL _recording;
-	BOOL _manualRec;
-	NSString *_recApp;
-	time_t _recStartEpoch;
-	NSArray<RMCCallRecItem *> *_items;
-	NSString *_itemsSig;
-	dispatch_queue_t _ioQueue;
-
-	AVAudioPlayer *_player;
-	NSString *_playingPath;
-	UISlider *_activeScrub;
-	UILabel *_activeTimeLbl;
-	NSTimer *_playTimer;
-	BOOL _scrubbing;
-	BOOL _visible;
-}
-
-- (void)viewDidLoad
-{
-	[super viewDidLoad];
-	self.extendedLayoutIncludesOpaqueBars = YES;
-	rmc_setup_nav_bar_badge(self, @"通话录音", @"AUDIO");
-	_ambientView = rmc_attach_ambient_bg(self.view, rmc_crimson(), rmc_crimson(), rmc_crimson());
-	_ioQueue = dispatch_queue_create("com.nx789j.redmagiccontrol.callrec", DISPATCH_QUEUE_SERIAL);
-	rw_callrec_config_default(&_cfg);
-	_items = @[];
-
-	_scroll = [[UIScrollView alloc] init];
-	_scroll.translatesAutoresizingMaskIntoConstraints = NO;
-	_scroll.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentAutomatic;
-	_scroll.alwaysBounceVertical = YES;
-	_scroll.showsVerticalScrollIndicator = NO;
-	[self.view addSubview:_scroll];
-
-	UIStackView *stack = [[UIStackView alloc] init];
-	stack.translatesAutoresizingMaskIntoConstraints = NO;
-	stack.axis = UILayoutConstraintAxisVertical;
-	stack.spacing = 14.0;
-	[_scroll addSubview:stack];
-
-	[NSLayoutConstraint activateConstraints:@[
-		[_scroll.topAnchor constraintEqualToAnchor:self.view.topAnchor],
-		[_scroll.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
-		[_scroll.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
-		[_scroll.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
-		[stack.topAnchor constraintEqualToAnchor:_scroll.contentLayoutGuide.topAnchor constant:8],
-		[stack.bottomAnchor constraintEqualToAnchor:_scroll.contentLayoutGuide.bottomAnchor constant:-28],
-		[stack.leadingAnchor constraintEqualToAnchor:_scroll.frameLayoutGuide.leadingAnchor constant:16],
-		[stack.trailingAnchor constraintEqualToAnchor:_scroll.frameLayoutGuide.trailingAnchor constant:-16],
-	]];
-
-	/* 1. Hero Status & Master Toggle Card */
-	RMCGlassCard *heroCard = rmc_make_cockpit_card(18.0, nil);
-	UIStackView *hStack = [[UIStackView alloc] init];
-	hStack.translatesAutoresizingMaskIntoConstraints = NO;
-	hStack.axis = UILayoutConstraintAxisVertical;
-	hStack.spacing = 10.0;
-	[heroCard.contentView addSubview:hStack];
-	[NSLayoutConstraint activateConstraints:@[
-		[hStack.topAnchor constraintEqualToAnchor:heroCard.contentView.topAnchor constant:16],
-		[hStack.bottomAnchor constraintEqualToAnchor:heroCard.contentView.bottomAnchor constant:-16],
-		[hStack.leadingAnchor constraintEqualToAnchor:heroCard.contentView.leadingAnchor constant:16],
-		[hStack.trailingAnchor constraintEqualToAnchor:heroCard.contentView.trailingAnchor constant:-16],
-	]];
-
-	UIView *tRow = [[UIView alloc] init];
-	tRow.translatesAutoresizingMaskIntoConstraints = NO;
-	_heroDot = [[UIView alloc] init];
-	_heroDot.translatesAutoresizingMaskIntoConstraints = NO;
-	_heroDot.layer.cornerRadius = 5.0;
-	_heroDot.backgroundColor = [UIColor colorWithWhite:0.45 alpha:1.0];
-	_heroStateLbl = [[UILabel alloc] init];
-	_heroStateLbl.translatesAutoresizingMaskIntoConstraints = NO;
-	_heroStateLbl.text = @"自动录音未开启";
-	_heroStateLbl.font = [UIFont systemFontOfSize:18.5 weight:UIFontWeightBold];
-	_heroStateLbl.textColor = [UIColor whiteColor];
-	[tRow addSubview:_heroDot];
-	[tRow addSubview:_heroStateLbl];
-	[NSLayoutConstraint activateConstraints:@[
-		[_heroDot.leadingAnchor constraintEqualToAnchor:tRow.leadingAnchor],
-		[_heroDot.centerYAnchor constraintEqualToAnchor:_heroStateLbl.centerYAnchor],
-		[_heroDot.widthAnchor constraintEqualToConstant:10],
-		[_heroDot.heightAnchor constraintEqualToConstant:10],
-		[_heroStateLbl.leadingAnchor constraintEqualToAnchor:_heroDot.trailingAnchor constant:10],
-		[_heroStateLbl.trailingAnchor constraintEqualToAnchor:tRow.trailingAnchor],
-		[_heroStateLbl.topAnchor constraintEqualToAnchor:tRow.topAnchor],
-		[_heroStateLbl.bottomAnchor constraintEqualToAnchor:tRow.bottomAnchor],
-	]];
-	[hStack addArrangedSubview:tRow];
-
-	_heroSubLbl = [[UILabel alloc] init];
-	_heroSubLbl.translatesAutoresizingMaskIntoConstraints = NO;
-	_heroSubLbl.text = @"检测中 · 双向双声道 AAC-LC 48 kHz";
-	_heroSubLbl.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightMedium];
-	_heroSubLbl.textColor = [UIColor colorWithWhite:0.65 alpha:1.0];
-	_heroSubLbl.numberOfLines = 0;
-	[hStack addArrangedSubview:_heroSubLbl];
-
-	UIView *sep0 = [[UIView alloc] init];
-	sep0.translatesAutoresizingMaskIntoConstraints = NO;
-	sep0.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
-	[sep0.heightAnchor constraintEqualToConstant:0.6].active = YES;
-	[hStack addArrangedSubview:sep0];
-
-	UIView *swRow = [[UIView alloc] init];
-	swRow.translatesAutoresizingMaskIntoConstraints = NO;
-	UILabel *swLbl = [[UILabel alloc] init];
-	swLbl.translatesAutoresizingMaskIntoConstraints = NO;
-	swLbl.text = @"自动通话录音";
-	swLbl.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightSemibold];
-	swLbl.textColor = [UIColor whiteColor];
-	_masterSw = [[UISwitch alloc] init];
-	_masterSw.translatesAutoresizingMaskIntoConstraints = NO;
-	_masterSw.onTintColor = rmc_crimson();
-	[_masterSw addTarget:self action:@selector(_masterChanged:) forControlEvents:UIControlEventValueChanged];
-	[swRow addSubview:swLbl];
-	[swRow addSubview:_masterSw];
-	[NSLayoutConstraint activateConstraints:@[
-		[swRow.heightAnchor constraintEqualToConstant:36],
-		[swLbl.leadingAnchor constraintEqualToAnchor:swRow.leadingAnchor],
-		[swLbl.centerYAnchor constraintEqualToAnchor:swRow.centerYAnchor],
-		[_masterSw.trailingAnchor constraintEqualToAnchor:swRow.trailingAnchor],
-		[_masterSw.centerYAnchor constraintEqualToAnchor:swRow.centerYAnchor],
-	]];
-	[hStack addArrangedSubview:swRow];
-
-	UILabel *compLbl = [[UILabel alloc] init];
-	compLbl.translatesAutoresizingMaskIntoConstraints = NO;
-	compLbl.text = @"开启后自动录制双向通话（左声道本机 / 右声道对方），请遵守当地通话录音法规。";
-	compLbl.font = [UIFont systemFontOfSize:11.0 weight:UIFontWeightRegular];
-	compLbl.textColor = [UIColor colorWithWhite:0.52 alpha:1.0];
-	compLbl.numberOfLines = 0;
-	[hStack addArrangedSubview:compLbl];
-
-	_manualBtn = rmc_make_glass_button(@"开始手动录音",
-	    rmc_symbol(@"record.circle", @"mic.fill", 15.0, UIImageSymbolWeightBold),
-	    14.5, YES, [UIColor whiteColor], rmc_crimson(), 20.0, YES, UIControlContentHorizontalAlignmentCenter);
-	[_manualBtn.heightAnchor constraintEqualToConstant:44].active = YES;
-	[_manualBtn addTarget:self action:@selector(_manualTap) forControlEvents:UIControlEventTouchUpInside];
-	[hStack addArrangedSubview:_manualBtn];
-	[stack addArrangedSubview:heroCard];
-
-	/* 2. Per-App Auto-Record Switches (6 apps) */
-	[stack addArrangedSubview:rmc_section_eyebrow(@"自动录音应用")];
-	RMCGlassCard *appsCard = rmc_make_cockpit_card(16.0, nil);
-	UIStackView *aStack = [[UIStackView alloc] init];
-	aStack.translatesAutoresizingMaskIntoConstraints = NO;
-	aStack.axis = UILayoutConstraintAxisVertical;
-	[appsCard.contentView addSubview:aStack];
-	[NSLayoutConstraint activateConstraints:@[
-		[aStack.topAnchor constraintEqualToAnchor:appsCard.contentView.topAnchor constant:2],
-		[aStack.bottomAnchor constraintEqualToAnchor:appsCard.contentView.bottomAnchor constant:-2],
-		[aStack.leadingAnchor constraintEqualToAnchor:appsCard.contentView.leadingAnchor],
-		[aStack.trailingAnchor constraintEqualToAnchor:appsCard.contentView.trailingAnchor],
-	]];
-
-	static NSString *const kAppNames[RW_APP_COUNT] = { @"系统电话", @"微信", @"QQ", @"企业微信", @"钉钉", @"飞书" };
-	static NSString *const kAppSyms[RW_APP_COUNT]  = { @"phone.fill", @"message.fill", @"bubble.left.and.bubble.right.fill", @"briefcase.fill", @"bolt.horizontal.circle.fill", @"paperplane.fill" };
-	for (int i = 0; i < RW_APP_COUNT; i++) {
-		UIView *row = [[UIView alloc] init];
-		row.translatesAutoresizingMaskIntoConstraints = NO;
-		UIImageView *iv = [[UIImageView alloc] initWithImage:rmc_symbol(kAppSyms[i], @"app.fill", 18.0, UIImageSymbolWeightMedium)];
-		iv.translatesAutoresizingMaskIntoConstraints = NO;
-		iv.tintColor = rmc_silver();
-		iv.contentMode = UIViewContentModeScaleAspectFit;
-		iv.layer.cornerRadius = 7.0;
-		iv.layer.cornerCurve = kCACornerCurveContinuous;
-		iv.clipsToBounds = YES;
-		_appIconViews[i] = iv;
-
-		UILabel *lbl = [[UILabel alloc] init];
-		lbl.translatesAutoresizingMaskIntoConstraints = NO;
-		lbl.text = kAppNames[i];
-		lbl.font = [UIFont systemFontOfSize:14.5 weight:UIFontWeightMedium];
-		lbl.textColor = [UIColor colorWithWhite:0.95 alpha:1.0];
-
-		UISwitch *sw = [[UISwitch alloc] init];
-		sw.translatesAutoresizingMaskIntoConstraints = NO;
-		sw.onTintColor = rmc_crimson();
-		sw.tag = i;
-		[sw addTarget:self action:@selector(_appSwitchChanged:) forControlEvents:UIControlEventValueChanged];
-		_appSwitches[i] = sw;
-
-		[row addSubview:iv];
-		[row addSubview:lbl];
-		[row addSubview:sw];
-		[NSLayoutConstraint activateConstraints:@[
-			[row.heightAnchor constraintEqualToConstant:50],
-			[iv.leadingAnchor constraintEqualToAnchor:row.leadingAnchor constant:16],
-			[iv.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
-			[iv.widthAnchor constraintEqualToConstant:28],
-			[iv.heightAnchor constraintEqualToConstant:28],
-			[lbl.leadingAnchor constraintEqualToAnchor:iv.trailingAnchor constant:12],
-			[lbl.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
-			[lbl.trailingAnchor constraintLessThanOrEqualToAnchor:sw.leadingAnchor constant:-10],
-			[sw.trailingAnchor constraintEqualToAnchor:row.trailingAnchor constant:-16],
-			[sw.centerYAnchor constraintEqualToAnchor:row.centerYAnchor],
-		]];
-		[aStack addArrangedSubview:row];
-		if (i + 1 < RW_APP_COUNT) {
-			UIView *dv = [[UIView alloc] init];
-			dv.translatesAutoresizingMaskIntoConstraints = NO;
-			dv.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.09];
-			[dv.heightAnchor constraintEqualToConstant:0.6].active = YES;
-			[aStack addArrangedSubview:dv];
-		}
-	}
-	[stack addArrangedSubview:appsCard];
-
-	/* 3. Recording Parameters Card */
-	[stack addArrangedSubview:rmc_section_eyebrow(@"录音参数")];
-	RMCGlassCard *pCard = rmc_make_cockpit_card(16.0, nil);
-	UIStackView *pStack = [[UIStackView alloc] init];
-	pStack.translatesAutoresizingMaskIntoConstraints = NO;
-	pStack.axis = UILayoutConstraintAxisVertical;
-	pStack.spacing = 12.0;
-	[pCard.contentView addSubview:pStack];
-	[NSLayoutConstraint activateConstraints:@[
-		[pStack.topAnchor constraintEqualToAnchor:pCard.contentView.topAnchor constant:14],
-		[pStack.bottomAnchor constraintEqualToAnchor:pCard.contentView.bottomAnchor constant:-14],
-		[pStack.leadingAnchor constraintEqualToAnchor:pCard.contentView.leadingAnchor constant:14],
-		[pStack.trailingAnchor constraintEqualToAnchor:pCard.contentView.trailingAnchor constant:-14],
-	]];
-
-	[pStack addArrangedSubview:rmc_section_eyebrow(@"声道模式")];
-	static NSString *const kModeLbls[2] = { @"立体声 双轨", @"单声道 混音" };
-	for (int i = 0; i < 2; i++) {
-		_modeTiles[i] = [[RMCTileButton alloc] initWithTitle:kModeLbls[i] sub:nil];
-		_modeTiles[i].tag = i;
-		[_modeTiles[i] addTarget:self action:@selector(_modeTileTap:) forControlEvents:UIControlEventTouchUpInside];
-	}
-	UIStackView *mRow = [[UIStackView alloc] initWithArrangedSubviews:@[_modeTiles[0], _modeTiles[1]]];
-	mRow.distribution = UIStackViewDistributionFillEqually;
-	mRow.spacing = 8.0;
-	[pStack addArrangedSubview:mRow];
-
-	[pStack addArrangedSubview:rmc_section_eyebrow(@"自动清理")];
-	static NSString *const kRetLbls[4] = { @"7 天", @"30 天", @"90 天", @"永久" };
-	static const int kRetVals[4] = { 7, 30, 90, 0 };
-	for (int i = 0; i < 4; i++) {
-		_retTiles[i] = [[RMCTileButton alloc] initWithTitle:kRetLbls[i] sub:nil];
-		_retTiles[i].tag = kRetVals[i];
-		[_retTiles[i] addTarget:self action:@selector(_retTileTap:) forControlEvents:UIControlEventTouchUpInside];
-	}
-	UIStackView *rRow = [[UIStackView alloc] initWithArrangedSubviews:@[_retTiles[0], _retTiles[1], _retTiles[2], _retTiles[3]]];
-	rRow.distribution = UIStackViewDistributionFillEqually;
-	rRow.spacing = 7.0;
-	[pStack addArrangedSubview:rRow];
-
-	[pStack addArrangedSubview:rmc_section_eyebrow(@"忽略短通话")];
-	static NSString *const kMinLbls[3] = { @"3 秒", @"5 秒", @"10 秒" };
-	static const int kMinVals[3] = { 3, 5, 10 };
-	for (int i = 0; i < 3; i++) {
-		_minTiles[i] = [[RMCTileButton alloc] initWithTitle:kMinLbls[i] sub:nil];
-		_minTiles[i].tag = kMinVals[i];
-		[_minTiles[i] addTarget:self action:@selector(_minTileTap:) forControlEvents:UIControlEventTouchUpInside];
-	}
-	UIStackView *minRow = [[UIStackView alloc] initWithArrangedSubviews:@[_minTiles[0], _minTiles[1], _minTiles[2]]];
-	minRow.distribution = UIStackViewDistributionFillEqually;
-	minRow.spacing = 8.0;
-	[pStack addArrangedSubview:minRow];
-	[stack addArrangedSubview:pCard];
-
-	/* 4. Call Recordings List */
-	_listHeaderLbl = rmc_section_eyebrow(@"通话录音记录（共 0 条）");
-	[stack addArrangedSubview:_listHeaderLbl];
-	_listStack = [[UIStackView alloc] init];
-	_listStack.translatesAutoresizingMaskIntoConstraints = NO;
-	_listStack.axis = UILayoutConstraintAxisVertical;
-	_listStack.spacing = 10.0;
-	[stack addArrangedSubview:_listStack];
-
-	/* Load real installed app icons in background */
-	__weak typeof(self) weakSelf = self;
-	dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-		NSDictionary<NSString *, UIImage *> *cache = rmc_build_icon_cache();
-		dispatch_async(dispatch_get_main_queue(), ^{
-			__strong typeof(self) ss = weakSelf;
-			if (!ss) return;
-			ss->_iconCache = cache;
-			for (int i = 0; i < RW_APP_COUNT; i++) {
-				const char *bidC = rw_callrec_app_bundle_id((enum rw_callrec_app)i);
-				NSString *bid = (bidC && bidC[0]) ? [NSString stringWithUTF8String:bidC] : @"";
-				UIImage *ic = cache[bid];
-				if (ic != nil) {
-					ss->_appIconViews[i].image = ic;
-					ss->_appIconViews[i].contentMode = UIViewContentModeScaleAspectFill;
-				}
-			}
-		});
-	});
-
-	[[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(_refreshFromServer) name:kRMCDataUpdated object:nil];
-	[self _refreshFromServer];
-}
-
-- (void)viewWillAppear:(BOOL)animated
-{
-	[super viewWillAppear:animated];
-	_visible = YES;
-	[self _refreshFromServer];
-}
-
-- (void)viewWillDisappear:(BOOL)animated
-{
-	[super viewWillDisappear:animated];
-	_visible = NO;
-	[self _stopPlayback];
-}
-
-- (void)dealloc
-{
-	[[NSNotificationCenter defaultCenter] removeObserver:self];
-	[self _stopPlayback];
-}
-
-- (void)_navBadgeRefresh
-{
-	rmc_haptic(UIImpactFeedbackStyleLight);
-	_itemsSig = nil;
-	[self _refreshFromServer];
-}
-
-- (void)_refreshFromServer
-{
-	__weak typeof(self) weakSelf = self;
-	dispatch_async(_ioQueue, ^{
-		struct rw_callrec_config c;
-		rw_callrec_config_load(&c, RW_CALLREC_CONF_PATH);
-		BOOL shmOk = NO, rec = NO, man = NO;
-		NSString *app = @"";
-		time_t stEp = 0;
-		(void)rmc_callrec_read_live_status(&shmOk, &rec, &man, &app, &stEp);
-		NSString *dir = c.output_dir[0] ? [NSString stringWithUTF8String:c.output_dir] : [NSString stringWithUTF8String:RW_CALLREC_DEFAULT_DIR];
-		NSArray<RMCCallRecItem *> *list = rmc_scan_call_recordings(dir);
-		dispatch_async(dispatch_get_main_queue(), ^{
-			__strong typeof(self) ss = weakSelf;
-			if (!ss) return;
-			ss->_cfg = c;
-			ss->_shmOnline = shmOk;
-			ss->_recording = rec;
-			ss->_manualRec = man;
-			ss->_recApp = app ?: @"";
-			ss->_recStartEpoch = stEp;
-			ss->_items = list;
-			[ss _applyUI];
-		});
-	});
-}
-
-- (void)_runCtl:(NSArray<NSString *> *)args
-{
-	__weak typeof(self) weakSelf = self;
-	dispatch_async(_ioQueue, ^{
-		(void)rmc_spawn_callrecctl(args);
-		usleep(220000);
-		dispatch_async(dispatch_get_main_queue(), ^{
-			__strong typeof(self) ss = weakSelf;
-			if (ss) [ss _refreshFromServer];
-		});
-	});
-}
-
-- (void)_applyUI
-{
-	if (_recording) {
-		double elapsed = (_recStartEpoch > 0) ? MAX(0.0, (double)(time(NULL) - _recStartEpoch)) : 0.0;
-		NSString *src = rmc_callrec_source_zh(_recApp.length > 0 ? _recApp : (_manualRec ? @"manual" : @"voip"));
-		_heroStateLbl.text = [NSString stringWithFormat:@"正在录音 · %@ %@", src, rmc_callrec_fmt_dur(elapsed)];
-		_heroDot.backgroundColor = rmc_crimson();
-		rmc_update_glass_button(_manualBtn, @"停止并保存录音",
-		    rmc_symbol(@"stop.circle.fill", @"stop.fill", 15.0, UIImageSymbolWeightBold),
-		    14.5, YES, [UIColor whiteColor], rmc_crimson(), 20.0, YES, UIControlContentHorizontalAlignmentCenter);
-	} else if (_cfg.enabled) {
-		_heroStateLbl.text = @"待命监听中";
-		_heroDot.backgroundColor = rmc_silver();
-		rmc_update_glass_button(_manualBtn, @"开始手动录音",
-		    rmc_symbol(@"record.circle", @"mic.fill", 15.0, UIImageSymbolWeightBold),
-		    14.5, YES, [UIColor whiteColor], rmc_crimson(), 20.0, YES, UIControlContentHorizontalAlignmentCenter);
-	} else {
-		_heroStateLbl.text = @"自动录音未开启";
-		_heroDot.backgroundColor = [UIColor colorWithWhite:0.45 alpha:1.0];
-		rmc_update_glass_button(_manualBtn, @"开始手动录音",
-		    rmc_symbol(@"record.circle", @"mic.fill", 15.0, UIImageSymbolWeightBold),
-		    14.5, NO, [UIColor whiteColor], rmc_crimson(), 20.0, YES, UIControlContentHorizontalAlignmentCenter);
-	}
-
-	_heroSubLbl.text = [NSString stringWithFormat:@"%@ · %@ · AAC-LC 48 kHz",
-	    _shmOnline ? @"RedwoodAudio 链路在线" : @"音频链路未连接",
-	    _cfg.stereo ? @"双轨立体声" : @"单声道混音"];
-
-	if (_masterSw.isOn != (_cfg.enabled != 0)) {
-		[_masterSw setOn:(_cfg.enabled != 0) animated:YES];
-	}
-	for (int i = 0; i < RW_APP_COUNT; i++) {
-		BOOL on = ((_cfg.app_mask & RW_APP_BIT(i)) != 0u);
-		if (_appSwitches[i].isOn != on) {
-			[_appSwitches[i] setOn:on animated:YES];
-		}
-	}
-
-	[_modeTiles[0] setTileSelected:(_cfg.stereo != 0) accent:rmc_crimson()];
-	[_modeTiles[1] setTileSelected:(_cfg.stereo == 0) accent:rmc_crimson()];
-
-	static const int kRetVals[4] = { 7, 30, 90, 0 };
-	for (int i = 0; i < 4; i++) {
-		[_retTiles[i] setTileSelected:((int)_cfg.retention_days == kRetVals[i]) accent:rmc_crimson()];
-	}
-	static const int kMinVals[3] = { 3, 5, 10 };
-	for (int i = 0; i < 3; i++) {
-		[_minTiles[i] setTileSelected:((int)_cfg.min_duration_s == kMinVals[i]) accent:rmc_crimson()];
-	}
-
-	_listHeaderLbl.text = [NSString stringWithFormat:@"通话录音记录（共 %lu 条）", (unsigned long)_items.count];
-	NSMutableString *sig = [NSMutableString stringWithFormat:@"%@|", _playingPath ?: @""];
-	for (RMCCallRecItem *it in _items) {
-		[sig appendFormat:@"%@:%llu;", it.fileName, it.sizeBytes];
-	}
-	if (![sig isEqualToString:_itemsSig]) {
-		_itemsSig = sig;
-		[self _rebuildRecordingsList];
-	}
-}
-
-- (void)_rebuildRecordingsList
-{
-	for (UIView *sub in [_listStack.arrangedSubviews copy]) {
-		[_listStack removeArrangedSubview:sub];
-		[sub removeFromSuperview];
-	}
-	_activeScrub = nil;
-	_activeTimeLbl = nil;
-
-	if (_items.count == 0) {
-		RMCGlassCard *empty = rmc_make_cockpit_card(16.0, nil);
-		UILabel *lbl = [[UILabel alloc] init];
-		lbl.translatesAutoresizingMaskIntoConstraints = NO;
-		lbl.text = @"暂无通话录音，开启总开关后接听通话将自动保存，也可点上方手动录音测试。";
-		lbl.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightMedium];
-		lbl.textColor = [UIColor colorWithWhite:0.58 alpha:1.0];
-		lbl.textAlignment = NSTextAlignmentCenter;
-		lbl.numberOfLines = 0;
-		[empty.contentView addSubview:lbl];
-		[NSLayoutConstraint activateConstraints:@[
-			[lbl.topAnchor constraintEqualToAnchor:empty.contentView.topAnchor constant:20],
-			[lbl.bottomAnchor constraintEqualToAnchor:empty.contentView.bottomAnchor constant:-20],
-			[lbl.leadingAnchor constraintEqualToAnchor:empty.contentView.leadingAnchor constant:16],
-			[lbl.trailingAnchor constraintEqualToAnchor:empty.contentView.trailingAnchor constant:-16],
-		]];
-		[_listStack addArrangedSubview:empty];
-		return;
-	}
-
-	for (NSUInteger i = 0; i < _items.count; i++) {
-		RMCCallRecItem *it = _items[i];
-		BOOL isPlayingThis = (_playingPath != nil && [_playingPath isEqualToString:it.fullPath]);
-		RMCGlassCard *card = rmc_make_cockpit_card(16.0, isPlayingThis ? [rmc_crimson() colorWithAlphaComponent:0.24] : nil);
-
-		UIStackView *vStack = [[UIStackView alloc] init];
-		vStack.translatesAutoresizingMaskIntoConstraints = NO;
-		vStack.axis = UILayoutConstraintAxisVertical;
-		vStack.spacing = 8.0;
-		[card.contentView addSubview:vStack];
-		[NSLayoutConstraint activateConstraints:@[
-			[vStack.topAnchor constraintEqualToAnchor:card.contentView.topAnchor constant:12],
-			[vStack.bottomAnchor constraintEqualToAnchor:card.contentView.bottomAnchor constant:-12],
-			[vStack.leadingAnchor constraintEqualToAnchor:card.contentView.leadingAnchor constant:14],
-			[vStack.trailingAnchor constraintEqualToAnchor:card.contentView.trailingAnchor constant:-14],
-		]];
-
-		UIView *topRow = [[UIView alloc] init];
-		topRow.translatesAutoresizingMaskIntoConstraints = NO;
-
-		UILabel *pill = [[UILabel alloc] init];
-		pill.translatesAutoresizingMaskIntoConstraints = NO;
-		pill.text = [NSString stringWithFormat:@"  %@  ", it.sourceLabel];
-		pill.font = [UIFont systemFontOfSize:11.0 weight:UIFontWeightBold];
-		pill.textColor = [UIColor colorWithRed:0.96 green:0.58 blue:0.62 alpha:1.0];
-		pill.backgroundColor = [UIColor colorWithRed:0.73 green:0.09 blue:0.13 alpha:0.24];
-		pill.layer.cornerRadius = 6.0;
-		pill.clipsToBounds = YES;
-
-		UILabel *timeLbl = [[UILabel alloc] init];
-		timeLbl.translatesAutoresizingMaskIntoConstraints = NO;
-		timeLbl.text = it.timeLabel;
-		timeLbl.font = [UIFont monospacedDigitSystemFontOfSize:14.0 weight:UIFontWeightSemibold];
-		timeLbl.textColor = [UIColor whiteColor];
-
-		UILabel *metaLbl = [[UILabel alloc] init];
-		metaLbl.translatesAutoresizingMaskIntoConstraints = NO;
-		metaLbl.text = [NSString stringWithFormat:@"%@ · %@", rmc_callrec_fmt_dur(it.durationSec), rmc_callrec_fmt_size(it.sizeBytes)];
-		metaLbl.font = [UIFont monospacedDigitSystemFontOfSize:11.5 weight:UIFontWeightMedium];
-		metaLbl.textColor = [UIColor colorWithWhite:0.60 alpha:1.0];
-
-		UIButton *playBtn = rmc_make_glass_button(nil,
-		    rmc_symbol(isPlayingThis ? @"pause.fill" : @"play.fill", @"play.fill", 13.0, UIImageSymbolWeightBold),
-		    12.0, isPlayingThis, [UIColor whiteColor], isPlayingThis ? rmc_crimson() : nil, 16.0, YES,
-		    UIControlContentHorizontalAlignmentCenter);
-		playBtn.tag = (NSInteger)i;
-		[playBtn addTarget:self action:@selector(_playTap:) forControlEvents:UIControlEventTouchUpInside];
-
-		UIButton *shareBtn = rmc_make_glass_button(nil,
-		    rmc_symbol(@"square.and.arrow.up", @"square.and.arrow.up", 13.0, UIImageSymbolWeightSemibold),
-		    12.0, NO, rmc_silver(), nil, 16.0, YES,
-		    UIControlContentHorizontalAlignmentCenter);
-		shareBtn.tag = (NSInteger)i;
-		[shareBtn addTarget:self action:@selector(_shareTap:) forControlEvents:UIControlEventTouchUpInside];
-
-		UIButton *delBtn = rmc_make_glass_button(nil,
-		    rmc_symbol(@"trash", @"xmark", 13.0, UIImageSymbolWeightSemibold),
-		    12.0, NO, gs5_crimson_text(), nil, 16.0, YES,
-		    UIControlContentHorizontalAlignmentCenter);
-		delBtn.tag = (NSInteger)i;
-		[delBtn addTarget:self action:@selector(_deleteTap:) forControlEvents:UIControlEventTouchUpInside];
-
-		[topRow addSubview:pill];
-		[topRow addSubview:timeLbl];
-		[topRow addSubview:metaLbl];
-		[topRow addSubview:playBtn];
-		[topRow addSubview:shareBtn];
-		[topRow addSubview:delBtn];
-		[NSLayoutConstraint activateConstraints:@[
-			[topRow.heightAnchor constraintEqualToConstant:44],
-			[pill.leadingAnchor constraintEqualToAnchor:topRow.leadingAnchor],
-			[pill.topAnchor constraintEqualToAnchor:topRow.topAnchor constant:2],
-			[pill.heightAnchor constraintEqualToConstant:20],
-			[timeLbl.leadingAnchor constraintEqualToAnchor:pill.trailingAnchor constant:8],
-			[timeLbl.centerYAnchor constraintEqualToAnchor:pill.centerYAnchor],
-			[metaLbl.leadingAnchor constraintEqualToAnchor:topRow.leadingAnchor],
-			[metaLbl.bottomAnchor constraintEqualToAnchor:topRow.bottomAnchor constant:-1],
-			[delBtn.trailingAnchor constraintEqualToAnchor:topRow.trailingAnchor],
-			[delBtn.centerYAnchor constraintEqualToAnchor:topRow.centerYAnchor],
-			[delBtn.widthAnchor constraintEqualToConstant:34],
-			[delBtn.heightAnchor constraintEqualToConstant:34],
-			[shareBtn.trailingAnchor constraintEqualToAnchor:delBtn.leadingAnchor constant:-6],
-			[shareBtn.centerYAnchor constraintEqualToAnchor:topRow.centerYAnchor],
-			[shareBtn.widthAnchor constraintEqualToConstant:34],
-			[shareBtn.heightAnchor constraintEqualToConstant:34],
-			[playBtn.trailingAnchor constraintEqualToAnchor:shareBtn.leadingAnchor constant:-6],
-			[playBtn.centerYAnchor constraintEqualToAnchor:topRow.centerYAnchor],
-			[playBtn.widthAnchor constraintEqualToConstant:34],
-			[playBtn.heightAnchor constraintEqualToConstant:34],
-		]];
-		[vStack addArrangedSubview:topRow];
-
-		if (isPlayingThis) {
-			UIView *pRow = [[UIView alloc] init];
-			pRow.translatesAutoresizingMaskIntoConstraints = NO;
-			UISlider *sl = [[UISlider alloc] init];
-			sl.translatesAutoresizingMaskIntoConstraints = NO;
-			sl.minimumValue = 0.0f;
-			sl.maximumValue = MAX(0.1f, (float)(_player.duration > 0.0 ? _player.duration : it.durationSec));
-			sl.value = (float)_player.currentTime;
-			sl.minimumTrackTintColor = rmc_crimson();
-			sl.maximumTrackTintColor = [UIColor colorWithWhite:1.0 alpha:0.18];
-			[sl addTarget:self action:@selector(_scrubBegin) forControlEvents:UIControlEventTouchDown];
-			[sl addTarget:self action:@selector(_scrubMoved:) forControlEvents:UIControlEventValueChanged];
-			[sl addTarget:self action:@selector(_scrubEnd:) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
-			UILabel *tl = [[UILabel alloc] init];
-			tl.translatesAutoresizingMaskIntoConstraints = NO;
-			tl.font = [UIFont monospacedDigitSystemFontOfSize:11.0 weight:UIFontWeightMedium];
-			tl.textColor = rmc_silver();
-			tl.textAlignment = NSTextAlignmentRight;
-			tl.text = rmc_callrec_fmt_dur(_player.currentTime);
-			[pRow addSubview:sl];
-			[pRow addSubview:tl];
-			[NSLayoutConstraint activateConstraints:@[
-				[pRow.heightAnchor constraintEqualToConstant:28],
-				[sl.leadingAnchor constraintEqualToAnchor:pRow.leadingAnchor],
-				[sl.centerYAnchor constraintEqualToAnchor:pRow.centerYAnchor],
-				[sl.trailingAnchor constraintEqualToAnchor:tl.leadingAnchor constant:-10],
-				[tl.trailingAnchor constraintEqualToAnchor:pRow.trailingAnchor],
-				[tl.centerYAnchor constraintEqualToAnchor:pRow.centerYAnchor],
-				[tl.widthAnchor constraintEqualToConstant:44],
-			]];
-			_activeScrub = sl;
-			_activeTimeLbl = tl;
-			[vStack addArrangedSubview:pRow];
-		}
-
-		[_listStack addArrangedSubview:card];
-	}
-}
-
-/* ---- Actions ---- */
-
-- (void)_masterChanged:(UISwitch *)sw
-{
-	rmc_haptic(UIImpactFeedbackStyleMedium);
-	_cfg.enabled = sw.isOn ? 1 : 0;
-	[self _applyUI];
-	[self _runCtl:@[sw.isOn ? @"enable" : @"disable"]];
-}
-
-- (void)_manualTap
-{
-	rmc_haptic(UIImpactFeedbackStyleHeavy);
-	BOOL stop = _recording;
-	_recording = !stop;
-	_manualRec = !stop;
-	if (!stop) {
-		_recApp = @"manual";
-		_recStartEpoch = time(NULL);
-	}
-	[self _applyUI];
-	[self _runCtl:@[stop ? @"manual-stop" : @"manual-start"]];
-}
-
-- (void)_appSwitchChanged:(UISwitch *)sw
-{
-	int idx = (int)sw.tag;
-	if (idx < 0 || idx >= RW_APP_COUNT) return;
-	rmc_haptic(UIImpactFeedbackStyleLight);
-	const char *name = rw_callrec_app_name((enum rw_callrec_app)idx);
-	if (sw.isOn) _cfg.app_mask |= RW_APP_BIT(idx);
-	else _cfg.app_mask &= ~RW_APP_BIT(idx);
-	[self _runCtl:@[@"app", [NSString stringWithUTF8String:name], sw.isOn ? @"1" : @"0"]];
-}
-
-- (void)_modeTileTap:(RMCTileButton *)sender
-{
-	rmc_haptic(UIImpactFeedbackStyleLight);
-	BOOL stereo = (sender.tag == 0);
-	_cfg.stereo = stereo ? 1 : 0;
-	[self _applyUI];
-	[self _runCtl:@[@"mode", stereo ? @"stereo" : @"mono"]];
-}
-
-- (void)_retTileTap:(RMCTileButton *)sender
-{
-	rmc_haptic(UIImpactFeedbackStyleLight);
-	_cfg.retention_days = (uint32_t)sender.tag;
-	[self _applyUI];
-	[self _runCtl:@[@"retention", [NSString stringWithFormat:@"%ld", (long)sender.tag]]];
-}
-
-- (void)_minTileTap:(RMCTileButton *)sender
-{
-	rmc_haptic(UIImpactFeedbackStyleLight);
-	_cfg.min_duration_s = (uint32_t)sender.tag;
-	[self _applyUI];
-	[self _runCtl:@[@"min-duration", [NSString stringWithFormat:@"%ld", (long)sender.tag]]];
-}
-
-- (void)_playTap:(UIButton *)sender
-{
-	NSInteger idx = sender.tag;
-	if (idx < 0 || (NSUInteger)idx >= _items.count) return;
-	RMCCallRecItem *it = _items[(NSUInteger)idx];
-	rmc_haptic(UIImpactFeedbackStyleLight);
-
-	if (_playingPath != nil && [_playingPath isEqualToString:it.fullPath]) {
-		if (_player.isPlaying) {
-			[_player pause];
-			[_playTimer invalidate];
-			_playTimer = nil;
-		} else {
-			[_player play];
-			[self _startPlayTimer];
-		}
-		_itemsSig = nil;
-		[self _applyUI];
-		return;
-	}
-
-	[self _stopPlayback];
-	NSError *err = nil;
-	AVAudioSession *sess = [AVAudioSession sharedInstance];
-	[sess setCategory:AVAudioSessionCategoryPlayback error:&err];
-	[sess setActive:YES error:&err];
-	_player = [[AVAudioPlayer alloc] initWithContentsOfURL:[NSURL fileURLWithPath:it.fullPath] error:&err];
-	if (_player == nil || err != nil) {
-		_player = nil;
-		return;
-	}
-	_player.delegate = self;
-	_playingPath = [it.fullPath copy];
-	[_player prepareToPlay];
-	[_player play];
-	[self _startPlayTimer];
-	_itemsSig = nil;
-	[self _applyUI];
-}
-
-- (void)_startPlayTimer
-{
-	[_playTimer invalidate];
-	__weak typeof(self) weakSelf = self;
-	_playTimer = [NSTimer scheduledTimerWithTimeInterval:0.15 repeats:YES block:^(NSTimer *timer) {
-		(void)timer;
-		__strong typeof(self) ss = weakSelf;
-		if (!ss || ss->_player == nil || ss->_scrubbing) return;
-		if (ss->_activeScrub) ss->_activeScrub.value = (float)ss->_player.currentTime;
-		if (ss->_activeTimeLbl) ss->_activeTimeLbl.text = rmc_callrec_fmt_dur(ss->_player.currentTime);
-	}];
-}
-
-- (void)_stopPlayback
-{
-	[_playTimer invalidate];
-	_playTimer = nil;
-	if (_player != nil) {
-		[_player stop];
-		_player = nil;
-	}
-	_playingPath = nil;
-}
-
-- (void)_scrubBegin { _scrubbing = YES; }
-- (void)_scrubMoved:(UISlider *)sl
-{
-	if (_activeTimeLbl) _activeTimeLbl.text = rmc_callrec_fmt_dur(sl.value);
-}
-- (void)_scrubEnd:(UISlider *)sl
-{
-	_scrubbing = NO;
-	if (_player != nil) _player.currentTime = sl.value;
-}
-
-- (void)audioPlayerDidFinishPlaying:(AVAudioPlayer *)player successfully:(BOOL)flag
-{
-	(void)player; (void)flag;
-	[self _stopPlayback];
-	_itemsSig = nil;
-	[self _applyUI];
-}
-
-- (void)_shareTap:(UIButton *)sender
-{
-	NSInteger idx = sender.tag;
-	if (idx < 0 || (NSUInteger)idx >= _items.count) return;
-	RMCCallRecItem *it = _items[(NSUInteger)idx];
-	NSURL *url = [NSURL fileURLWithPath:it.fullPath];
-	UIActivityViewController *av = [[UIActivityViewController alloc] initWithActivityItems:@[url] applicationActivities:nil];
-	[self presentViewController:av animated:YES completion:nil];
-}
-
-- (void)_deleteTap:(UIButton *)sender
-{
-	NSInteger idx = sender.tag;
-	if (idx < 0 || (NSUInteger)idx >= _items.count) return;
-	RMCCallRecItem *it = _items[(NSUInteger)idx];
-	UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"删除录音"
-	                                                            message:[NSString stringWithFormat:@"确认永久删除 %@（%@）？", it.sourceLabel, it.timeLabel]
-	                                                     preferredStyle:UIAlertControllerStyleAlert];
-	[ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-	__weak typeof(self) weakSelf = self;
-	[ac addAction:[UIAlertAction actionWithTitle:@"删除" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *act) {
-		(void)act;
-		__strong typeof(self) ss = weakSelf;
-		if (!ss) return;
-		if (ss->_playingPath != nil && [ss->_playingPath isEqualToString:it.fullPath]) {
-			[ss _stopPlayback];
-		}
-		ss->_itemsSig = nil;
-		[ss _runCtl:@[@"delete", it.fileName]];
-	}]];
-	[self presentViewController:ac animated:YES completion:nil];
-}
-
-@end
-
 /* ---- AppDelegate (Pure iOS 26 Liquid Glass UITabBarController) -------------------------------- */
 
 @interface RMCAppDelegate : UIResponder <UIApplicationDelegate>
@@ -8599,7 +7950,7 @@ rmc_scan_call_recordings(NSString *dirPath)
 	if ([host isEqualToString:@"tab"]) {
 		NSString *path = [url.path stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"/"]];
 		NSInteger idx = [path integerValue];
-		if (idx < 0 || idx > 4) idx = 0;
+		if (idx < 0 || idx > 3) idx = 0;
 		BOOL openAdd = [query[@"add"] isEqualToString:@"1"];
 		void (^switchBlock)(void) = ^{
 			if (self->_tabController != nil) {
@@ -8721,20 +8072,8 @@ rmc_scan_call_recordings(NSString *dirPath)
 	                                                   image:rmc_symbol(@"gamecontroller", @"play.circle", 19.0, UIImageSymbolWeightMedium)
 	                                           selectedImage:rmc_symbol(@"gamecontroller.fill", @"play.circle.fill", 19.0, UIImageSymbolWeightSemibold)];
 
-	RMCCallRecViewController *callRecVC = [[RMCCallRecViewController alloc] init];
-	UINavigationController *callRecNav = [[UINavigationController alloc] initWithRootViewController:callRecVC];
-	callRecNav.navigationBar.prefersLargeTitles = YES;
-	callRecNav.tabBarItem = [[UITabBarItem alloc] initWithTitle:@"录音"
-	                                                      image:rmc_symbol(@"waveform.circle", @"mic.circle", 19.0, UIImageSymbolWeightMedium)
-	                                              selectedImage:rmc_symbol(@"waveform.circle.fill", @"mic.circle.fill", 19.0, UIImageSymbolWeightSemibold)];
-
-	/*
-	 * CRITICAL for iOS 26 Liquid Glass: do NOT override UITabBarAppearance,
-	 * barTintColor, or backgroundImage on UITabBar. Linked with sdk=26.0,
-	 * UIKit automatically renders the floating Liquid Glass pill tab bar.
-	 */
 	UITabBarController *tabs = [[UITabBarController alloc] init];
-	tabs.viewControllers = @[perfNav, fanNav, rgbNav, gameNav, callRecNav];
+	tabs.viewControllers = @[perfNav, fanNav, rgbNav, gameNav];
 	_tabController = tabs;
 	self.window.rootViewController = tabs;
 	[self.window makeKeyAndVisible];

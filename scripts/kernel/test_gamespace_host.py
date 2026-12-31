@@ -354,6 +354,22 @@ main(void)
 		assert(cx == 0u && cy == 0u);
 		rw_gs_trig_land_to_px(1.5, -1.0, &cx, &cy);
 		assert(cx == 1215u && cy == 2687u);
+
+		/* Per-game trigger config: 9-field backward-compat & 14-field round-trip */
+		rw_gs_game_t gp9, gp14;
+		assert(rw_gs_parse_game_line("com.test.fps|FPS|1|2|2|80|0|1|0", &gp9));
+		assert(gp9.trig_mode == -1 && gp9.trig_lx == 260u && gp9.trig_ry == 2168u);
+		assert(rw_gs_parse_game_line("com.test.fps|FPS|1|2|2|80|0|1|0|1|950|480|9999|5000", &gp14));
+		assert(gp14.trig_mode == 1 && gp14.trig_lx == 950u && gp14.trig_ly == 480u);
+		assert(gp14.trig_rx == 1215u && gp14.trig_ry == 2687u);
+		rw_gs_cfg_t tcfg, tcfg2;
+		rw_gs_cfg_empty(&tcfg);
+		assert(rw_gs_cfg_upsert(&tcfg, &gp14));
+		char fmtbuf[1024];
+		assert(rw_gs_cfg_format(&tcfg, fmtbuf, sizeof(fmtbuf)) > 0);
+		assert(strstr(fmtbuf, "|1|950|480|1215|2687") != NULL);
+		assert(rw_gs_cfg_parse(fmtbuf, &tcfg2));
+		assert(tcfg2.count == 1u && tcfg2.games[0].trig_mode == 1 && tcfg2.games[0].trig_lx == 950u);
 	}
 	printf("ALL_GAMESPACE_HOST_TESTS_PASSED\n");
 	return 0;
