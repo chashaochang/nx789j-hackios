@@ -75,12 +75,12 @@
     },
     "README.md": {
       "before_edit_sha256": "6a542d6c51fa787103cdca8ca1aa167911296a93624b4269bcf16e592309b17a",
-      "sha256": "cad4aa0658bb6fbd41532de8dafe9916bde5f30bc50091398cf6f62678695995",
+      "sha256": "4f9bbaa1e0c4e20eb822e89f034e4e293ee2f527040ba60d421ce397f82f5ec9",
       "source": "development/README.md"
     },
     "README_EN.md": {
       "before_edit_sha256": "6923e2ea587f8ef5b2f2a2f1c08393f7d2f0c7f3054c1d14f0dbb1d6edc1a957",
-      "sha256": "de7548e9d8e5ba33c2e237dd977f89be85706e996607b68ef4688deeccbd4d54",
+      "sha256": "cfe2a79bf2a6033a7db34ff3412a746b77d2a21511079c9d63fb0588f266b03b",
       "source": "development/README_EN.md"
     },
     "docs/BUILD_AND_DEPENDENCIES.md": {
