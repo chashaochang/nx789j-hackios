@@ -1,0 +1,91 @@
+--- a/bsd/dev/redwood_input.c
++++ b/bsd/dev/redwood_input.c
+@@ -807,6 +807,11 @@
+ 
+ 		nx789j_ir_init();              /* Wave-31: NX789J ZTE IR Blaster (standby, QUP2 SE2 spi@888000 / GPIO9) */
+ 	}
++	{
++		extern void nx789j_triggers_init(void);
++
++		nx789j_triggers_init();        /* P3-8: NX789J AW96205 dual 520 Hz shoulder triggers (default sleep) */
++	}
+ 	{
+ 		extern void redwood_bt_init(void);
+ 
+--- a/bsd/dev/hakios_dada_dpu.c
++++ b/bsd/dev/hakios_dada_dpu.c
+@@ -2025,11 +2025,15 @@
+ 			{
+ 				__attribute__((weak)) extern void MiniAppleARMBacklightOnPanelOff(void);
+ 				extern void nx789j_rgb_panel_sleep(void) __attribute__((weak));
++				extern void nx789j_triggers_panel_sleep(void) __attribute__((weak));
+ 				if (MiniAppleARMBacklightOnPanelOff != NULL) {
+ 					MiniAppleARMBacklightOnPanelOff();
+ 				}
+ 				if (nx789j_rgb_panel_sleep != NULL) {
+ 					nx789j_rgb_panel_sleep();
+ 				}
++				if (nx789j_triggers_panel_sleep != NULL) {
++					nx789j_triggers_panel_sleep();
++				}
+ 			}
+ 		} else {
+ 			extern void hakios_dada_cpu_panel_wake(void) __attribute__((weak));
+@@ -2057,6 +2061,7 @@
+ 				extern void redwood_buttons_panel_wake(void) __attribute__((weak));
+ 				extern void redwood_rm_fan_panel_wake(void) __attribute__((weak));
+ 				extern void nx789j_rgb_panel_wake(void) __attribute__((weak));
++				extern void nx789j_triggers_panel_wake(void) __attribute__((weak));
+ 				if (redwood_bt_panel_wake != NULL) {
+ 					redwood_bt_panel_wake();
+ 				}
+@@ -2075,6 +2080,9 @@
+ 				if (nx789j_rgb_panel_wake != NULL) {
+ 					nx789j_rgb_panel_wake();
+ 				}
++				if (nx789j_triggers_panel_wake != NULL) {
++					nx789j_triggers_panel_wake();
++				}
+ 				if (schedule_async_verify) {
+ 					panel_verify_120hz_schedule_async(async_verify_gen);
+ 				}
+--- a/osfmk/arm64/loader_return.c
++++ b/osfmk/arm64/loader_return.c
+@@ -62,6 +62,7 @@
+ extern void redwood_torch_quiesce(void);
+ extern void redwood_rm_fan_quiesce(void);
+ extern void nx789j_rgb_quiesce(void);
++extern void nx789j_triggers_quiesce(void) __attribute__((weak));
+ extern void redwood_camera_quiesce(void);
+ extern void redwood_mic_quiesce(void);
+ extern void hakios_dada_audio_quiesce(void);
+@@ -623,6 +624,9 @@
+ 	redwood_torch_quiesce();        /* the flashlight off, if it was lit */
+ 	redwood_rm_fan_quiesce();       /* the cooling fan off, if it was spinning */
+ 	nx789j_rgb_quiesce();           /* AW22127 RGB LED reset low (GPIO173) */
++	if (nx789j_triggers_quiesce != NULL) {
++		nx789j_triggers_quiesce(); /* AW96205 shoulder triggers sleep */
++	}
+ 	redwood_camera_quiesce();       /* the camera powered down, if it was powered up */
+ 	redwood_mic_quiesce();          /* (what the microphones' path did, said again: it happens in the log's middle) */
+ 	hakios_dada_audio_quiesce();    /* WCD9395 micbias/TX quiesce if dadamic=2/3 was active */
+@@ -694,6 +698,9 @@
+ 		redwood_torch_quiesce();
+ 		redwood_rm_fan_quiesce();
+ 		nx789j_rgb_quiesce();
++		if (nx789j_triggers_quiesce != NULL) {
++			nx789j_triggers_quiesce();
++		}
+ 		if (redwood_fingerprint_quiesce != NULL) {
+ 			redwood_fingerprint_quiesce();
+ 		}
+@@ -733,6 +740,9 @@
+ 		redwood_torch_quiesce();
+ 		redwood_rm_fan_quiesce();
+ 		nx789j_rgb_quiesce();
++		if (nx789j_triggers_quiesce != NULL) {
++			nx789j_triggers_quiesce();
++		}
+ 		redwood_camera_quiesce();
+ 		redwood_mic_quiesce();
+ 		hakios_dada_audio_quiesce();

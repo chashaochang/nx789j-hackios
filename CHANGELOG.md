@@ -31,7 +31,9 @@
 
 ## 二、红魔战控、游戏空间、散热风扇、三区 RGB 与触控对齐
 
-> 相关源码见 [`userland/redmagic_control/`](userland/redmagic_control/)、[`userland/display_align/`](userland/display_align/)、[`userland/cc_fan/`](userland/cc_fan/)、[`userland/cc_rgb/`](userland/cc_rgb/) 与 [`patches/xnu-12377/added/bsd/dev/nx789j_rgb.c`](patches/xnu-12377/added/bsd/dev/nx789j_rgb.c)。
+> 相关源码见 [`userland/redmagic_control/`](userland/redmagic_control/)、[`userland/display_align/`](userland/display_align/)、[`userland/cc_fan/`](userland/cc_fan/)、[`userland/cc_rgb/`](userland/cc_rgb/)、[`patches/xnu-12377/added/bsd/dev/nx789j_rgb.c`](patches/xnu-12377/added/bsd/dev/nx789j_rgb.c) 与 [`patches/xnu-12377/added/bsd/dev/nx789j_triggers.c`](patches/xnu-12377/added/bsd/dev/nx789j_triggers.c)。
+
+- **[新增] 520 Hz 双触控肩键内核驱动与游戏空间联动（`w38` / AW96205）**：新增 `nx789j_triggers.{c,h}` 及 [`w38-aw96205-triggers.patch`](patches/xnu-12377/w38-aw96205-triggers.patch)，驱动双路 Awinic AW96205（`sar0 @ 0x13` GPIO 206/207 + SM8750 eGPIO bit-12 + IRQ GPIO 171；`sar1 @ 0x12` GPIO 28/29 + IRQ GPIO 182；共享 `ldob9` 3.0 V via RPMh），严格 4 寄存器写白名单、默认休眠零唤醒、520 Hz 激活轮询 + 自动 AOT 校准、独立虚拟槽位 `10`/`11` 注入多点触控及息屏/禁用/关机自动释放；同步接入 `rw-gamectl`（`gs-enter`/`gs-exit` 自动联动 + `triggers-status`/`enable`/`map`/`aot`）与 ASan+UBSan 宿主单测 `scripts/kernel/test_nx789j_triggers_host.py`。真机冷启验收 `sar0=0x20226205 (ok=1, err=0)`、`sar1=0x20226205 (ok=1, err=0)`、`aot=1 (err=0)`。
 
 - **[新增] `RedMagicControl.app` + `rw-gamectl`**：iOS 26 液态玻璃深色原生 UI，完整对齐红魔官方 4 档策略（**省电 / 均衡 / 觉醒 / 破坏神**）及 CPU Prime / Adreno 830 实时频率表盘，统一联动涡轮风扇、三区矩阵灯效与开机安全恢复。
 - **[新增] 游戏空间（Game Space v13）**：

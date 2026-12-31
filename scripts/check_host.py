@@ -22,7 +22,7 @@ def main():
     if args.v76 and not (args.v76 / "userland/init.c").is_file():
         parser.error("expected a v76 source tree")
     run("scripts/release/test_community_audit.py")
-    for name in ("redmagic_control", "gamespace", "nx789j_rgb", "hid", "m2scaler", "w16_power"):
+    for name in ("redmagic_control", "gamespace", "nx789j_rgb", "nx789j_triggers", "hid", "m2scaler", "w16_power"):
         run(f"scripts/kernel/test_{name}_host.py")
     run("userland/edgeback/test_edgeback_host.py")
     for name in ("w21_power", "w22_gamemode", "w24_sched_wi", "w25_smc_apfs_spi_bt", "gpu_anti_hitch_g8", "sensors"):

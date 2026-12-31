@@ -263,6 +263,7 @@ apply_daily_restore_hw(const rw_control_cfg_t *daily)
 	if (rc != 0) return rc;
 	(void)apply_fan_hw((rw_fan_policy_t)daily->fan_policy, daily->fan_manual_duty);
 	(void)apply_rgb_hw(daily);
+	(void)write_int_sysctl_best_effort("hw.nx789j_triggers_enable", 0);
 	return 0;
 }
 
@@ -278,6 +279,7 @@ apply_game_entry_hw(const rw_control_cfg_t *daily, const rw_gs_game_t *game)
 	if (rc != 0) return rc;
 	(void)apply_fan_hw((rw_fan_policy_t)eff.fan_policy, eff.fan_manual_duty);
 	(void)apply_rgb_hw(&eff);
+	(void)write_int_sysctl_best_effort("hw.nx789j_triggers_enable", 1);
 
 	memset(&st, 0, sizeof(st));
 	st.active = 1;
@@ -463,6 +465,10 @@ usage(void)
 	    "  rw-gamectl hbm <0|1|2>\n"
 	    "  rw-gamectl limit-soc <0|50..100>\n"
 	    "  rw-gamectl game-pace <0|1>\n"
+	    "  rw-gamectl triggers-status\n"
+	    "  rw-gamectl triggers-enable <0|1>\n"
+	    "  rw-gamectl triggers-map <lx,ly,rx,ry>\n"
+	    "  rw-gamectl triggers-aot\n"
 	    "  rw-gamectl dock-status\n"
 	    "  rw-gamectl lobby-enter\n"
 	    "  rw-gamectl lobby-exit\n"
@@ -997,6 +1003,59 @@ main(int argc, char **argv)
 		}
 		if (hw_changed) notify_all(true, true, true);
 		(void)notify_post(RW_NOTIFY_GAMESPACE);
+		return 0;
+	}
+	if (strcmp(argv[1], "triggers-status") == 0 && argc == 2) {
+		char sbuf[256] = {0};
+		char mbuf[64] = {0};
+		int en = 0;
+		size_t sz = sizeof(en);
+		if (sysctlbyname("hw.nx789j_triggers_enable", &en, &sz, NULL, 0) != 0) {
+			en = -1;
+		}
+		(void)read_str_sysctl("hw.nx789j_triggers_map", mbuf, sizeof(mbuf));
+		if (!read_str_sysctl("hw.nx789j_triggers_stats", sbuf, sizeof(sbuf))) {
+			printf("triggers_available=0\n");
+			return 0;
+		}
+		printf("triggers_available=1 enable=%d map=%s %s\n", en, mbuf, sbuf);
+		return 0;
+	}
+	if (strcmp(argv[1], "triggers-enable") == 0 && argc == 3) {
+		int v = 0;
+		if (!rw_ctrl_parse_i32(argv[2], &v) || (v != 0 && v != 1)) {
+			fprintf(stderr, "rw-gamectl: triggers-enable must be 0 or 1\n");
+			return 2;
+		}
+		if (elevate_root() != 0) return 1;
+		int rc = write_int_sysctl_best_effort("hw.nx789j_triggers_enable", v);
+		if (rc != 0) {
+			fprintf(stderr, "rw-gamectl: triggers-enable failed: %s\n", strerror(rc));
+			return 1;
+		}
+		return 0;
+	}
+	if (strcmp(argv[1], "triggers-map") == 0 && argc == 3) {
+		if (strlen(argv[2]) >= 60u) {
+			fprintf(stderr, "rw-gamectl: triggers-map too long\n");
+			return 2;
+		}
+		if (elevate_root() != 0) return 1;
+		if (sysctlbyname("hw.nx789j_triggers_map", NULL, NULL,
+		    (void *)argv[2], strlen(argv[2]) + 1u) != 0) {
+			if (errno == ENOENT || errno == ENXIO) return 0;
+			fprintf(stderr, "rw-gamectl: triggers-map failed: %s\n", strerror(errno));
+			return 1;
+		}
+		return 0;
+	}
+	if (strcmp(argv[1], "triggers-aot") == 0 && argc == 2) {
+		if (elevate_root() != 0) return 1;
+		int rc = write_int_sysctl_best_effort("hw.nx789j_triggers_aot", 1);
+		if (rc != 0) {
+			fprintf(stderr, "rw-gamectl: triggers-aot failed: %s\n", strerror(rc));
+			return 1;
+		}
 		return 0;
 	}
 	if (strcmp(argv[1], "lowpower") == 0 && argc == 3) {

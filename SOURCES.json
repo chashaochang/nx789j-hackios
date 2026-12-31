@@ -7,7 +7,7 @@
     },
     "CHANGELOG.md": {
       "before_edit_sha256": "4114bbfeb48482d9e538fe68137e9e87fab490ab251eb12e5b70c44939616d8a",
-      "sha256": "661e3380df42a6f998d7474722c6ad3e1014f2575ee32c37ab751b03d90f410b",
+      "sha256": "eceb3bc2ffb659726a0132c664742cc2124edbefb2ef2ea5b3ba807b9d5966f6",
       "source": "development/CHANGELOG.md"
     },
     "DISCLAIMER.md": {
@@ -75,7 +75,7 @@
     },
     "README.md": {
       "before_edit_sha256": "f515feb2f96b5e472df6a02049786e02e18ae9b4d5d6903446e92309610dd2e5",
-      "sha256": "6116573670e9f8a1e5b6e0637a932ff994e52e92c89a0e1bcecaa8118c7282e6",
+      "sha256": "998bfcfec455d2a2f072843c7af1e839c2e09acfcfb01613a515efde98dad0d1",
       "source": "development/README.md"
     },
     "README_EN.md": {
@@ -291,9 +291,9 @@
       "source": "development/a7b048a (inject26.c pocket wake fix)"
     },
     "patches/userland/store26-icloud-cn-and-ids-pnr-guard.patch": {
+      "before_edit_sha256": "ac2190317698012ac9d271cdbec2e6d07b13d430fc3f1197748979ff4f12f77b",
       "sha256": "8e16a6cf4a7824b15db9314cf8ac45f4adb0816de919b11626e94dfdf2a4b20f",
-      "source": "nx789j-hakios-ios26@f8cc663 + store26_w9 icloud-cn & ids-pnr guard",
-      "before_edit_sha256": "ac2190317698012ac9d271cdbec2e6d07b13d430fc3f1197748979ff4f12f77b"
+      "source": "nx789j-hakios-ios26@f8cc663 + store26_w9 icloud-cn & ids-pnr guard"
     },
     "patches/xnu-12377/added/bsd/dev/awdl/awdl.h": {
       "sha256": "8e096430bc28eac186d85d5c1ce8544f90b5063f29521993c684d334b9aa4f17",
@@ -517,6 +517,10 @@
       "sha256": "ed74fa7da4a5c024b05d63044f26fe35cce8fa4fb4523a296edc5b69980389ee",
       "source": "nx789j-hakios-ios26@92b5132c22240d8662f24ece4df5a3ba10f95bf9/patches/xnu-12377/added/bsd/dev/nx789j_spectra_private.h",
       "source_vs_v76": "same"
+    },
+    "patches/xnu-12377/added/bsd/dev/nx789j_triggers.c": {
+      "sha256": "c61a5e4b700dce732ff7816a2f1b124b93b9525dbd96520b8afa88921310d5aa",
+      "source": "development/xnu-12377/bsd/dev/nx789j_triggers.c"
     },
     "patches/xnu-12377/added/bsd/dev/redwood_adsp.c": {
       "sha256": "a89a84399395888d37198997c3a98679f1f5e245e49ea0d5f2f4de1270f999c0",
@@ -759,6 +763,10 @@
       "sha256": "3894521308e3ce579ab0ff7019088754a272db81dcd2f40b1692839a332a34bd",
       "source": "nx789j-hakios-ios26@92b5132c22240d8662f24ece4df5a3ba10f95bf9/patches/xnu-12377/added/bsd/sys/nx789j_spectra.h",
       "source_vs_v76": "same"
+    },
+    "patches/xnu-12377/added/bsd/sys/nx789j_triggers.h": {
+      "sha256": "c6a27f212d5a4315461d020eaad6d15c50b81715bedb6a907b4a0b7c32ca4082",
+      "source": "development/xnu-12377/bsd/sys/nx789j_triggers.h"
     },
     "patches/xnu-12377/added/bsd/sys/redwood_audio.h": {
       "sha256": "f969bb4faec2e8f0ad22949fc57ce114a8d74c48f3e8a5f35654f022eb23ed8d",
@@ -1025,6 +1033,10 @@
       "sha256": "048f8c8f58949c1300480d4787b79aba7a98e60a3e2855fb6f4a44a0e95183e6",
       "source": "nx789j-w37-ipcc-irq (SM8750 IPCC level SPI INTID 261)"
     },
+    "patches/xnu-12377/w38-aw96205-triggers.patch": {
+      "sha256": "f140c775b6753f8339766b305a1847195323d193373491e8fc8e4b445601e7af",
+      "source": "development/patches/xnu-12377/w38-aw96205-triggers.patch"
+    },
     "plugins/appstore-corner-fix/RedwoodAppStoreCornerFix.c": {
       "sha256": "e2d96efaa30932611aa1584b471adc8e8a6cf779a5d7c61c3a8b391b82bc58a7",
       "source": "external/appstore-corner-fix/RedwoodAppStoreCornerFix.c"
@@ -1055,7 +1067,7 @@
     },
     "scripts/check_host.py": {
       "before_edit_sha256": "905955270822cd69d0ead5a1db572d7b7e096c2e749fc4e9113b7c889fcbcb9d",
-      "sha256": "698f0a992e8cccaef384a71e15b14ca1e41d55a0235aa78aa4a14ce121ce8ce7",
+      "sha256": "389aedacd516ac96932759d03bbdf68a9c5b03cc56cc890828dc237cabfe0469",
       "source": "split/check_host.py"
     },
     "scripts/kernel/test_battery_usage_w26_host.py": {
@@ -1069,10 +1081,10 @@
       "source_vs_v76": "different-or-new"
     },
     "scripts/kernel/test_gamespace_host.py": {
+      "before_edit_sha256": "e0c32dce9c36f18f6da847bc5d25e4ba7e8c928a735195e219b04e5557aed61e",
       "sha256": "4f094c27a02effd6828ef313c696c65624783e598268ddcd4a33f443aa6784e1",
       "source": "nx789j-hakios-ios26@92b5132c22240d8662f24ece4df5a3ba10f95bf9/scripts/kernel/test_gamespace_host.py",
-      "source_vs_v76": "different-or-new",
-      "before_edit_sha256": "e0c32dce9c36f18f6da847bc5d25e4ba7e8c928a735195e219b04e5557aed61e"
+      "source_vs_v76": "different-or-new"
     },
     "scripts/kernel/test_gap10_offline_host.py": {
       "before_edit_sha256": "47013e511418f9ded31cbc7fb1b5cc4abba227fcb33910fbc7416eb8f532f1ca",
@@ -1096,21 +1108,25 @@
       "source_vs_v76": "different-or-new"
     },
     "scripts/kernel/test_nx789j_rgb_host.py": {
+      "before_edit_sha256": "e6b2fa1537d6ea4ea61f09f58a3a3cad171796774164e4da9644e50bed4eb93a",
       "sha256": "6ce40ed80be27d8dcb1fd7faf643aacd6017861bf865d67a115c919073face89",
       "source": "nx789j-hakios-ios26@92b5132c22240d8662f24ece4df5a3ba10f95bf9/scripts/kernel/test_nx789j_rgb_host.py",
-      "source_vs_v76": "different-or-new",
-      "before_edit_sha256": "e6b2fa1537d6ea4ea61f09f58a3a3cad171796774164e4da9644e50bed4eb93a"
+      "source_vs_v76": "different-or-new"
     },
     "scripts/kernel/test_nx789j_touch_host.c": {
       "sha256": "0bc89163bcf6902d8a2825c3f819dc4c2fbc7d7eb2baf3797640e74d6a9c4288",
       "source": "nx789j-hakios-ios26@92b5132c22240d8662f24ece4df5a3ba10f95bf9/scripts/kernel/test_nx789j_touch_host.c",
       "source_vs_v76": "different-or-new"
     },
+    "scripts/kernel/test_nx789j_triggers_host.py": {
+      "sha256": "80304656825aaab853dc9a5137daa3905dc6c319e1f9effa9f8a7a3c4807784f",
+      "source": "development/scripts/kernel/test_nx789j_triggers_host.py"
+    },
     "scripts/kernel/test_redmagic_control_host.py": {
+      "before_edit_sha256": "faaa15200c2e83897737ba0c323ed1cf1518c28ef4121b6bff1b78409449c8c4",
       "sha256": "d60158f60529db9ff220e64991f5bc8b9185e743e76815da862df58377996497",
       "source": "nx789j-hakios-ios26@92b5132c22240d8662f24ece4df5a3ba10f95bf9/scripts/kernel/test_redmagic_control_host.py",
-      "source_vs_v76": "different-or-new",
-      "before_edit_sha256": "faaa15200c2e83897737ba0c323ed1cf1518c28ef4121b6bff1b78409449c8c4"
+      "source_vs_v76": "different-or-new"
     },
     "scripts/kernel/test_sensors_host.py": {
       "before_edit_sha256": "ef996c91374b1101decbe9f518b66ed544d8a0449314f59a498cb52625fe85e3",
@@ -1125,10 +1141,10 @@
       "source_vs_v76": "different-or-new"
     },
     "scripts/kernel/test_w16_power_host.py": {
+      "before_edit_sha256": "78525c3dc94cd0f32e1791a2dd7504fa225ef37ed512955f9b1235e831210f77",
       "sha256": "3b92e7adb3b4923386f942b75eca2d226742b54c6bd5497e08d339b4a93623da",
       "source": "nx789j-hakios-ios26@92b5132c22240d8662f24ece4df5a3ba10f95bf9/scripts/kernel/test_w16_power_host.py",
-      "source_vs_v76": "different-or-new",
-      "before_edit_sha256": "78525c3dc94cd0f32e1791a2dd7504fa225ef37ed512955f9b1235e831210f77"
+      "source_vs_v76": "different-or-new"
     },
     "scripts/kernel/test_w21_power_host.py": {
       "sha256": "02f7774138b30c3097a23a0dea0e85cf6e65060ebb7f02f6651fe4ede9ee7763",
@@ -1303,8 +1319,8 @@
       "source": "nx789j-hakios-ios26@92b5132c22240d8662f24ece4df5a3ba10f95bf9/scripts/userland/build_store26_loh.py#linker"
     },
     "userland/apns_phase_c/build_nacd_deps_mac.sh": {
-      "source": "nx789j-w28-w34o-sync",
-      "sha256": "9672a2c7c537b3ef00329df7abe83e52329e204a57adc0f7e45ab70bcae46007"
+      "sha256": "9672a2c7c537b3ef00329df7abe83e52329e204a57adc0f7e45ab70bcae46007",
+      "source": "nx789j-w28-w34o-sync"
     },
     "userland/audio_plugin.c": {
       "before_edit_sha256": "2238d9cd5d7c472fd701301da92e209abee8d857260bf966a679578fe279b3c9",
@@ -1524,16 +1540,16 @@
       "source_vs_v76": "different-or-new"
     },
     "userland/edgeback/test_edgeback_host.py": {
+      "before_edit_sha256": "57408c51ece304f5fc8372d5f197159edb0dbc7eda826d41dd0f2a6adb528782",
       "sha256": "99887ff9a51e00aada75b0305d2005604c4836687411d24ee4b164c3b5c83fc8",
       "source": "nx789j-hakios-ios26@92b5132c22240d8662f24ece4df5a3ba10f95bf9/userland/edgeback/test_edgeback_host.py",
-      "source_vs_v76": "different-or-new",
-      "before_edit_sha256": "57408c51ece304f5fc8372d5f197159edb0dbc7eda826d41dd0f2a6adb528782"
+      "source_vs_v76": "different-or-new"
     },
     "userland/gap10/RedwoodBatteryHealth.m": {
+      "before_edit_sha256": "f8cf555e2e45421e25adcbd21f2b6288cfef57ca3f50b136682017267eeb5283",
       "sha256": "3f4f8b661ce8570da0ef4c0577967bcce9616adb49a56122599f90ed5cc3f074",
       "source": "development/userland/gap10/RedwoodBatteryHealth.m",
-      "source_vs_v76": "different-or-new",
-      "before_edit_sha256": "f8cf555e2e45421e25adcbd21f2b6288cfef57ca3f50b136682017267eeb5283"
+      "source_vs_v76": "different-or-new"
     },
     "userland/gap10/RedwoodBatteryHealth.plist": {
       "sha256": "50580ac7fe414068049ba6006a1ecc2056cbff6ed6c823219581974ff8b9d9a3",
@@ -1556,10 +1572,10 @@
       "source_vs_v76": "different-or-new"
     },
     "userland/gap10/rw_battery_health_core.h": {
+      "before_edit_sha256": "4df864a7d708a38b860713e4865bd845311839a5b35878b85ea9754586149c10",
       "sha256": "43c3afbcc87d4013c2a7ea46ddd109080e45edbabd18721bfb8923845d519f10",
       "source": "development/userland/gap10/rw_battery_health_core.h",
-      "source_vs_v76": "different-or-new",
-      "before_edit_sha256": "4df864a7d708a38b860713e4865bd845311839a5b35878b85ea9754586149c10"
+      "source_vs_v76": "different-or-new"
     },
     "userland/gap10/rw_e2e_preflight.c": {
       "sha256": "ab0fcf8ea9e643b22976188ba0190c4fa167ddad25b1c24bea92120c1b407d53",
@@ -1739,9 +1755,9 @@
       "source": "nx789j-w28-w34o-sync"
     },
     "userland/redmagic_control/rw-gs-switchd.c": {
+      "before_edit_sha256": "4218aeaffa07ba3349f97a4b7bfdf43ec697ff5be3f9c54886ccb3da022281cd",
       "sha256": "884302174227f22ae4fd6e7cfdcd4c224efce4cf7f0b30917468b89d373f44c6",
-      "source": "nx789j-w28-w34o-sync",
-      "before_edit_sha256": "4218aeaffa07ba3349f97a4b7bfdf43ec697ff5be3f9c54886ccb3da022281cd"
+      "source": "nx789j-w28-w34o-sync"
     },
     "userland/redmagic_control/rw_control_core.h": {
       "sha256": "c511a09a4d3d0043a62f9fcba3fb5e04e7eb3c240c7823d63a9b4f0068141a56",
@@ -1749,7 +1765,8 @@
       "source_vs_v76": "different-or-new"
     },
     "userland/redmagic_control/rw_gamectl.c": {
-      "sha256": "6b6ff728aa211775fc55d8bd124ba174275a4a7b6385276c393f8b59fac1bdc9",
+      "before_edit_sha256": "6b6ff728aa211775fc55d8bd124ba174275a4a7b6385276c393f8b59fac1bdc9",
+      "sha256": "fa66c8f6fd2c37b3ae129988a704723aaccff00161236a9986afd3c790833bb6",
       "source": "nx789j-hakios-ios26@92b5132c22240d8662f24ece4df5a3ba10f95bf9/userland/redmagic_control/rw_gamectl.c",
       "source_vs_v76": "different-or-new"
     },
