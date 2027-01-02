@@ -109,9 +109,16 @@ static AudioObjectID g_pending_cfg_obj = 0;
 static UInt64 g_pending_cfg_action = 0;
 static void *g_pending_cfg_info = NULL;
 
+static int g_force_4ch_sentinel = 0;
 void host_mach_timebase_info(mach_timebase_info_data_t *info) { info->numer = 125; info->denom = 3; }
 UInt64 host_mach_absolute_time(void) { return __atomic_load_n(&g_clock, __ATOMIC_ACQUIRE); }
-int host_access(const char *path, int mode) { (void)path; (void)mode; return -1; }
+int host_access(const char *path, int mode) {
+	(void)mode;
+	if (g_force_4ch_sentinel && path != NULL && strcmp(path, "/var/jb/.audio_codec_4ch") == 0) {
+		return 0;
+	}
+	return -1;
+}
 
 int host_open(const char *path, int flags) {
 	(void)flags;
@@ -286,7 +293,7 @@ int main(void) {
 		assert(sz == 3u * sizeof(AudioStreamRangedDescription));
 		assert(rds[0].mFormat.mSampleRate == 48000.0 && rds[1].mFormat.mSampleRate == 24000.0 && rds[2].mFormat.mSampleRate == 16000.0);
 		assert(rds[2].mSampleRateRange.mMinimum == 16000.0 && rds[2].mSampleRateRange.mMaximum == 16000.0);
-		assert(rds[2].mFormat.mChannelsPerFrame == 4u && rds[2].mFormat.mBitsPerChannel == 16u);
+		assert(rds[2].mFormat.mChannelsPerFrame == 1u && rds[2].mFormat.mBytesPerFrame == 2u && rds[2].mFormat.mBitsPerChannel == 16u);
 		/* Element-aligned partial truncation */
 		assert((*drv)->GetPropertyData(drv, OBJ_CODEC_IN, 0, &fa, 0, NULL, 2u * sizeof(AudioStreamRangedDescription) + 4u, &sz, rds) == 0);
 		assert(sz == 2u * sizeof(AudioStreamRangedDescription));
@@ -420,25 +427,25 @@ int main(void) {
 	g_scripted_max_bytes_per_read = 65536;
 
 	assert((*drv)->StartIO(drv, OBJ_CODEC, 1) == 0);
-	int16_t out_mono[512 * 4];
+	int16_t out_mono[512];
 	memset(out_mono, 0x55, sizeof(out_mono));
 	/* Request 512 frames (> max_out_chunk = 341): tests multi-iteration chunking + EOF zero-fill on frames 400..511 */
 	assert((*drv)->DoIOOperation(drv, OBJ_CODEC, OBJ_CODEC_IN, 1, 'read', 512, NULL, out_mono, NULL) == 0);
-	assert(out_mono[0] == -32768 && out_mono[1] == -32768 && out_mono[2] == -32768 && out_mono[3] == -32768);
+	assert(out_mono[0] == -32768);
 	for (size_t f = 1; f < 400u; f++) {
 		int16_t exp_s = (int16_t)((100 + (int)(f % 50u) + 200 + (int)(f % 50u) + 300 + (int)(f % 50u)) / 3);
-		assert(out_mono[4u * f + 0u] == exp_s && out_mono[4u * f + 3u] == exp_s);
+		assert(out_mono[f] == exp_s);
 	}
 	for (size_t f = 400u; f < 512u; f++) {
-		assert(out_mono[4u * f + 0u] == 0 && out_mono[4u * f + 3u] == 0);
+		assert(out_mono[f] == 0);
 	}
 	assert((*drv)->StopIO(drv, OBJ_CODEC, 1) == 0);
 
-	/* 3b: Stereo 24 kHz (decim=2) with chunk boundary (> max_out_chunk = 256) */
+	/* 3b: Stereo 24 kHz (decim=2) downmixed cleanly to 1ch mono with chunk boundary (> max_out_chunk = 256) */
 	assert((*drv)->SetPropertyData(drv, OBJ_CODEC_SRC, 0, &csrc_a, 0, NULL, sizeof(ster), &ster) == 0);
 	assert((*drv)->SetPropertyData(drv, OBJ_CODEC, 0, &sr_a, 0, NULL, sizeof(sr24), &sr24) == 0);
 	for (size_t f = 0; f < 320u; f++) {
-		/* Pair 0: L = 1000, R = -3000; Pair 1: L = 2000, R = -1000 -> avg L=1500, R=-2000 */
+		/* Pair 0: L = 1000, R = -3000; Pair 1: L = 2000, R = -1000 -> avg L=1500, R=-2000 -> mono=-250 */
 		g_scripted_pcm[4u * f + 0u] = 1000;
 		g_scripted_pcm[4u * f + 1u] = -3000;
 		g_scripted_pcm[4u * f + 2u] = 2000;
@@ -447,16 +454,15 @@ int main(void) {
 	g_scripted_total_samples = 320u * 4u;
 	g_scripted_pos = 0;
 	assert((*drv)->StartIO(drv, OBJ_CODEC, 1) == 0);
-	int16_t out_ster[320 * 4];
+	int16_t out_ster[320];
 	memset(out_ster, 0, sizeof(out_ster));
 	assert((*drv)->DoIOOperation(drv, OBJ_CODEC, OBJ_CODEC_IN, 1, 'read', 320, NULL, out_ster, NULL) == 0);
 	for (size_t f = 0; f < 320u; f++) {
-		assert(out_ster[4u * f + 0u] == 1500 && out_ster[4u * f + 1u] == -2000);
-		assert(out_ster[4u * f + 2u] == 1500 && out_ster[4u * f + 3u] == -2000);
+		assert(out_ster[f] == -250);
 	}
 	assert((*drv)->StopIO(drv, OBJ_CODEC, 1) == 0);
 
-	/* 3c: Stereo 16 kHz (decim=3, max_out_chunk = 170) with partial tail (hw_got not divisible by 3) */
+	/* 3c: Stereo 16 kHz (decim=3, max_out_chunk = 170) downmixed to mono with partial tail (hw_got not divisible by 3) */
 	assert((*drv)->SetPropertyData(drv, OBJ_CODEC, 0, &sr_a, 0, NULL, sizeof(sr16), &sr16) == 0);
 	for (size_t i = 0; i < 605u; i++) {
 		g_scripted_pcm[2u * i + 0u] = -900;
@@ -465,18 +471,68 @@ int main(void) {
 	g_scripted_total_samples = 605u * 2u; /* 605 hw frames -> 201 whole 3:1 frames + 2 leftover hw frames */
 	g_scripted_pos = 0;
 	assert((*drv)->StartIO(drv, OBJ_CODEC, 1) == 0);
-	int16_t out_part[220 * 4];
+	int16_t out_part[220];
 	memset(out_part, 0x77, sizeof(out_part));
 	assert((*drv)->DoIOOperation(drv, OBJ_CODEC, OBJ_CODEC_IN, 1, 'read', 220, NULL, out_part, NULL) == 0);
 	for (size_t f = 0; f < 201u; f++) {
-		assert(out_part[4u * f + 0u] == -900 && out_part[4u * f + 1u] == 1800);
-		assert(out_part[4u * f + 2u] == -900 && out_part[4u * f + 3u] == 1800);
+		assert(out_part[f] == 450);
 	}
 	for (size_t f = 201u; f < 220u; f++) {
-		assert(out_part[4u * f + 0u] == 0 && out_part[4u * f + 3u] == 0);
+		assert(out_part[f] == 0);
 	}
 	assert((*drv)->StopIO(drv, OBJ_CODEC, 1) == 0);
-	printf("  [PASS] Mono & stereo boxcar decimation (3:1/2:1/chunked/tail-zero/-32768) verified\n");
+	printf("  [PASS] Mono (default 1ch) & stereo-downmix boxcar decimation (3:1/2:1/chunked/tail-zero/-32768) verified\n");
+
+	/* 3d: Opt-in 4ch mode via /var/jb/.audio_codec_4ch sentinel */
+	g_force_4ch_sentinel = 1;
+	redwood_audio_test_reset();
+	assert((*drv)->Initialize(drv, &g_host) == 0);
+	{
+		AudioStreamBasicDescription f4 = get_fmt(drv, OBJ_CODEC_IN, 'sfmt');
+		assert(f4.mChannelsPerFrame == 4u && f4.mBytesPerFrame == 8u && f4.mBitsPerChannel == 16u);
+		AudioStreamBasicDescription p4 = get_fmt(drv, OBJ_CODEC_IN, 'pft ');
+		assert(p4.mChannelsPerFrame == 4u && p4.mBytesPerFrame == 8u);
+	}
+	/* 4ch mono replication [s,s,s,s] */
+	assert((*drv)->SetPropertyData(drv, OBJ_CODEC_SRC, 0, &csrc_a, 0, NULL, sizeof(imic), &imic) == 0);
+	assert((*drv)->SetPropertyData(drv, OBJ_CODEC, 0, &sr_a, 0, NULL, sizeof(sr48), &sr48) == 0);
+	for (size_t f = 0; f < 16u; f++) {
+		g_scripted_pcm[f] = (int16_t)(1000 + (int)f);
+	}
+	g_scripted_total_samples = 16u;
+	g_scripted_pos = 0;
+	assert((*drv)->StartIO(drv, OBJ_CODEC, 1) == 0);
+	int16_t out_4m[16 * 4];
+	memset(out_4m, 0x55, sizeof(out_4m));
+	assert((*drv)->DoIOOperation(drv, OBJ_CODEC, OBJ_CODEC_IN, 1, 'read', 16, NULL, out_4m, NULL) == 0);
+	for (size_t f = 0; f < 16u; f++) {
+		int16_t exp_s = (int16_t)(1000 + (int)f);
+		assert(out_4m[4u * f + 0u] == exp_s && out_4m[4u * f + 1u] == exp_s &&
+		       out_4m[4u * f + 2u] == exp_s && out_4m[4u * f + 3u] == exp_s);
+	}
+	assert((*drv)->StopIO(drv, OBJ_CODEC, 1) == 0);
+	/* 4ch stereo [L,R,L,R] */
+	assert((*drv)->SetPropertyData(drv, OBJ_CODEC_SRC, 0, &csrc_a, 0, NULL, sizeof(ster), &ster) == 0);
+	for (size_t f = 0; f < 8u; f++) {
+		g_scripted_pcm[2u * f + 0u] = -500;
+		g_scripted_pcm[2u * f + 1u] = 1200;
+	}
+	g_scripted_total_samples = 16u;
+	g_scripted_pos = 0;
+	assert((*drv)->StartIO(drv, OBJ_CODEC, 1) == 0);
+	int16_t out_4s[8 * 4];
+	memset(out_4s, 0, sizeof(out_4s));
+	assert((*drv)->DoIOOperation(drv, OBJ_CODEC, OBJ_CODEC_IN, 1, 'read', 8, NULL, out_4s, NULL) == 0);
+	for (size_t f = 0; f < 8u; f++) {
+		assert(out_4s[4u * f + 0u] == -500 && out_4s[4u * f + 1u] == 1200 &&
+		       out_4s[4u * f + 2u] == -500 && out_4s[4u * f + 3u] == 1200);
+	}
+	assert((*drv)->StopIO(drv, OBJ_CODEC, 1) == 0);
+	g_force_4ch_sentinel = 0;
+	redwood_audio_test_reset();
+	assert((*drv)->Initialize(drv, &g_host) == 0);
+	assert(get_fmt(drv, OBJ_CODEC_IN, 'sfmt').mChannelsPerFrame == 1u);
+	printf("  [PASS] /var/jb/.audio_codec_4ch opt-in 4ch mode (mono [s,s,s,s] & stereo [L,R,L,R]) verified\n");
 
 	/* Back to 48 kHz sanity */
 	assert((*drv)->SetPropertyData(drv, OBJ_CODEC, 0, &sr_a, 0, NULL, sizeof(sr48), &sr48) == 0);

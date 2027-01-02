@@ -272,6 +272,18 @@ static void test_ring_basics(void) {
     assert(txout[0] == 200 && txout[1] == 200 && txout[2] == 200);
     assert(txout[3] == 400 && txout[11] == 800);
 
+    /* Verify multi-stride TX codec helper for 1ch mono default (decim=1 and decim=3) */
+    int16_t m1[4] = { -1234, 567, -32768, 32767 };
+    assert(rw_callrec_tap_tx_codec(shm, m1, 4, 0, 1, 1) == 0u);
+    assert(rw_callrec_tap_tx_codec(shm, m1, 4, 1, 1, 1) == 4u);
+    int16_t txm1[4];
+    assert(rw_callrec_read_tx(shm, txm1, 4) == 4u);
+    assert(txm1[0] == -1234 && txm1[1] == 567 && txm1[2] == -32768 && txm1[3] == 32767);
+    assert(rw_callrec_tap_tx_codec(shm, m1, 4, 1, 1, 3) == 12u);
+    assert(rw_callrec_read_tx(shm, txout, 12) == 12u);
+    assert(txout[0] == -1234 && txout[1] == -1234 && txout[2] == -1234);
+    assert(txout[3] == 567 && txout[6] == -32768 && txout[9] == 32767 && txout[11] == 32767);
+
     /* Verify wrap-around and overflow drop accounting */
     int16_t big[1024];
     memset(big, 0x11, sizeof(big));

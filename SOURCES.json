@@ -7,7 +7,7 @@
     },
     "CHANGELOG.md": {
       "before_edit_sha256": "a4ff94018ad476156dc1492aefdf3c7fb204a707796f278babc611e7a3a0595b",
-      "sha256": "8ddbe3fd89c94e48841b37f8617ec418b80db090248f66935f3898aa1dfee99d",
+      "sha256": "8740981fe66c2c114e80b16242cfa0fc7a418604db408e623862792c871606a0",
       "source": "development/CHANGELOG.md"
     },
     "DISCLAIMER.md": {
@@ -75,12 +75,12 @@
     },
     "README.md": {
       "before_edit_sha256": "6a542d6c51fa787103cdca8ca1aa167911296a93624b4269bcf16e592309b17a",
-      "sha256": "4f9bbaa1e0c4e20eb822e89f034e4e293ee2f527040ba60d421ce397f82f5ec9",
+      "sha256": "0d5008fcbb5718a743b885e5270a623d123d163ea8672a8b6373d77263a7846c",
       "source": "development/README.md"
     },
     "README_EN.md": {
       "before_edit_sha256": "6923e2ea587f8ef5b2f2a2f1c08393f7d2f0c7f3054c1d14f0dbb1d6edc1a957",
-      "sha256": "cfe2a79bf2a6033a7db34ff3412a746b77d2a21511079c9d63fb0588f266b03b",
+      "sha256": "eadb8de7a8d64937f73dd9e60c81e8408e029767daf2b1271712f6686598bef7",
       "source": "development/README_EN.md"
     },
     "docs/BUILD_AND_DEPENDENCIES.md": {
@@ -1067,7 +1067,7 @@
     },
     "scripts/check_host.py": {
       "before_edit_sha256": "905955270822cd69d0ead5a1db572d7b7e096c2e749fc4e9113b7c889fcbcb9d",
-      "sha256": "389aedacd516ac96932759d03bbdf68a9c5b03cc56cc890828dc237cabfe0469",
+      "sha256": "94b21ae670d3ec04e254ad2c66642a398ba734710e053b4327b98ccb22cd8726",
       "source": "split/check_host.py"
     },
     "scripts/kernel/test_battery_usage_w26_host.py": {
@@ -1101,6 +1101,10 @@
       "sha256": "d0769e40c283a9fb8be322905c0b7d16332f692dc6ae64173c55d64de4f22291",
       "source": "nx789j-hakios-ios26@92b5132c22240d8662f24ece4df5a3ba10f95bf9/scripts/kernel/test_hid_host.py",
       "source_vs_v76": "same"
+    },
+    "scripts/kernel/test_iris_enc_ids_host.py": {
+      "sha256": "adf90cb72312816f23f13346b77921f0d31cf0279eb287960636e806541de73d",
+      "source": "upstream_sync/2027-01-02 (static invariant host test for canonical EncoderIDs)"
     },
     "scripts/kernel/test_m2scaler_host.py": {
       "sha256": "a7bde595ffce99ef84dc91dfa78cb454e30e3c9b08ba3d32fe7986773bd4c01b",
@@ -1655,8 +1659,8 @@
       "source_vs_v76": "different-or-new"
     },
     "userland/iris_vt_encoder.c": {
-      "sha256": "56eb68984e790f8957c9078f841b18cb9887fcfb4fcfd14473a2ef19c3eb3a87",
-      "source": "nx789j-hakios-ios26@92b5132c22240d8662f24ece4df5a3ba10f95bf9/userland/iris_vt_encoder.c",
+      "sha256": "bdad009cc2e27ed23f3f7c2d8ffa5b986bd468a6db612f4337756ea72a269263",
+      "source": "nx789j-hakios-ios26@2361025ae5d4d5b928de4fd0e8d3f8a987a8903e/userland/iris_vt_encoder.c (canonical EncoderID port)",
       "source_vs_v76": "different-or-new"
     },
     "userland/iris_vt_plugin.c": {

@@ -917,16 +917,16 @@ static void *
 rt_reader_thread(void *arg)
 {
 	(void)arg;
-	int16_t buf[480 * 4];
+	int16_t buf[480];
 	while (!__atomic_load_n(&g_stress_stop, __ATOMIC_ACQUIRE)) {
 		memset(buf, 0x5a, sizeof(buf));
 		OSStatus st = (*g_stress_drv)->DoIOOperation(g_stress_drv, OBJ_CODEC, OBJ_CODEC_IN,
 		    1, 'read', 480, NULL, buf, NULL);
 		assert(st == 0);
-		/* Verify 4-channel replication consistency on every frame */
+		/* Default 1ch mono: every frame must be filled (0 when closed, +/-1200 when active) */
 		for (int i = 0; i < 480; i++) {
-			int16_t s = buf[i * 4];
-			assert(buf[i * 4 + 1] == s && buf[i * 4 + 2] == s && buf[i * 4 + 3] == s);
+			int16_t s = buf[i];
+			assert(s == 0 || s == 1200 || s == -1200);
 		}
 	}
 	return NULL;

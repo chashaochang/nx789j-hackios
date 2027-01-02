@@ -268,18 +268,19 @@ rw_callrec_tap_rx_stereo(struct rw_callrec_shm *shm, const int16_t *stereo,
 }
 
 /*
- * RT-safe TX (uplink) tap: accepts Codec 4-channel interleaved int16 PCM
- * (mono replicated to [s,s,s,s] or dual-mic stereo [L,R,L,R]) and optional
- * decimation factor (1=48kHz, 2=24kHz, 3=16kHz). Upsamples back to 48 kHz
- * by sample repetition so rx_pcm and tx_pcm share one timebase.
+ * RT-safe TX (uplink) tap: accepts Codec interleaved int16 PCM with arbitrary
+ * channel stride (`stride_ch`: 1 for mono default, 4 for 4-mic AID8021 opt-in
+ * [s,s,s,s] or dual-mic stereo [L,R,L,R]) and optional decimation factor
+ * (1=48kHz, 2=24kHz, 3=16kHz). Upsamples back to 48 kHz by sample repetition
+ * so rx_pcm and tx_pcm share one timebase.
  */
 static inline uint32_t
-rw_callrec_tap_tx_codec4(struct rw_callrec_shm *shm, const int16_t *codec4,
-    uint32_t frames, uint32_t hw_ch, uint32_t decim)
+rw_callrec_tap_tx_codec(struct rw_callrec_shm *shm, const int16_t *codec,
+    uint32_t frames, uint32_t stride_ch, uint32_t hw_ch, uint32_t decim)
 {
 	if (__builtin_expect(shm == NULL, 0) ||
 	    __builtin_expect(__atomic_load_n(&shm->armed, __ATOMIC_ACQUIRE) == 0u, 1) ||
-	    codec4 == NULL || frames == 0u) {
+	    codec == NULL || frames == 0u || stride_ch == 0u) {
 		return 0u;
 	}
 	if (decim != 2u && decim != 3u) {
@@ -296,8 +297,8 @@ rw_callrec_tap_tx_codec4(struct rw_callrec_shm *shm, const int16_t *codec4,
 		}
 		uint32_t out_n = 0u;
 		for (uint32_t i = 0u; i < n; i++) {
-			const int16_t *f = codec4 + (size_t)(done + i) * 4u;
-			int16_t s = (hw_ch == 2u) ? (int16_t)(((int32_t)f[0] + (int32_t)f[1]) >> 1) : f[0];
+			const int16_t *f = codec + (size_t)(done + i) * stride_ch;
+			int16_t s = (hw_ch == 2u && stride_ch >= 2u) ? (int16_t)(((int32_t)f[0] + (int32_t)f[1]) >> 1) : f[0];
 			for (uint32_t k = 0u; k < decim; k++) {
 				tmp[out_n++] = s;
 			}
@@ -315,6 +316,13 @@ rw_callrec_tap_tx_codec4(struct rw_callrec_shm *shm, const int16_t *codec4,
 		}
 	}
 	return written;
+}
+
+static inline uint32_t
+rw_callrec_tap_tx_codec4(struct rw_callrec_shm *shm, const int16_t *codec4,
+    uint32_t frames, uint32_t hw_ch, uint32_t decim)
+{
+	return rw_callrec_tap_tx_codec(shm, codec4, frames, 4u, hw_ch, decim);
 }
 
 static inline uint32_t

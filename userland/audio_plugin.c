@@ -27,12 +27,15 @@
  *   "Actuator"  one output of one channel: the iPhone's Taptic Engine, on which iOS plays its
  *               haptics as waveforms (through the chain 'd22_actuator_general'); its samples go to
  *               the kernel's motor driver, /dev/redwood-haptic (see actuator_write())
- *   "Codec"     one input of four channels supporting dynamic built-in mic source selection:
+ *   "Codec"     one input (1ch mono by default, matching VirtualAudio placeholder passthrough
+ *               to third-party voice IMEs / AVAudioEngine; opt-in 4ch via /var/jb/.audio_codec_4ch
+ *               for AID8021 4-mic VAD graphs) supporting dynamic built-in mic source selection:
  *                 - 'imic' (Default iOS Built-In Mic -> kernel calibrated default AMIC3 on NX789J,
- *                   1ch mono replicated across all 4 slots for AID8021 + BuiltInMicSelection=1;
+ *                   1ch mono, or replicated across all 4 slots in 4ch opt-in mode;
  *                   defers primary_amic=0 so dadamic_amic=1..5 boot-arg overrides remain respected)
- *                 - 'tmic' (Top AMIC3, 1ch mono replicated across all 4 slots)
- *                 - 'ster' (Top+Bottom AMIC3+AMIC1, 2ch stereo interleaved mapped to [L, R, L, R])
+ *                 - 'tmic' (Top AMIC3, 1ch mono or replicated across 4 slots)
+ *                 - 'ster' (Top+Bottom AMIC3+AMIC1: downmixed to mono in 1ch mode, or 2ch stereo
+ *                   interleaved mapped to [L, R, L, R] in 4ch opt-in mode)
  *               The kernel listens only while /dev/redwood-mic is open (held warm during DTX).
  *   "Receiver"  dedicated earpiece device matched by VirtualAudio Device_Receiver_Aspen (Built-In
  *               Receiver), mutually exclusive with "Speaker" on /dev/redwood-audio. StartIO auto-
@@ -319,7 +322,8 @@ struct device {
 	Float64 period_ticks_frac;      /* sub-tick fractional carry for zero rounding drift */
 };
 
-#define CODEC_INPUT_CHANNELS    4       /* matches AID8021 4-mic VAD graphs under ProductIDOverride=9 */
+#define CODEC_INPUT_CHANNELS_DEFAULT 1u /* 1ch mono for VirtualAudio placeholder passthrough (voice IMEs/ASR) */
+#define CODEC_INPUT_CHANNELS_4CH     4u /* opt-in 4-mic AID8021 VAD graph mode via /var/jb/.audio_codec_4ch */
 #define CODEC_READ_SAMPLES      1024    /* stack-bounded PCM buffer (2 KiB: 1024 mono or 512 stereo frames) */
 /*
  * Accurate /dev/redwood-mic input pipeline latency for Camera.app A/V PTS synchronization:
@@ -330,12 +334,26 @@ struct device {
 #define CODEC_INPUT_LATENCY     2400    /* 50 ms @ 48 kHz (MRING_KEEP 1920 + DSP period 480) */
 #define CODEC_INPUT_SAFETY      480     /* 10 ms @ 48 kHz (one DSP DMA period) */
 
+static volatile UInt32 codec_input_channels_active = CODEC_INPUT_CHANNELS_DEFAULT;
+
+static inline UInt32
+redwood_audio_codec_input_channels(bool force_4ch)
+{
+	return force_4ch ? CODEC_INPUT_CHANNELS_4CH : CODEC_INPUT_CHANNELS_DEFAULT;
+}
+
+static bool
+codec_force_4ch_opt_in(void)
+{
+	return access("/var/jb/.audio_codec_4ch", F_OK) == 0;
+}
+
 static struct device devices[] = {
 	{ .object = OBJECT_SPEAKER, .uid = CFSTR("Speaker"), .output = OBJECT_SPEAKER_OUTPUT, .input = OBJECT_SPEAKER_INPUT,
 	  .output_channels = REDWOOD_AUDIO_CHANNELS, .input_channels = 2 },
 	{ .object = OBJECT_HAWKING, .uid = CFSTR("Hawking"), .input = OBJECT_HAWKING_INPUT, .input_channels = 1 },
 	{ .object = OBJECT_ACTUATOR, .uid = CFSTR("Actuator"), .output = OBJECT_ACTUATOR_OUTPUT, .output_channels = 1 },
-	{ .object = OBJECT_CODEC, .uid = CFSTR("Codec"), .input = OBJECT_CODEC_INPUT, .input_channels = CODEC_INPUT_CHANNELS },
+	{ .object = OBJECT_CODEC, .uid = CFSTR("Codec"), .input = OBJECT_CODEC_INPUT, .input_channels = CODEC_INPUT_CHANNELS_DEFAULT },
 	{ .object = OBJECT_RECEIVER, .uid = CFSTR("Receiver"), .output = OBJECT_RECEIVER_OUTPUT, .input = OBJECT_RECEIVER_INPUT,
 	  .output_channels = REDWOOD_AUDIO_CHANNELS, .input_channels = 2 },
 };
@@ -1473,6 +1491,17 @@ initialize(__unused AudioServerPlugInDriverRef driver, AudioServerPlugInHostRef 
 
 	__atomic_store_n(&kernel_aec_opt_in, (aec_env != NULL && aec_env[0] == '1') ? 1u : 0u, __ATOMIC_RELEASE);
 	__atomic_store_n(&codec_decim, 1u, __ATOMIC_RELEASE);
+	{
+		bool force_4ch = codec_force_4ch_opt_in();
+		UInt32 ch = redwood_audio_codec_input_channels(force_4ch);
+
+		pthread_mutex_lock(&lock);
+		devices[DEV_IDX_CODEC].input_channels = ch;
+		__atomic_store_n(&codec_input_channels_active, ch, __ATOMIC_RELEASE);
+		pthread_mutex_unlock(&lock);
+		say("redwood: audio: Codec input channels=%u (%s)\n",
+		    (unsigned)ch, force_4ch ? "4ch opt-in" : "1ch mono default");
+	}
 	host = the_host;
 	mach_timebase_info(&timebase);
 	ticks_per_frame = 1e9 * timebase.denom / timebase.numer / REDWOOD_AUDIO_RATE;
@@ -2308,15 +2337,20 @@ codec_read(int16_t *samples, UInt32 frames)
 	UInt64 hw_heard = 0;
 	uint32_t hw_ch = __atomic_load_n(&codec_hw_channels, __ATOMIC_ACQUIRE);
 	uint32_t decim = codec_current_decim();
+	UInt32 out_ch = __atomic_load_n(&codec_input_channels_active, __ATOMIC_ACQUIRE);
 	UInt32 max_out_chunk;
 	int fd = -1;
 	int local_peak = 0;
 	bool first_samples = false;
 	UInt64 frames_before = 0;
 
+	if (out_ch != CODEC_INPUT_CHANNELS_DEFAULT && out_ch != CODEC_INPUT_CHANNELS_4CH) {
+		out_ch = CODEC_INPUT_CHANNELS_DEFAULT;
+	}
+
 	codec_sync_siri_mic_power_gate(false);
 	if (__atomic_load_n(&siri_mic_suspended, __ATOMIC_ACQUIRE) != 0u) {
-		memset(samples, 0, (size_t)frames * CODEC_INPUT_CHANNELS * sizeof(int16_t));
+		memset(samples, 0, (size_t)frames * out_ch * sizeof(int16_t));
 		return;
 	}
 
@@ -2333,7 +2367,7 @@ codec_read(int16_t *samples, UInt32 frames)
 	pthread_mutex_unlock(&mic_lock);
 
 	if (fd < 0) {
-		memset(samples, 0, (size_t)frames * CODEC_INPUT_CHANNELS * sizeof(int16_t));
+		memset(samples, 0, (size_t)frames * out_ch * sizeof(int16_t));
 		return;
 	}
 
@@ -2362,35 +2396,46 @@ codec_read(int16_t *samples, UInt32 frames)
 			break;
 		}
 		if (hw_ch == 2u) {
-			/* True dual-mic stereo: Bottom (L) -> ch0 & ch2, Top (R) -> ch1 & ch3 */
+			/* Dual-mic stereo: map [L, R, L, R] in 4ch opt-in mode or downmix to mono in 1ch mode */
 			for (UInt32 i = 0; i < out_got; i++) {
 				const int16_t *src_pair = pcm + (size_t)(i * decim) * 2u;
 				int16_t l = codec_decim_sample(src_pair, 2u, decim);
 				int16_t r = codec_decim_sample(src_pair + 1u, 2u, decim);
-				int vl = l < 0 ? -(int)l : (int)l;
-				int vr = r < 0 ? -(int)r : (int)r;
-				int16_t *dst = samples + (size_t)(have + i) * CODEC_INPUT_CHANNELS;
+				int16_t *dst = samples + (size_t)(have + i) * out_ch;
 
-				if (vl > local_peak) {
-					local_peak = vl;
+				if (out_ch >= CODEC_INPUT_CHANNELS_4CH) {
+					int vl = l < 0 ? -(int)l : (int)l;
+					int vr = r < 0 ? -(int)r : (int)r;
+
+					if (vl > local_peak) {
+						local_peak = vl;
+					}
+					if (vr > local_peak) {
+						local_peak = vr;
+					}
+					dst[0] = l;
+					dst[1] = r;
+					dst[2] = l;
+					dst[3] = r;
+				} else {
+					int16_t m = (int16_t)(((int32_t)l + (int32_t)r) >> 1);
+					int vm = m < 0 ? -(int)m : (int)m;
+
+					if (vm > local_peak) {
+						local_peak = vm;
+					}
+					dst[0] = m;
 				}
-				if (vr > local_peak) {
-					local_peak = vr;
-				}
-				dst[0] = l;
-				dst[1] = r;
-				dst[2] = l;
-				dst[3] = r;
 			}
 		} else {
-			/* Mono capture replicated across all 4 slots for VirtualAudio compatibility */
+			/* Mono capture (single slot by default, replicated across 4 slots in opt-in 4ch mode) */
 			for (UInt32 i = 0; i < out_got; i++) {
 				int16_t s = codec_decim_sample(pcm + (size_t)(i * decim), 1u, decim);
 				int v = s < 0 ? -(int)s : (int)s;
-				int16_t *dst = samples + (size_t)(have + i) * CODEC_INPUT_CHANNELS;
+				int16_t *dst = samples + (size_t)(have + i) * out_ch;
 
 				local_peak = v > local_peak ? v : local_peak;
-				for (UInt32 ch = 0; ch < CODEC_INPUT_CHANNELS; ch++) {
+				for (UInt32 ch = 0; ch < out_ch; ch++) {
 					dst[ch] = s;
 				}
 			}
@@ -2401,14 +2446,14 @@ codec_read(int16_t *samples, UInt32 frames)
 		}
 	}
 	if (have < frames) {
-		memset(samples + (size_t)have * CODEC_INPUT_CHANNELS, 0,
-		    (size_t)(frames - have) * CODEC_INPUT_CHANNELS * sizeof(int16_t));
+		memset(samples + (size_t)have * out_ch, 0,
+		    (size_t)(frames - have) * out_ch * sizeof(int16_t));
 	}
 #ifndef HAKIOS_AUDIO_PLUGIN_HOST_TEST
 	{
 		struct rw_callrec_shm *cr = __atomic_load_n(&callrec_shm, __ATOMIC_ACQUIRE);
 		if (cr != NULL) {
-			rw_callrec_tap_tx_codec4(cr, samples, frames, hw_ch, decim);
+			rw_callrec_tap_tx_codec(cr, samples, frames, out_ch, hw_ch, decim);
 		}
 	}
 #endif
@@ -3202,6 +3247,11 @@ redwood_audio_test_reset(void)
 	__atomic_store_n(&speaker_source, SPEAKER_SOURCE_SPEAKER, __ATOMIC_RELEASE);
 	__atomic_store_n(&codec_source, MIC_SOURCE_BOTTOM, __ATOMIC_RELEASE);
 	__atomic_store_n(&codec_hw_channels, 1u, __ATOMIC_RELEASE);
+	{
+		UInt32 ch = redwood_audio_codec_input_channels(codec_force_4ch_opt_in());
+		devices[DEV_IDX_CODEC].input_channels = ch;
+		__atomic_store_n(&codec_input_channels_active, ch, __ATOMIC_RELEASE);
+	}
 	__atomic_store_n(&codec_decim, 1u, __ATOMIC_RELEASE);
 	__atomic_store_n(&voice_mode, REDWOOD_AUDIO_VOICE_NORMAL, __ATOMIC_RELEASE);
 	kernel_voice_mode = REDWOOD_AUDIO_VOICE_NORMAL;

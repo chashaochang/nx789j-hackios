@@ -50,7 +50,7 @@
 +		{
 +			extern bool rw_minimac_is_app_store_hidden(proc_t p);
 +			if (cpufamily == 0 && rw_minimac_is_app_store_hidden(req->p)) {
-+				cpufamily = (int)CPUFAMILY_ARM_TILOS;
++				cpufamily = (int)CPUFAMILY_ARM_COLL;
 +			}
 +		}
  #else

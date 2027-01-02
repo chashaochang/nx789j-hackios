@@ -19,6 +19,7 @@
 
 ## 更新说明
 
+- **2027-01-02（上游巡检安全合入 — 纯源码，未重编真机二进制）**：合入 `GIT-LINCC/nx789j-hakios-ios26` `2361025ae5` 中 `userland/iris_vt_encoder.c` 规范化 Apple 硬件编码器 ID（`com.apple.videotoolbox.videoencoder.{h264,hevc}`，兼容旧 Redwood ID），并新增宿主静态门禁 `scripts/kernel/test_iris_enc_ids_host.py`。其余内核/GPU/真机改动（Wave-80/81/82/83/84/95c/96/97/98/99 与 `UniXNU/NativeMetal` PR `#98/#110/#118/#143`）均已归档待人工审批，未自动刷机或改真机。
 - **2026-12-31（Wave 13.5：7 轮对抗审查缺陷全量修复 — 已部署验收）**：
   - **P0 修复（3 项）**：① `rw-gamectl` 进入自定义肩键游戏前自动快照全局 `hw.nx789j_triggers_map` 至 `/private/var/tmp/rw_gs_saved_trig_map.state`，切换至「跟随全局/关闭」或退出游戏时自动还原并清理快照（杜绝跨游戏污染）；② 移除 `RedMagicControl.m` 中 `_trigLX > 0` / `initLX > 0` 误判，确保屏幕底边合法坐标 `px = 0` 不被重置；③ `RedwoodCallRecorder.m` 优先采信共享内存原子状态 `manual_req`/`live_state`，新增仅前台活跃态运行的 1 s 计时器及停录后 4 s 轮询落盘，解决 `rw-callrecd` 默认 2 s 休眠窗口导致的手动录音表面失灵。
   - **P1 修复（9 项）**：扩大 `RedMagicControl.m` 列表签名缓冲 `4096 -> 8192` 并清零防未初始化读取；`rw-gamectl acl <0|1>` 同步维护 `/var/jb/.panel_acl_disabled` 冷启哨兵，并在 `RMCDataStore` 增加 `_aclSeq` 乐观状态防回弹；`perGameMode` 隐藏全局 `肩键启用`/`AOT 校准` 按钮；全部 4 个 Tab 补齐 `_visible` 守卫、缓存 `NSNumberFormatter`、移除冗余 `addSublayer`；`RedwoodCallRecorder.m` 改为串行 `_ioQueue`、无循环引用 `dispatch_source_t` 定时器、`AVAudioSessionCategoryPlayback` 与播完归零；`SwitchToAndroid/Info.plist` 移除硬编码 `Dark` 并将 `MinimumOSVersion` 升至 `26.0`（支持浅/深色自适应）。
