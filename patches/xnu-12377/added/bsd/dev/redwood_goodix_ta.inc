@@ -376,11 +376,16 @@ rw_gf_hbm_pulse_stop(void)
 {
 	bool was = __atomic_exchange_n(&g_gf_hbm_pulsing, false, __ATOMIC_ACQ_REL);
 	if (was) {
-		__atomic_add_fetch(&g_gf_hbm_off_gen, 1u, __ATOMIC_ACQ_REL);
-		wakeup(&g_gf_hbm_chan);
+		/*
+		 * w40: Restore normal panel DBV (0x51 at VBlank) BEFORE waking userland
+		 * waiters so RedwoodFODHud does not dismiss _dimView while the OLED is
+		 * still latched at global-HBM 0x0FE0 (eliminates end-of-capture flash).
+		 */
 		if (hakios_dada_panel_set_fp_hbm != NULL) {
 			(void)hakios_dada_panel_set_fp_hbm(false, 0u);
 		}
+		__atomic_add_fetch(&g_gf_hbm_off_gen, 1u, __ATOMIC_ACQ_REL);
+		wakeup(&g_gf_hbm_chan);
 	}
 	lck_mtx_lock(&fp_lock);
 	g_fp_state.hbm_active = false;
@@ -824,7 +829,7 @@ rw_gf_capture_and_read(uint32_t mode, uint32_t enroll_step, uint16_t x_px, uint1
 	if (hbm_on_out != NULL) *hbm_on_out = hbm_on;
 	if (hbm_dbv_out != NULL) *hbm_dbv_out = hbm_on ? RW_GF95_HBM_DBV : 0u;
 
-	delay(75000u); /* 75 ms HBM stabilization after 20 ms UI settle + ~8 ms VBlank HBM ON (~103 ms total) */
+	delay(85000u); /* w40: 85 ms HBM settle after 4 ms UI commit so dim+HBM hit same 120 Hz VBlank */
 
 	uint8_t cap[RW_GF95_LEN_SENSOR_CAPTURE];
 	uint32_t gf_err = 0;

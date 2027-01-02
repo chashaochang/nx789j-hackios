@@ -676,8 +676,8 @@ bkdm1_query_aks_flags(bool *out_ok)
 					[self sendStatusMessage:kBKStatusFingerOn toClient:client];
 				}
 			});
-			/* Wait ~2-3 OLED frames for solid #FFFFFF optical illumination circle + dim layer. */
-			usleep(20000);
+			/* w40: ~0.5 frame @ 120 Hz so _dimView+_illumCircle and kernel HBM ON share one VBlank. */
+			usleep(4000);
 			if (atomic_load(&_activeSeq) != seq) {
 				break;
 			}
@@ -923,8 +923,8 @@ bkdm1_query_aks_flags(bool *out_ok)
 					[self sendStatusMessage:kBKStatusFingerOn toClient:client];
 				}
 			});
-			/* Wait ~2-3 OLED frames for solid #FFFFFF optical illumination circle + dim layer. */
-			usleep(20000);
+			/* w40: ~0.5 frame @ 120 Hz so _dimView+_illumCircle and kernel HBM ON share one VBlank. */
+			usleep(4000);
 			if (atomic_load(&_activeSeq) != seq) {
 				break;
 			}
