@@ -160,6 +160,9 @@ struct rw_encoder {
 	char tmp_path[512];
 	char final_path[512];
 	uint64_t frames_written;
+	bool require_rx_activity;
+	uint64_t rx_frames_received;
+	uint64_t rx_nonzero_frames;
 	int16_t rx_stage[RW_DRAIN_CHUNK_FRAMES];
 	int16_t tx_stage[RW_DRAIN_CHUNK_FRAMES];
 	uint32_t rx_len;
@@ -336,7 +339,17 @@ rw_encoder_drain(struct rw_encoder *enc, struct rw_callrec_shm *shm, bool flush_
 		if (enc->rx_len < RW_DRAIN_CHUNK_FRAMES) {
 			uint32_t got = rw_callrec_read_rx(shm, enc->rx_stage + enc->rx_len,
 			    RW_DRAIN_CHUNK_FRAMES - enc->rx_len);
-			enc->rx_len += got;
+			if (got > 0u) {
+				const int16_t *p = enc->rx_stage + enc->rx_len;
+				enc->rx_frames_received += got;
+				for (uint32_t i = 0u; i < got; i++) {
+					int32_t s = (int32_t)p[i];
+					if (s > RW_CALLREC_RX_SILENCE_THRESH || s < -RW_CALLREC_RX_SILENCE_THRESH) {
+						enc->rx_nonzero_frames++;
+					}
+				}
+				enc->rx_len += got;
+			}
 		}
 		if (enc->tx_len < RW_DRAIN_CHUNK_FRAMES) {
 			uint32_t got = rw_callrec_read_tx(shm, enc->tx_stage + enc->tx_len,
@@ -374,6 +387,13 @@ rw_encoder_close(struct rw_encoder *enc, struct rw_callrec_shm *shm, bool keep)
 	enc->file = NULL;
 	double dur_s = (double)enc->frames_written / (double)RW_CALLREC_SAMPLE_RATE;
 
+	bool no_rx_audio = false;
+	if (keep && enc->require_rx_activity &&
+	    !rw_callrec_voip_has_rx_activity(enc->rx_frames_received, enc->rx_nonzero_frames)) {
+		keep = false;
+		no_rx_audio = true;
+	}
+
 	if (keep && st == noErr && enc->frames_written > 0u) {
 		if (rename(enc->tmp_path, enc->final_path) == 0) {
 			(void)chmod(enc->final_path, 0664);
@@ -385,8 +405,14 @@ rw_encoder_close(struct rw_encoder *enc, struct rw_callrec_shm *shm, bool keep)
 		}
 	} else {
 		unlink(enc->tmp_path);
-		log_msg("recording discarded (%.1f s, keep=%d, status=%d)",
-		    dur_s, keep ? 1 : 0, (int)st);
+		if (no_rx_audio) {
+			log_msg("recording discarded (no remote RX audio: rx_frames=%llu rx_nz=%llu, %.1f s)",
+			    (unsigned long long)enc->rx_frames_received,
+			    (unsigned long long)enc->rx_nonzero_frames, dur_s);
+		} else {
+			log_msg("recording discarded (%.1f s, keep=%d, status=%d)",
+			    dur_s, keep ? 1 : 0, (int)st);
+		}
 	}
 }
 
@@ -614,6 +640,7 @@ main(int argc, const char *argv[])
 				if (mreq == 1u && !manual_active && enc.file == NULL) {
 					manual_app = RW_APP_MANUAL;
 					if (rw_encoder_open(&enc, &cfg, "manual", "rec")) {
+						enc.require_rx_activity = false;
 						rw_callrec_shm_arm(shm);
 						manual_active = true;
 						rec_started_epoch = time(NULL);
@@ -661,8 +688,7 @@ main(int argc, const char *argv[])
 					enum rw_callrec_app det = RW_APP_NONE;
 					if (ck_connected) {
 						det = RW_APP_PHONE;
-					} else if (cfg.enabled &&
-					    (vm_eff != RW_VOICE_NORMAL || (rx_r > 0u && tx_r > 0u && !siri_s))) {
+					} else if (cfg.enabled && rx_r > 0u && tx_r > 0u && !siri_s) {
 						det = detect_active_voip_app();
 					}
 
@@ -684,6 +710,7 @@ main(int argc, const char *argv[])
 						const char *src = rw_callrec_app_name(fsm.active_app);
 						const char *lbl = ck_connected ? (ck_outgoing ? "out" : "in") : "call";
 						if (rw_encoder_open(&enc, &cfg, src, lbl)) {
+							enc.require_rx_activity = !fsm.started_via_callkit;
 							rw_callrec_shm_arm(shm);
 							rec_started_epoch = time(NULL);
 							last_live_write_ms = now_ms;

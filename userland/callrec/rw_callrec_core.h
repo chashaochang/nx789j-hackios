@@ -32,6 +32,25 @@ extern "C" {
 #define RW_VOICE_SPEAKER         1u
 #define RW_VOICE_EARPIECE        2u
 
+/* Audio routes matching audio_plugin.c */
+#define RW_AUDIO_ROUTE_SPEAKER   0u
+#define RW_AUDIO_ROUTE_RECEIVER  1u
+#define RW_AUDIO_ROUTE_BT_A2DP   2u
+#define RW_AUDIO_ROUTE_BT_HFP    3u
+#define RW_AUDIO_ROUTE_USBC      4u
+
+/* Downlink RX activity gate for non-CallKit VoIP auto-recording */
+#define RW_CALLREC_RX_SILENCE_THRESH 8
+#define RW_CALLREC_MIN_VOIP_RX_FRAMES 24000u /* 0.50 s @ 48 kHz */
+#define RW_CALLREC_MIN_VOIP_RX_ACTIVE 12000u /* 0.25 s non-silent RX @ 48 kHz */
+
+static inline bool
+rw_callrec_voip_has_rx_activity(uint64_t rx_frames_received, uint64_t rx_nonzero_frames)
+{
+	return rx_frames_received >= RW_CALLREC_MIN_VOIP_RX_FRAMES &&
+	    rx_nonzero_frames >= RW_CALLREC_MIN_VOIP_RX_ACTIVE;
+}
+
 enum rw_callrec_app {
 	RW_APP_NONE     = -1,
 	RW_APP_PHONE    = 0,
@@ -69,7 +88,7 @@ rw_callrec_match_proc_comm(const char *comm)
 	if (comm == NULL || comm[0] == '\0') {
 		return RW_APP_NONE;
 	}
-	if (strstr(comm, "WeChat") != NULL) {
+	if (strcmp(comm, "WeChat") == 0) {
 		return RW_APP_WECHAT;
 	}
 	if (strcmp(comm, "QQ") == 0 || strstr(comm, "mqq") != NULL || strcmp(comm, "MobileQQ") == 0) {
@@ -453,7 +472,7 @@ static inline bool
 rw_callrec_is_passive_siri(const struct rw_callrec_signals *sig)
 {
 	return sig->tx_running == 1u && sig->tx_decim == 3u &&
-	    sig->voice_mode == RW_VOICE_NORMAL && !sig->callkit_active && !sig->rx_ref_active;
+	    !sig->callkit_active && !sig->rx_ref_active;
 }
 
 static inline bool
@@ -473,17 +492,21 @@ rw_callrec_signal_active(const struct rw_callrec_config *cfg,
 
 	/*
 	 * Non-CallKit VoIP call detection (WeChat/QQ/WeCom/DingTalk/Feishu):
-	 * Require full-duplex VoiceChat / earpiece / speakerphone VPIO so that:
-	 *  - music/video playback (rx only) is NOT recorded
-	 *  - voice message recording (tx only) is NOT recorded
-	 *  - passive 16 kHz Hey Siri VAD (tx=1, decim=3, no ref, normal mode) is NOT recorded
+	 * Require BOTH active full-duplex I/O AND a voice-call mode/route so that:
+	 *  - WeType/Doubao PlayAndRecord voice IME (tx only, even if iOS sets 'earp') is NOT recorded
+	 *  - earpiece/speaker voice message playback (rx only, or + passive 16 kHz Hey Siri) is NOT recorded
+	 *  - music/video playback + normal-mode mic capture (no VPIO/earp/BT HFP) is NOT recorded
 	 */
-	bool full_duplex_vpio = (sig->voice_mode == RW_VOICE_EARPIECE) ||
-	    (sig->voice_mode == RW_VOICE_SPEAKER);
-	bool full_duplex_pcm = (sig->rx_running > 0u && sig->tx_running > 0u &&
+	bool full_duplex_io = (sig->rx_running > 0u && sig->tx_running > 0u &&
 	    !sig->siri_suspended && !rw_callrec_is_passive_siri(sig));
-
-	if (!full_duplex_vpio && !full_duplex_pcm) {
+	if (!full_duplex_io) {
+		return false;
+	}
+	bool voice_call_mode = (sig->voice_mode == RW_VOICE_EARPIECE) ||
+	    (sig->voice_mode == RW_VOICE_SPEAKER) ||
+	    sig->rx_ref_active ||
+	    (sig->active_route == RW_AUDIO_ROUTE_BT_HFP);
+	if (!voice_call_mode) {
 		return false;
 	}
 	if (resolved_app != NULL) {

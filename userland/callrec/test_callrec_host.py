@@ -64,6 +64,7 @@ static void test_config(void) {
     assert(rw_callrec_app_from_bundle_id("com.bytedance.ee.lark") == RW_APP_FEISHU);
 
     assert(rw_callrec_match_proc_comm("WeChat") == RW_APP_WECHAT);
+    assert(rw_callrec_match_proc_comm("WeChatNotificati") == RW_APP_NONE);
     assert(rw_callrec_match_proc_comm("QQ") == RW_APP_QQ);
     assert(rw_callrec_match_proc_comm("mqq") == RW_APP_QQ);
     assert(rw_callrec_match_proc_comm("WeWork") == RW_APP_WECOM);
@@ -172,12 +173,13 @@ static void test_fsm(void) {
     sig.now_ms = 15000;
     assert(rw_callrec_fsm_step(&fsm, &cfg, &sig) == RW_FSM_ACT_NONE);
 
-    /* 5. Real VoIP call (48k full-duplex) -> onset filter 250 ms -> START -> brief gap -> STOP_KEEP */
+    /* 5. Real VoIP call (48k full-duplex + VPIO speaker/ref) -> onset filter 250 ms -> START -> brief gap -> STOP_KEEP */
     memset(&sig, 0, sizeof(sig));
     sig.now_ms = 20000;
     sig.rx_running = 1;
     sig.tx_running = 1;
     sig.tx_decim = 1;
+    sig.voice_mode = RW_VOICE_SPEAKER;
     sig.detected_app = RW_APP_WECHAT;
     assert(rw_callrec_fsm_step(&fsm, &cfg, &sig) == RW_FSM_ACT_NONE);
     assert(fsm.state == RW_FSM_CANDIDATE);
@@ -224,8 +226,74 @@ static void test_fsm(void) {
     memset(&sig, 0, sizeof(sig));
     sig.now_ms = 40000;
     sig.voice_mode = RW_VOICE_EARPIECE;
+    sig.rx_running = 1;
+    sig.tx_running = 1;
+    sig.tx_decim = 1;
     sig.detected_app = RW_APP_FEISHU;
     assert(rw_callrec_fsm_step(&fsm, &cfg, &sig) == RW_FSM_ACT_NONE);
+
+    /* 8. WeType (wxkb) PlayAndRecord -> RW_VOICE_EARPIECE with rx_running=0, tx_running=1 -> ignored */
+    memset(&sig, 0, sizeof(sig));
+    sig.now_ms = 50000;
+    sig.voice_mode = RW_VOICE_EARPIECE;
+    sig.rx_running = 0;
+    sig.tx_running = 1;
+    sig.tx_decim = 1;
+    sig.detected_app = RW_APP_WECHAT;
+    assert(rw_callrec_fsm_step(&fsm, &cfg, &sig) == RW_FSM_ACT_NONE);
+    sig.now_ms = 55000;
+    assert(rw_callrec_fsm_step(&fsm, &cfg, &sig) == RW_FSM_ACT_NONE);
+
+    /* 9. Earpiece voice message playback (rx only, and rx + passive 16 kHz Hey Siri) -> ignored */
+    memset(&sig, 0, sizeof(sig));
+    sig.now_ms = 60000;
+    sig.voice_mode = RW_VOICE_EARPIECE;
+    sig.rx_running = 1;
+    sig.tx_running = 0;
+    sig.detected_app = RW_APP_WECHAT;
+    assert(rw_callrec_fsm_step(&fsm, &cfg, &sig) == RW_FSM_ACT_NONE);
+    sig.tx_running = 1;
+    sig.tx_decim = 3;
+    sig.rx_ref_active = false;
+    sig.now_ms = 65000;
+    assert(rw_callrec_fsm_step(&fsm, &cfg, &sig) == RW_FSM_ACT_NONE);
+
+    /* 10. Media playback + normal-mode voice IME (no VPIO/earp/BT HFP) -> ignored */
+    memset(&sig, 0, sizeof(sig));
+    sig.now_ms = 70000;
+    sig.voice_mode = RW_VOICE_NORMAL;
+    sig.active_route = RW_AUDIO_ROUTE_SPEAKER;
+    sig.rx_running = 1;
+    sig.tx_running = 1;
+    sig.tx_decim = 1;
+    sig.rx_ref_active = false;
+    sig.detected_app = RW_APP_WECHAT;
+    assert(rw_callrec_fsm_step(&fsm, &cfg, &sig) == RW_FSM_ACT_NONE);
+    sig.now_ms = 75000;
+    assert(rw_callrec_fsm_step(&fsm, &cfg, &sig) == RW_FSM_ACT_NONE);
+
+    /* 11. BT HFP full-duplex VoIP -> starts after onset */
+    memset(&sig, 0, sizeof(sig));
+    sig.now_ms = 80000;
+    sig.voice_mode = RW_VOICE_NORMAL;
+    sig.active_route = RW_AUDIO_ROUTE_BT_HFP;
+    sig.rx_running = 1;
+    sig.tx_running = 1;
+    sig.tx_decim = 1;
+    sig.detected_app = RW_APP_WECHAT;
+    assert(rw_callrec_fsm_step(&fsm, &cfg, &sig) == RW_FSM_ACT_NONE);
+    assert(fsm.state == RW_FSM_CANDIDATE);
+    sig.now_ms = 80250;
+    assert(rw_callrec_fsm_step(&fsm, &cfg, &sig) == RW_FSM_ACT_START);
+    assert(fsm.active_app == RW_APP_WECHAT);
+    assert(!fsm.started_via_callkit);
+
+    /* 12. Downlink RX activity gate thresholds */
+    assert(!rw_callrec_voip_has_rx_activity(0u, 0u));
+    assert(!rw_callrec_voip_has_rx_activity(48000u, 0u));
+    assert(!rw_callrec_voip_has_rx_activity(48000u, 6000u));
+    assert(!rw_callrec_voip_has_rx_activity(23999u, 12000u));
+    assert(rw_callrec_voip_has_rx_activity(24000u, 12000u));
 
     printf("PASS test_fsm\n");
 }
